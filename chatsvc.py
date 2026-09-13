@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Tuple
 
 from prompts import _agent_type_normalised
+from teamsvc import COORDINATOR_CONV
 from utils import _debug_emit, _iso_now, _log
 
 
@@ -110,6 +111,18 @@ class ChatMixin:
         member = body.get("member")
         if member is not None:
             member = str(member).strip() or None
+        # ATM14g — the coordinator conv is the architect-master's own instance
+        # in EVERY project, from its very first turn. No cockpit sends `member`
+        # for it (it is a fixed system conv, not one picked from the roster),
+        # and the boot-time backfill can only bind a conv that already exists —
+        # so without this, a project's master chat ran the default CLI for its
+        # whole first session while its member card said something else.
+        if not member and conv == COORDINATOR_CONV:
+            try:
+                if self.team_store.exists("architect-master"):
+                    member = "architect-master"
+            except Exception:  # noqa: BLE001 — never block a turn on the roster
+                member = None
         if member:
             err, r_type, r_client, r_model, r_effort, r_provider = (
                 self._member_dispatch_prep(

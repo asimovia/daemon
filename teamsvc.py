@@ -41,6 +41,10 @@ from utils import _iso_now, _log
 # ("opus") in its `model` field — this is only the wire model for the
 # single normalisation request.
 _DRAFT_API_MODEL = "claude-opus-4-8"
+# ATM10 — the always-on coordinator conv, bound to the architect-master member
+# by the daemon itself (never by the cockpit). It is the master chat the
+# operator actually types in, so it is also the canonical singleton instance.
+COORDINATOR_CONV = "_onboarding_v1"
 _ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 _ANTHROPIC_VERSION = "2023-06-01"
 
@@ -163,6 +167,21 @@ class TeamMixin:
             # its next request. (The Team UI's "Revoke access" is this PATCH.)
             tokens.delete(mid)
             _log(f"team: revoked external token for member {mid}")
+        # ATM14g — the engine dials are the one part of a member file that
+        # other state depends on, so a change to them is PUSHED to the convs
+        # bound to this member instead of waiting for each of them to be
+        # dispatched again. Gated on an actual engine change: saving a prompt
+        # must not silently release a conv the operator retuned by hand.
+        after_fm = member.get("frontmatter") or {}
+        if self._member_engine(after_fm) != self._member_engine(
+            before.get("frontmatter") or {}
+        ):
+            synced = self._team_sync_bound_convs(mid, after_fm)
+            if synced:
+                _log(
+                    f"team: engine change on {mid} applied to "
+                    f"{len(synced)} bound conv(s): {', '.join(synced)}"
+                )
         self._team_broadcast("team.updated", mid)
         return 200, member
 
@@ -331,6 +350,15 @@ class TeamMixin:
     def _singleton_live_conv(self, member: str, *, exclude_conv: str) -> Optional[str]:
         """Return the conv id of an existing LIVE (non-archived) instance of
         `member`, or None. Used to enforce kind:singleton."""
+        # ATM14g — the coordinator conv IS architect-master's own instance
+        # (the daemon binds it itself, see _team_backfill_onboarding), so it
+        # can never be the loser of a singleton race: a dispatch on it always
+        # passes, and any OTHER conv claiming the same singleton is the
+        # duplicate that gets the 409. Before this, backfilling a project that
+        # already had a hand-made `architect-master` conv would have locked
+        # the operator's own master chat out of its member.
+        if exclude_conv == COORDINATOR_CONV:
+            return None
         try:
             meta = self._conv_meta_load()
         except Exception:
@@ -348,11 +376,90 @@ class TeamMixin:
             return conv
         return None
 
+    # ── ATM14g: a member's engine change reaches its open convs ────────
+    @staticmethod
+    def _member_engine(fm: Dict[str, Any]) -> Dict[str, str]:
+        """The four engine dials of a member file, normalised EXACTLY as
+        `_member_dispatch_prep` resolves them for a turn. `''` means "no
+        override" — `_conv_meta_set` deletes the key for it, which is how a
+        member with no model pinned puts its convs back on the CLI default."""
+        model = str(fm.get("model") or "").strip()
+        effort = str(fm.get("effort") or "").strip().lower()
+        return {
+            "client": str(fm.get("client") or "").strip().lower(),
+            # provider defaults to a CONCRETE 'anthropic' (not ''), mirroring
+            # _member_dispatch_prep: moving a member back to Anthropic must
+            # overwrite a stale 'zai' in the sidecar, not just leave it.
+            "provider": str(fm.get("provider") or "").strip().lower() or "anthropic",
+            "model": "" if model.lower() == "auto" else model,
+            "effort": "" if effort in ("", "default") else effort,
+        }
+
+    def _team_sync_bound_convs(self, member: str, fm: Dict[str, Any]) -> list:
+        """Stamp the member's engine onto every live conv bound to it.
+
+        This is the whole point of ATM14: editing a member's Client/LLM/effort
+        is a state change that must land on the agents already open under that
+        profile, permanently. Writing it into each conv's sidecar gets all
+        three properties at once — it survives a daemon restart (it is on
+        disk), it reaches every open cockpit tab (each `_conv_meta_set`
+        broadcasts `conv.meta_updated`), and it is already in force on the very
+        next turn, including a turn chained from a queued message (which
+        carries no member and reads exactly this sidecar).
+
+        A per-conv retune made AFTER the save still wins — until the next save.
+        Returns the convs actually touched."""
+        engine = self._member_engine(fm)
+        touched = []
+        try:
+            meta = self._conv_meta_load()
+        except Exception:  # noqa: BLE001 — a sync failure must not fail the save
+            return touched
+        for conv, entry in list((meta or {}).items()):
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("member") or "").strip() != member:
+                continue
+            try:
+                if self.chat_archive.is_archived(conv):
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            current = {k: str(entry.get(k) or "") for k in engine}
+            if current == engine:
+                continue
+            agent_type, agent_id = self._conv_meta_get(conv)
+            try:
+                self._conv_meta_set(conv, agent_type, agent_id, **engine)
+            except Exception as e:  # noqa: BLE001
+                _log(f"team: engine sync failed for conv {conv}: {e}")
+                continue
+            touched.append(conv)
+        return touched
+
+    def _team_backfill_for(self, project_id: Optional[str]) -> None:
+        """Run the coordinator backfill against ONE project, whatever project
+        the calling thread is currently on.
+
+        DC-4 resolves every `self.<store>` through a request threadlocal, so
+        borrowing the project for the duration is the only way to act on a
+        project other than the caller's. Called by ProjectRegistry the first
+        time a project's context is built — that is what makes the binding
+        happen for EVERY served project and not just the boot one (the bug
+        that left hooli's master chat unbound, and therefore running on the
+        default CLI instead of its member's)."""
+        prev = getattr(self._req_local, "project_id", None)
+        try:
+            self._set_req_project(project_id)
+            self._team_backfill_onboarding()
+        finally:
+            self._set_req_project(prev)
+
     def _team_backfill_onboarding(self) -> None:
         """Bind the coordinator conv (_onboarding_v1) to architect-master on
         boot if it has no member yet (ATM10 'master conv & first boot')."""
         try:
-            conv = "_onboarding_v1"
+            conv = COORDINATOR_CONV
             # Only backfill an EXISTING coordinator conv — never mint one. On a
             # fresh cluster the conv doesn't exist yet; creating a conv_meta
             # entry here would surface a phantom live conv in /chat/snapshot.
@@ -365,8 +472,23 @@ class TeamMixin:
             if not self.team_store.exists("architect-master"):
                 return
             agent_type, agent_id = self._conv_meta_get(conv)
-            self._conv_meta_set(conv, agent_type, agent_id, member="architect-master")
-            _log("team: backfilled _onboarding_v1 → member=architect-master")
+            # ATM14g — stamp the member's engine at the same time. Binding
+            # alone would leave the sidecar empty: correct for a dispatch that
+            # carries `member` (the file fills the gaps) but a lie in
+            # /chat/snapshot, which is what the chat header reads — the master
+            # chat would keep showing "Auto / claude-code" while actually
+            # running the member's CLI.
+            engine = self._member_engine(
+                (self.team_store.team_get("architect-master") or {}).get("frontmatter")
+                or {}
+            )
+            self._conv_meta_set(
+                conv, agent_type, agent_id, member="architect-master", **engine
+            )
+            _log(
+                "team: backfilled _onboarding_v1 → member=architect-master "
+                f"(client={engine['client'] or '-'} model={engine['model'] or '-'})"
+            )
         except Exception as e:  # noqa: BLE001 — backfill is best-effort
             _log(f"team onboarding backfill skipped: {e}")
 

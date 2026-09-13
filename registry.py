@@ -61,27 +61,49 @@ class ProjectRegistry:
     # ── lookup ───────────────────────────────────────────────────────────
     def get(self, project_id: Optional[str] = None) -> Optional[ProjectContext]:
         """Resolve a context, building it lazily. None → the default project."""
+        built = False
         with self._lock:
             pid = project_id or self.default_project_id
             if pid is None:
                 return None
             ctx = self._ctxs.get(pid)
-            if ctx is not None:
-                return ctx
-            root = self._roots.get(pid)
-            if root is None:
-                return None
-            # Build inside the lock: ProjectContext.__init__ only reads the FS
-            # (cluster.yaml etc.) and starts NO threads — cheap + safe to hold.
-            _log(f"registry: building context for project {pid!r} at {root}")
-            ctx = ProjectContext(
-                Paths(root),
-                hub=self._hub,
-                identity=self._identity,
-                daemon=self._daemon,
-            )
-            self._ctxs[pid] = ctx
-            return ctx
+            if ctx is None:
+                root = self._roots.get(pid)
+                if root is None:
+                    return None
+                # Build inside the lock: ProjectContext.__init__ only reads the
+                # FS (cluster.yaml etc.) and starts NO threads — cheap + safe
+                # to hold.
+                _log(f"registry: building context for project {pid!r} at {root}")
+                ctx = ProjectContext(
+                    Paths(root),
+                    hub=self._hub,
+                    identity=self._identity,
+                    daemon=self._daemon,
+                )
+                self._ctxs[pid] = ctx
+                built = True
+        if built:
+            self._after_build(pid)
+        return ctx
+
+    def _after_build(self, project_id: str) -> None:
+        """ATM14g — first-touch work for a project, run ONCE per context and
+        OUTSIDE the lock (it calls back into the Daemon, which resolves stores
+        through this same registry).
+
+        Today that is the ATM10 coordinator binding. It used to run only for
+        the boot project, from `Daemon.__init__`, so every OTHER project the
+        shared daemon serves kept an unbound master chat: no member on
+        `_onboarding_v1` meant its turns silently ran the default CLI instead
+        of the one on the member's card, and the chat header had nothing to
+        show. Lazily-built projects are exactly the ones that were missing it,
+        so the hook belongs here rather than in a boot loop (which would also
+        force-build every registered project on startup)."""
+        try:
+            self._daemon._team_backfill_for(project_id)
+        except Exception as e:  # noqa: BLE001 — never fail a project resolve
+            _log(f"registry: post-build hook for {project_id!r} failed: {e}")
 
     def register_root(self, root: Path, *, default: bool = False) -> str:
         """DC-5 — build a context for `root` NOW and register it under its
@@ -98,6 +120,9 @@ class ProjectRegistry:
             self._ctxs[pid] = ctx
             if default or self.default_project_id is None:
                 self.default_project_id = pid
+        # Same first-touch work as the lazy path (adopting a folder from the
+        # cockpit comes through here, not through get()).
+        self._after_build(pid)
         return pid
 
     def has(self, project_id: str) -> bool:
