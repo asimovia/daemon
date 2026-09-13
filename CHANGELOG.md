@@ -7,6 +7,31 @@
 
 # daemon — version changelog
 
+- 1.35.11 — **A WORKING MUSE TURN LOOKED EXACTLY LIKE A HUNG ONE.** Operator
+  field report: two headless Muse agents "producing no output for 10 minutes".
+  They were not hung — both turns completed on their own, one with a 2,843-char
+  answer, and the daemon's state was correct throughout. The defect is
+  visibility. Muse does NOT stream token deltas: reproducing a headless run with
+  this driver's exact flags, a trivial "reply with OK" turn emits exactly ONE
+  `run.output.delta`, carrying the whole answer, at the very end (same shape as
+  the Codex driver, which documents it). Real turns measured in this cluster run
+  1.2–30.4 minutes, median ~5. So between the first tool call and the final
+  answer the cockpit had literally nothing to draw. `MuseDriver` was also
+  discarding the one event that IS a pulse: `task.lifecycle.status`, whose
+  `event.details.facets[].external_attempt` carries `attempt`/`max_attempts` —
+  Muse retries a model call up to 10 times, which is what a multi-minute silence
+  is actually made of. Now surfaced on the `opening_stream` phase as `ToolUse`
+  (the only primitive the cockpit already renders as a progress line): "muse ·
+  thinking" on the first attempt, "muse · retrying model stream (3/10)" on a
+  retry — an unexplained silence becomes a diagnosis. `stream_succeeded` is
+  deliberately skipped: it would double every line for no added information.
+  Replayed against real captured NDJSON: 1 rendered event before, 3 after.
+  Tests: 4 new cases in `test_clidrivers_muse.py` (29 in that file); suite
+  633 → 634. **This release also finally publishes 1.35.10** (AX23), whose bump
+  shipped to `constants.py` on 2026-09-12 and never reached the CDN — the
+  dangling-bump incident that W9 exists to prevent. Clusters go 1.35.9 → 1.35.11
+  and get both.
+
 - 1.35.10 — **DUP-PATH GUARD ON POST /projects** (AX23, initiative `multi-project-parallel`). Operator field report 2026-09-12: two rail entries (umbrella + hooli) for overlapping folders. `project_register` now (a) returns the existing entry (200 + `already_registered`) when the folder is already served — idempotent re-add, no second row; (b) refuses with 409 when a different folder claims an already-registered cluster id (covers nested `<repo>/.meshkore` vs `<repo>/engine/.meshkore` sharing one id). Cleanup for the report itself was a runtime `DELETE /projects/umbrella` (registry-only, disk untouched; hooli at `hooli/engine` verified intact). Tests: `test_register_same_folder_twice_is_idempotent` + `test_register_same_cluster_id_elsewhere_is_rejected` in `tests/test_multiproject.py` (13/13 green).
 
 Moved out of daemon.py (Phase E4) so the composition root stays clean.
