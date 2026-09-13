@@ -34,6 +34,23 @@ cd ../architect && git add public/reference/cluster/scripts/ \
    && git push   # then the normal architect Pages deploy publishes it
 ```
 
+**Order matters, and the build now enforces it.** Bumping
+`constants.py` is NOT a release — the cockpit's `prebuild`
+(`architect/scripts/sync-daemon-version.mjs`) reads `constants.py` and
+bakes it into `EXPECTED_DAEMON_VERSION`, so any cockpit deploy made
+between the version bump and the bundle publish ships an expectation the
+CDN cannot satisfy, and every cluster loops forever on "Updating MeshKore
+Core…". That is not hypothetical: it happened on 2026-09-13, when one
+agent bumped `constants.py` to py-1.35.10 for AX23 and, fifteen minutes
+later, an unrelated agent deployed a cockpit change — its prebuild picked
+up the new number and pinned production to a daemon the CDN still didn't
+serve. Since 2026-09-13 that script REFUSES to build when `constants.py`
+and the publish surface disagree, and prints the publish recipe above.
+The escape hatch for a deliberate in-flight refactor is
+`MESHKORE_ALLOW_VERSION_SKEW=1`, which pins EXPECTED to the PUBLISHED
+version (behind is safe; ahead is the loop) — use it instead of
+hand-editing `version.ts`.
+
 `architect/public/reference/cluster/scripts/` is the actual publishing
 surface (committed, not gitignored — `git log` there is the release
 history). 2026-07-24 correction: this section previously described an
