@@ -137,6 +137,42 @@ class MuseDriver(ClientDriver):
                 if isinstance(operation, str) and operation.startswith("tool:"):
                     # exec reports the tool name but not its arguments here.
                     return [ToolUse(name=operation[5:], input={})]
+        if kind == "task.lifecycle.status":
+            # Muse does NOT stream token deltas: it emits ONE run.output.delta
+            # carrying the whole answer, at the end. Measured 2026-09-13 — a
+            # trivial "reply with OK" turn produced exactly one. Real turns in
+            # this cluster run 1-30 minutes (median ~5), so between the first
+            # tool call and the answer the cockpit had literally nothing to
+            # draw and every long turn looked hung. It was not: the operator
+            # was watching a working agent with no pulse.
+            #
+            # These status events are that pulse, and we were dropping them.
+            # The useful one says "opening meta model stream attempt 3/10" —
+            # i.e. the model call is being RETRIED, which is precisely what a
+            # multi-minute silence is made of. Surfaced as ToolUse because
+            # that is the only primitive the cockpit already renders as a
+            # progress line; `stream_succeeded` is deliberately skipped (it
+            # would double every line for no added information).
+            event = payload.get("event")
+            if not isinstance(event, dict):
+                return []
+            details = event.get("details")
+            details = details if isinstance(details, dict) else {}
+            if details.get("phase") != "opening_stream":
+                return []
+            attempt = max_attempts = None
+            for facet in details.get("facets") or []:
+                if isinstance(facet, dict) and facet.get("kind") == "external_attempt":
+                    attempt = facet.get("attempt")
+                    max_attempts = facet.get("max_attempts")
+                    break
+            # Attempt 1 is the ordinary start of a step — name it plainly. A
+            # retry is the interesting case, so it carries its own count.
+            if isinstance(attempt, int) and attempt > 1:
+                label = f"muse · retrying model stream ({attempt}/{max_attempts})"
+            else:
+                label = "muse · thinking"
+            return [ToolUse(name=label, input={})]
         if kind == "tool.result":
             facts = payload.get("correlation_facts")
             if isinstance(facts, dict):

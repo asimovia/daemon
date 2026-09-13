@@ -253,3 +253,65 @@ def test_conversation_rejects_effort_outside_client_catalog():
         _conv_meta_load=lambda: {"test": {"client": "gemini", "effort": "ultra"}}
     )
     assert ConvMetaMixin._conv_meta_get_effort(host, "test") is None
+
+
+def test_status_events_give_a_long_turn_a_pulse():
+    """Muse emits ONE run.output.delta, at the end. Without these status
+    events a 20-minute turn draws nothing and reads as hung (measured
+    2026-09-13: real turns here run 1-30 min, median ~5)."""
+    d = MuseDriver()
+    opening = json.dumps(
+        {
+            "payload_type": "task.lifecycle.status",
+            "payload": {
+                "event": {
+                    "kind": "status",
+                    "message": "opening meta model stream attempt 1/10",
+                    "details": {
+                        "phase": "opening_stream",
+                        "facets": [
+                            {
+                                "kind": "external_attempt",
+                                "system": "meta",
+                                "attempt": 1,
+                                "max_attempts": 10,
+                            }
+                        ],
+                    },
+                }
+            },
+        }
+    )
+    out = d.parse_stream_line(opening)
+    assert len(out) == 1 and out[0].name == "muse · thinking"
+
+    # A retry is what a multi-minute silence is actually made of: say so.
+    retry = opening.replace('"attempt": 1', '"attempt": 3').replace(
+        "attempt 1/10", "attempt 3/10"
+    )
+    out = d.parse_stream_line(retry)
+    assert out[0].name == "muse · retrying model stream (3/10)"
+
+    # stream_succeeded would double every line without adding information.
+    done = json.dumps(
+        {
+            "payload_type": "task.lifecycle.status",
+            "payload": {
+                "event": {
+                    "kind": "status",
+                    "message": "completed meta model stream attempt 1/10",
+                    "details": {"phase": "stream_succeeded", "facets": []},
+                }
+            },
+        }
+    )
+    assert d.parse_stream_line(done) == []
+    # Malformed payloads must never raise inside the stream reader.
+    assert (
+        d.parse_stream_line(
+            json.dumps(
+                {"payload_type": "task.lifecycle.status", "payload": {"event": None}}
+            )
+        )
+        == []
+    )
