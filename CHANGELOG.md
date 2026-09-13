@@ -7,6 +7,29 @@
 
 # daemon — version changelog
 
+- 1.35.12 — **THE MASTER CHAT OF EVERY PROJECT BUT ONE WAS BOUND TO NO MEMBER.**
+  Five rounds of "the team card says muse, the chat header says Auto" (ATM14),
+  four of them fixed in the browser, and the defect was never there. The
+  operator types in the fixed coordinator conv `_onboarding_v1`; binding it to
+  the `architect-master` member ran ONCE, at startup, against the boot project
+  only — while one shared daemon serves every project on the machine. In a
+  second project that conv carried no `member` at all, so there was no card to
+  resolve: the header had nothing to show and every turn started the default
+  CLI instead of the one on the card. Fixed in three places: the coordinator
+  conv resolves `architect-master` in every project from its first turn
+  (`chatsvc`), the binding runs when each project's context is first built
+  rather than only at boot and stamps the card's engine into the sidecar that
+  `/chat/snapshot` — and therefore the header — reads (`registry`,
+  `teamsvc`), and the coordinator never loses the singleton race against a
+  duplicate conv. Second half: saving a member's engine (client / LLM / effort
+  / provider) now writes it onto every live conv bound to that member — on
+  disk, so it survives a restart; broadcast per conv, so every open cockpit tab
+  follows within ~1s; and already in the sidecar a CHAINED turn reads, which
+  closes the queued-turn gap ATM14 had documented since 2026-09-12. Gated on a
+  real engine change, so saving a prompt never releases a conv the operator
+  retuned by hand. Regression test spawns a real daemon, registers a SECOND
+  project and reproduces the report end to end.
+
 - 1.35.11 — **A WORKING MUSE TURN LOOKED EXACTLY LIKE A HUNG ONE.** Operator
   field report: two headless Muse agents "producing no output for 10 minutes".
   They were not hung — both turns completed on their own, one with a 2,843-char
