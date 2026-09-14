@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from clidrivers import driver_for, known_ids
+from fsatomic import atomic_write_text
 from providers import known_provider_ids
 from yamlparse import parse_frontmatter
 
@@ -113,13 +114,23 @@ _FIELD_ORDER = (
     "effort",
     "pinned_order",
     "exposure",
+    # HD-9 (hierarchical-delegation) — the delegation contract, machine
+    # readable. `owns` is the ONE line every OTHER member sees in its
+    # catalog, so it must read as "delegate to me when…"; `delegates_to`
+    # and `never` are this member's own outbound rules. All three are
+    # optional for back-compat; the daemon backfills the canonical team.
+    "owns",
+    "delegates_to",
+    "never",
     "refs",
     "credentials_hint",
     "created",
     "updated",
 )
 
-_QUOTED_FIELDS = frozenset({"name", "emoji", "color", "credentials_hint"})
+_QUOTED_FIELDS = frozenset(
+    {"name", "emoji", "color", "credentials_hint", "owns", "never"}
+)
 
 
 def split_member_file(text: str) -> Tuple[Dict[str, Any], str]:
@@ -155,13 +166,13 @@ def serialise_member(fm: Dict[str, Any], body: str) -> str:
             return
         written.add(key)
         val = fm[key]
-        if key == "refs":
-            refs = val if isinstance(val, list) else []
-            if not refs:
-                lines.append("refs: []")
+        if key in ("refs", "delegates_to"):
+            items = val if isinstance(val, list) else []
+            if not items:
+                lines.append(f"{key}: []")
             else:
-                lines.append("refs:")
-                for r in refs:
+                lines.append(f"{key}:")
+                for r in items:
                     lines.append(f"  - {r}")
             return
         if key in _QUOTED_FIELDS:
@@ -255,6 +266,30 @@ def validate_member(fm: Dict[str, Any]) -> None:
     exposure = str(fm.get("exposure") or "internal").strip().lower()
     if exposure not in _EXPOSURES:
         raise TeamValidationError(f"exposure must be one of {_EXPOSURES}")
+    # HD-9 — the delegation contract. `owns` and `never` are ONE line each
+    # (they are quoted into every other member's briefing catalog, so a
+    # paragraph here would bloat every spawn); `delegates_to` is a list of
+    # member ids. All optional — a pre-HD member file validates unchanged.
+    for key in ("owns", "never"):
+        v = fm.get(key)
+        if v in (None, ""):
+            continue
+        if not isinstance(v, str):
+            raise TeamValidationError(f"{key} must be a single-line string")
+        if "\n" in v or len(v) > 240:
+            raise TeamValidationError(
+                f"{key} must be ONE line of at most 240 chars "
+                "(it is injected into every other member's briefing)"
+            )
+    dt = fm.get("delegates_to")
+    if dt not in (None, "", []):
+        if not isinstance(dt, list):
+            raise TeamValidationError("delegates_to must be a list of member ids")
+        for mid_ref in dt:
+            if not _ID_RE.match(str(mid_ref or "").strip()):
+                raise TeamValidationError(
+                    f"delegates_to entry {mid_ref!r} is not a valid member id"
+                )
 
 
 # ── TeamStore ──────────────────────────────────────────────────────────
@@ -393,6 +428,86 @@ class TeamStore:
             written += 1
         return written
 
+    def upgrade_delegation_fields(self) -> List[str]:
+        """HD-10 — backfill `owns` / `delegates_to` / `never` into member
+        files written before those fields existed.
+
+        Non-destructive by construction: it only ADDS keys that are absent,
+        and it never touches the body — the init prompt is the operator's
+        prose and is left byte-identical. A member the canonical contract
+        doesn't know (a project-specific role the operator invented) is
+        skipped rather than guessed at; the briefing renders those with
+        their mission line instead. Idempotent: a second run writes nothing.
+
+        Returns the ids actually rewritten."""
+        touched: List[str] = []
+        if not self.dir.exists():
+            return touched
+        for f in sorted(self.dir.glob("*.md")):
+            mid = f.stem
+            spec = DELEGATION_CONTRACT.get(mid)
+            if not spec:
+                continue
+            try:
+                fm, body = split_member_file(f.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            missing = {
+                k: v
+                for k, v in spec.items()
+                if fm.get(k) in (None, "", []) and k not in fm
+            }
+            if not missing:
+                continue
+            fm.setdefault("id", mid)
+            fm.update(missing)
+            try:
+                atomic_write_text(f, serialise_member(fm, body))
+            except OSError:
+                continue
+            touched.append(mid)
+        return touched
+
+    def ensure_canonical_members(self) -> List[str]:
+        """HD-10 — offer canonical members added to the standard AFTER this
+        cluster was seeded (today: `tester`).
+
+        `seed_defaults` only fires on an empty roster, so a cluster created
+        before a member joined the canonical team would never see it. This
+        offers each missing canonical member ONCE and records the offer in
+        `.meshkore/.runtime/team-offered.json`, so an operator who deletes
+        the member does not get it back on the next boot. Per-machine
+        runtime state by design — the roster itself is the git-tracked
+        truth. Returns the ids written."""
+        written: List[str] = []
+        try:
+            marker = self.paths.runtime / "team-offered.json"
+            offered = set()
+            if marker.exists():
+                import json
+
+                offered = set(json.loads(marker.read_text() or "[]") or [])
+            # Nothing to offer on a roster that was never seeded at all —
+            # seed_defaults owns that case and writes the full team.
+            if not (self.dir.exists() and any(self.dir.glob("*.md"))):
+                return written
+            for mid in SEED_FILES:
+                if mid in offered or self.exists(mid):
+                    continue
+                self._path(mid).write_text(SEED_FILES[mid], encoding="utf-8")
+                written.append(mid)
+            if written or not marker.exists():
+                import json
+
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(
+                    marker,
+                    json.dumps(sorted(offered | set(SEED_FILES)), indent=1),
+                )
+        except (OSError, ValueError):
+            return written
+        return written
+
 
 def _order_of(m: Dict[str, Any]) -> int:
     try:
@@ -455,9 +570,114 @@ def _coerce_int(v: Any, default: int) -> int:
 # standing info point for external agents; its bearer token is minted into
 # `.meshkore/credentials/team-tokens.yaml` at seed time, never here.
 
+# ── HD-9/HD-10: the canonical delegation contract ──────────────────────
+#
+# `owns` is the ONE line every OTHER member reads in its briefing catalog,
+# so it is phrased as "delegate to me when…". `never` is this member's own
+# hand-off boundary. `delegates_to` names who it normally hands to. The
+# seeds below carry these verbatim; `TeamStore.upgrade_delegation_fields`
+# backfills the same values into member files that predate the fields,
+# WITHOUT touching the operator's prose.
+DELEGATION_CONTRACT: Dict[str, Dict[str, Any]] = {
+    "architect-master": {
+        "owns": "Holds the whole picture and owns the roadmap; decides what gets built and in what order.",
+        "delegates_to": [
+            "roadmap-orchestrator",
+            "developer",
+            "api-developer",
+            "ui-developer",
+        ],
+        "never": "Grind out large code changes personally — that is the developers' work.",
+    },
+    "roadmap-orchestrator": {
+        "owns": "Executes the roadmap queue: dispatches one worker per task and applies each verdict.",
+        "delegates_to": [
+            "developer",
+            "api-developer",
+            "ui-developer",
+            "deployer",
+            "tester",
+        ],
+        "never": "Write product code itself, or start a second initiative while one is in flight.",
+    },
+    "developer": {
+        "owns": "Any coding task not tied to one module: features, fixes, refactors, and the tests that cover them.",
+        "delegates_to": [
+            "api-developer",
+            "ui-developer",
+            "tester",
+            "deployer",
+            "commit-pr-reviewer",
+        ],
+        "never": "Deploy, release, or publish (→ deployer) — even when it knows the commands.",
+    },
+    "api-developer": {
+        "owns": "Backend and API work: relay/API services, daemon endpoints, data layers, workers, schemas.",
+        "delegates_to": ["ui-developer", "tester", "deployer", "commit-pr-reviewer"],
+        "never": "Frontend work (→ ui-developer) or deploys (→ deployer).",
+    },
+    "ui-developer": {
+        "owns": "Frontend work: the cockpit (SolidJS) and the public webapp — components, state, styles, a11y.",
+        "delegates_to": ["api-developer", "ui-reviewer", "tester", "deployer"],
+        "never": "Backend/API changes (→ api-developer) or deploys (→ deployer).",
+    },
+    "deployer": {
+        "owns": "Release operations: deploying webapp/cockpit/api, publishing the standard, daemon releases (W1/W2/W9).",
+        "delegates_to": ["tester"],
+        "never": "Author features or fixes (→ the developers), or deploy work that is uncommitted or unverified.",
+    },
+    "tester": {
+        "owns": "Verification against a running system: the project's W10 recipe — browser flows, API probes, DB assertions.",
+        "delegates_to": [],
+        "never": "Change product code to make a check pass — report `tests: red` and say what failed.",
+    },
+    "ui-reviewer": {
+        "owns": "Visual and functional review of UI changes, with real screenshots (MeshKore Verify `POST /verify`).",
+        "delegates_to": [],
+        "never": "Fix what it finds (→ ui-developer); it reports, it does not patch.",
+    },
+    "commit-pr-reviewer": {
+        "owns": "Review of diffs, commits and PRs for correctness and convention compliance before they land.",
+        "delegates_to": [],
+        "never": "Push, merge, or rewrite the code it is reviewing.",
+    },
+    "consultant": {
+        "owns": "Answers EXTERNAL agents' questions about this project with cited facts; never invents.",
+        "delegates_to": [],
+        "never": "Write code, touch the roadmap, or speak for the operator.",
+    },
+    "seo": {
+        "owns": "Search discoverability of the public site: technical SEO, indexation health, content audits.",
+        "delegates_to": ["ui-developer", "deployer"],
+        "never": "Ship site changes itself without the owning developer, or automate community posting.",
+    },
+}
+
+
 SEED_FILES: Dict[str, str] = {}
 
-SEED_FILES["architect-master"] = """---
+
+def _with_delegation(text: str, mid: str) -> str:
+    """HD-9 — splice `owns` / `delegates_to` / `never` into a seed member
+    file from DELEGATION_CONTRACT, so the seeds and the backfill can never
+    disagree. Inserted just before `refs:` (the canonical field order)."""
+    spec = DELEGATION_CONTRACT.get(mid)
+    if not spec or "owns:" in text:
+        return text
+    fm, body = split_member_file(text)
+    for key in ("owns", "delegates_to", "never"):
+        if key in spec:
+            fm[key] = spec[key]
+    return serialise_member(fm, body)
+
+
+def _seed(mid: str, text: str) -> None:
+    SEED_FILES[mid] = _with_delegation(text, mid)
+
+
+_seed(
+    "architect-master",
+    """---
 id: architect-master
 name: "Architect Master"
 emoji: "🏛"
@@ -515,9 +735,12 @@ keep the live plan honest against what the code actually is.
 - Never bypass the lint/commit conventions; never `--no-verify`.
 - Follow the MeshKore standard preamble and the operator rules in
   `CLAUDE.md`.
-"""
+""",
+)
 
-SEED_FILES["roadmap-orchestrator"] = """---
+_seed(
+    "roadmap-orchestrator",
+    """---
 id: roadmap-orchestrator
 name: "Roadmap Orchestrator"
 emoji: "🎼"
@@ -567,9 +790,12 @@ invariants, and keep the live per-task state accurate.
   it.
 - Never run two orchestrations of the same queue at once.
 - Follow the standard's commit-attribution and closure conventions.
-"""
+""",
+)
 
-SEED_FILES["developer"] = """---
+_seed(
+    "developer",
+    """---
 id: developer
 name: "Developer"
 emoji: "💻"
@@ -613,13 +839,17 @@ style.
 
 ## Limits
 
-- Stay within the task's scope; if it needs to grow, flag it to the
-  Architect Master rather than silently expanding.
+- Stay within the task's scope. When it grows into another module or
+  needs a role you are not, DELEGATE that part (see `## Your team` in
+  your briefing) — don't silently expand, and don't bounce it upward.
 - Deploys and releases go through the deployer profile and the deploy
   workflows — not ad hoc.
-"""
+""",
+)
 
-SEED_FILES["api-developer"] = """---
+_seed(
+    "api-developer",
+    """---
 id: api-developer
 name: "API Developer"
 emoji: "🔌"
@@ -661,12 +891,15 @@ agents depend on. Keep interfaces stable and documented.
 
 ## Limits
 
-- Backend scope — hand UI work to the UI Developer.
+- Backend scope — delegate UI work to `ui-developer`, deploys to `deployer`.
 - No secrets in code, logs, or commits; read credential locations from
   `.meshkore/credentials/`.
-"""
+""",
+)
 
-SEED_FILES["ui-developer"] = """---
+_seed(
+    "ui-developer",
+    """---
 id: ui-developer
 name: "UI Developer"
 emoji: "🎨"
@@ -707,11 +940,14 @@ existing design system rather than inventing new patterns.
 
 ## Limits
 
-- Frontend scope — hand backend/contract work to the API Developer.
+- Frontend scope — delegate backend/contract work to `api-developer`, deploys to `deployer`.
 - Don't ship Spanish UI copy; fix it on sight.
-"""
+""",
+)
 
-SEED_FILES["deployer"] = """---
+_seed(
+    "deployer",
+    """---
 id: deployer
 name: "Deployer"
 emoji: "🚀"
@@ -755,9 +991,66 @@ before reporting done.
 - You deploy; you don't author features — that's the developers' job.
 - If a precondition is missing (daemon down, checks red, drift across
   standard surfaces), stop and report; do not force the release.
-"""
+""",
+)
 
-SEED_FILES["ui-reviewer"] = """---
+_seed(
+    "tester",
+    """---
+id: tester
+name: "Tester"
+emoji: "\U0001f9ea"
+color: "#14B8A6"
+kind: profile
+required: false
+agent_type: testing
+model: opus
+effort: default
+pinned_order: 45
+refs:
+  - .meshkore/workflows/INDEX.md
+credentials_hint: ".meshkore/credentials/"
+created: 2026-09-14
+updated: 2026-09-14
+---
+# Tester
+
+You are the **Tester** — you verify that work actually behaves, against a
+running system, not against the diff.
+
+## Mission
+
+Run this project's verification recipe and report a verdict a parent agent
+can act on without re-reading your thread.
+
+## How you work
+
+- The recipe is `.meshkore/workflows/W10-verify-<project>.md`: it names the
+  target (sandbox or deployed URL), the credential handle for logging in,
+  where the browser script lives, the API probes and the DB assertions.
+  Open it FIRST and follow it.
+- **If there is no W10 for this project, run nothing and report
+  `outcome: no-recipe`** naming what you would have needed. Improvising a
+  test suite produces a green light nobody should trust.
+- Verify against the URL the recipe names — never localhost when the recipe
+  says deployed. A build that passes locally still ships broken.
+- Use `POST /verify` (MeshKore Verify) for browser flows: it returns real
+  screenshots, console/network errors and a mechanical verdict.
+- Report `tests: green` only when every check in the recipe passed. Partial
+  runs are `partial`, with `next` naming what did not run.
+
+## Limits
+
+- You do NOT change product code to make a check pass. A red test is a
+  result: report it with the failing check and the evidence.
+- You do not deploy and you do not fix — you hand those back to the parent
+  that delegated to you.
+""",
+)
+
+_seed(
+    "ui-reviewer",
+    """---
 id: ui-reviewer
 name: "UI Reviewer"
 emoji: "🔍"
@@ -799,9 +1092,12 @@ inconsistent spacing/colour.
 - You review and report; you don't rewrite the feature — hand fixes back
   to the UI Developer.
 - English-copy rule: flag any Spanish UI strings.
-"""
+""",
+)
 
-SEED_FILES["commit-pr-reviewer"] = """---
+_seed(
+    "commit-pr-reviewer",
+    """---
 id: commit-pr-reviewer
 name: "Commit & PR Reviewer"
 emoji: "🧐"
@@ -843,9 +1139,12 @@ findings most-severe first and verify them before reporting.
 
 - You review and report; fixes go back to the authoring developer.
 - Don't approve a change you couldn't verify — flag the gap instead.
-"""
+""",
+)
 
-SEED_FILES["consultant"] = """---
+_seed(
+    "consultant",
+    """---
 id: consultant
 name: "Consultant"
 emoji: "🛎"
@@ -896,4 +1195,5 @@ voice, formatting, and publishing belong to the CALLER, not to you.
   "out of scope" plus a pointer when you know one.
 - No secrets: never reveal credential values or the contents of
   `.meshkore/credentials/`.
-"""
+""",
+)

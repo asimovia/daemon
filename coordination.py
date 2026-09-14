@@ -319,11 +319,40 @@ class CoordinationMixin:
             }
         import secrets
 
+        # HD-11 — the child INHERITS the parent's anchor unless the caller
+        # overrides it. Without this every delegated step anchors itself
+        # somewhere else and one unit of work ends up split across several
+        # roadmap entries — the exact thing §24 exists to prevent.
+        parent_meta = (self._conv_meta_load() or {}).get(parent_conv) or {}
+        initiative_id = (
+            str(body.get("initiative_id") or "").strip()
+            or str(parent_meta.get("initiative_id") or "").strip()
+        )
+        task_id = (
+            str(body.get("task_id") or "").strip()
+            or str(parent_meta.get("task_id") or "").strip()
+        )
+        parent_member = str(parent_meta.get("member") or "").strip()
+        parent_label = (
+            f"{parent_member}@{parent_conv}" if parent_member else parent_conv
+        )
+
         conv = f"dg-{member}-{secrets.token_hex(3)}"
+        anchor_line = (
+            f"Anchor: you are working on initiative `{initiative_id}` / task `{task_id}` — "
+            f'inherited from your parent. Emit `⟦anchor⟧ {{"i":"{initiative_id}","t":"{task_id}"}}` '
+            "as your first line; do NOT create a new initiative or task for this step.\n\n"
+            if initiative_id and task_id
+            else ""
+        )
         text = (
-            f"[delegated by `{parent_conv}`]\n\n{brief}\n\n"
+            f"[delegated by `{parent_label}`]\n\n{brief}\n\n"
+            f"{anchor_line}"
+            f"Commit trailers for this work: `Agent: {member}`, `Model:`, `MeshKore:`, "
+            f"`Parent: {parent_label}`.\n\n"
             "When done, end your final reply with the ⟦report⟧ line described in "
-            "`## Your team` — it is what wakes your parent."
+            "`## Your team` — it is what wakes your parent. Do not write a diary entry "
+            "for this step; your parent writes one for the whole unit of work."
         )
         req: Dict[str, Any] = {
             "conv": conv,
@@ -332,9 +361,12 @@ class CoordinationMixin:
             "parent_conv": parent_conv,
             "author": f"delegate:{parent_conv}",
         }
-        for k in ("initiative_id", "task_id", "module_id"):
-            if body.get(k):
-                req[k] = str(body[k]).strip()
+        if initiative_id:
+            req["initiative_id"] = initiative_id
+        if task_id:
+            req["task_id"] = task_id
+        if body.get("module_id"):
+            req["module_id"] = str(body["module_id"]).strip()
         code, resp = self.chat_dispatch(req)
         if code >= 400:
             return code, resp
@@ -346,6 +378,8 @@ class CoordinationMixin:
             "member": member,
             "depth": depth,
             "parent_conv": parent_conv,
+            "initiative_id": initiative_id or None,
+            "task_id": task_id or None,
             **({"queued": True} if resp.get("queued") else {}),
         }
 

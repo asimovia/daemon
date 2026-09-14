@@ -92,6 +92,23 @@ class VersionWatcher:
             pass
         return "https://architect.meshkore.com/reference/cluster/scripts/daemon.py"
 
+    def _built_contexts(self) -> list:
+        """Every project context already built, plus the default. Built-only
+        on purpose: forcing a build here would construct every registered
+        project on the first tick, which is work the operator did not ask
+        for. A project gets its preamble on the next tick after its first
+        request builds it."""
+        try:
+            reg = getattr(self.daemon, "_registry", None)
+            if reg is not None:
+                out = list(reg.built_contexts())
+                if out:
+                    return out
+        except Exception as e:  # noqa: BLE001
+            _log(f"version-watcher: registry walk failed: {e}")
+        ctx = getattr(self.daemon, "_ctx", None)
+        return [ctx] if ctx is not None else []
+
     def _loop(self) -> None:
         # Initial small grace so we don't fight the boot self-update if
         # both happen to fire on the same first second.
@@ -102,9 +119,19 @@ class VersionWatcher:
             # canonical standard. Independent of the auto_update opt-out:
             # refreshing a doc is not a code upgrade. No-op when already
             # current; re-renders the per-CLI files on any change.
+            # HD-11 — for EVERY project this daemon serves, not just the
+            # boot one. `self.daemon.instructions_renderer` is a per-request
+            # property that resolves to the DEFAULT project, so the loop used
+            # to refresh one cluster's CLAUDE.md and silently leave every
+            # other project on whatever preamble it was scaffolded with —
+            # the same shape of bug as the coordinator binding (ATM14g).
             try:
-                r = getattr(self.daemon, "instructions_renderer", None)
-                if r is not None:
+                seen = set()
+                for ctx in self._built_contexts():
+                    r = getattr(ctx, "instructions_renderer", None)
+                    if r is None or id(r) in seen:
+                        continue
+                    seen.add(id(r))
                     r.refresh_from_remote()
                     # py-1.14.8 — detect+surface standard-version drift
                     # (does NOT auto-migrate; surfaced via /health + WS).

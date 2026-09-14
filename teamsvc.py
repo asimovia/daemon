@@ -437,6 +437,24 @@ class TeamMixin:
             touched.append(conv)
         return touched
 
+    def _team_upgrade_for_project(self) -> None:
+        """HD-10 — bring THIS project's roster up to the current standard
+        without touching the operator's prose: backfill the delegation
+        fields on members that predate them, then offer any canonical
+        member added to the standard since this cluster was seeded. Both
+        are idempotent and both run on the current project's TeamStore."""
+        try:
+            touched = self.team_store.upgrade_delegation_fields()
+            if touched:
+                _log(f"team: backfilled delegation fields on {', '.join(touched)}")
+            added = self.team_store.ensure_canonical_members()
+            if added:
+                _log(f"team: added canonical member(s) {', '.join(added)}")
+                for mid in added:
+                    self._team_broadcast("team.created", mid)
+        except Exception as e:  # noqa: BLE001 — never block a project resolve
+            _log(f"team upgrade skipped: {e}")
+
     def _team_backfill_for(self, project_id: Optional[str]) -> None:
         """Run the coordinator backfill against ONE project, whatever project
         the calling thread is currently on.
@@ -451,6 +469,7 @@ class TeamMixin:
         prev = getattr(self._req_local, "project_id", None)
         try:
             self._set_req_project(project_id)
+            self._team_upgrade_for_project()
             self._team_backfill_onboarding()
         finally:
             self._set_req_project(prev)

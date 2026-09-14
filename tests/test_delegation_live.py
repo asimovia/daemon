@@ -131,6 +131,64 @@ def test_delegate_child_reports_and_wakes_a_custom_parent(daemon: Daemon) -> Non
 
 
 @pytest.mark.cluster("populated")
+def test_child_inherits_the_parents_anchor_and_trailers(daemon: Daemon) -> None:
+    """HD-11 — one unit of work, one roadmap entry. A delegated step that
+    anchors itself elsewhere splits the work across two entries, which is
+    what §24 exists to prevent."""
+    _install_fake_claude(daemon)
+    parent = "anchored-parent"
+    r = daemon.post(
+        "/chat/dispatch",
+        headers=daemon.auth,
+        json={
+            "conv": parent,
+            "text": "start",
+            "initiative_id": "alpha",
+            "task_id": "T-7",
+        },
+    )
+    assert r.status_code in (200, 202), r.text
+    _wait(lambda: _idle(daemon, parent), what="parent idle")
+
+    r = daemon.post(
+        "/chat/delegate",
+        headers=daemon.auth,
+        json={"parent_conv": parent, "member": "deployer", "brief": "ship it"},
+    )
+    assert r.status_code == 202, r.text
+    out = r.json()
+    assert out["initiative_id"] == "alpha" and out["task_id"] == "T-7"
+    child = out["conv"]
+
+    brief = next(m for m in _messages(daemon, child) if m.get("type") == "chat.user")[
+        "text"
+    ]
+    assert '⟦anchor⟧ {"i":"alpha","t":"T-7"}' in brief
+    assert "do NOT create a new initiative or task" in brief
+    assert "`Agent: deployer`" in brief and "`Parent: " in brief
+    assert "Do not write a diary entry" in brief
+
+    snap = daemon.get("/chat/snapshot", headers=daemon.auth).json()
+    row = next(c for c in snap["convs"] if c["conv"] == child)
+    assert row["initiative_id"] == "alpha" and row["task_id"] == "T-7"
+
+    # An explicit override still wins (a parent may re-anchor a side step).
+    r = daemon.post(
+        "/chat/delegate",
+        headers=daemon.auth,
+        json={
+            "parent_conv": parent,
+            "member": "tester",
+            "brief": "verify",
+            "task_id": "T-9",
+        },
+    )
+    assert r.status_code == 202, r.text
+    assert r.json()["task_id"] == "T-9"
+    assert r.json()["initiative_id"] == "alpha"
+
+
+@pytest.mark.cluster("populated")
 def test_cycle_and_depth_are_refused_over_http(daemon: Daemon) -> None:
     _install_fake_claude(daemon)
     daemon.post(

@@ -49,6 +49,8 @@ _PREAMBLE_BEGIN = (
     "<!-- MESHKORE_PREAMBLE_BEGIN"  # marker PREFIX (line carries an em-dash note)
 )
 _PREAMBLE_END = "<!-- MESHKORE_PREAMBLE_END -->"
+_OPERATOR_BEGIN = "<!-- OPERATOR_CONTENT_BEGIN"
+_OPERATOR_END = "<!-- OPERATOR_CONTENT_END -->"
 
 # (filename, audience label, min STANDARD_VERSION that mandates it).
 # Standard §17.2 render-targets table. Paths are repo-root-relative.
@@ -168,6 +170,67 @@ class AgentInstructionsRenderer:
                     pass
         return written
 
+    def _bootstrap_source(self, remote: str) -> Optional[str]:
+        """Create `.meshkore/public/AGENT_INSTRUCTIONS.md` for a project that
+        never had one, adopting the root `CLAUDE.md` as OPERATOR_CONTENT.
+
+        Returns the new source text, or None when it cannot be written. The
+        adopted body has any previous auto-render header stripped — a file
+        rendered by an older daemon would otherwise get its header nested
+        inside its own content."""
+        operator = ""
+        adopted = False
+        try:
+            legacy = self.paths.root / "CLAUDE.md"
+            if legacy.is_file():
+                body = legacy.read_text()
+                # Drop a previous render header (it is re-added by render_targets).
+                if body.lstrip().startswith("<!-- Auto-rendered from"):
+                    end = body.find("-->")
+                    if end >= 0:
+                        body = body[end + 3 :]
+                # Drop a previously rendered preamble, keeping only what the
+                # operator wrote below it.
+                e = body.find(_PREAMBLE_END)
+                if e >= 0:
+                    body = body[e + len(_PREAMBLE_END) :]
+                b = body.find(_OPERATOR_BEGIN)
+                if b >= 0:
+                    body = body[body.find("\n", b) + 1 :]
+                    x = body.find(_OPERATOR_END)
+                    if x >= 0:
+                        body = body[:x]
+                operator = body.strip()
+                adopted = bool(operator)
+        except OSError:
+            operator = ""
+        if not operator:
+            operator = (
+                "# "
+                + (getattr(self.paths.root, "name", "") or "this project")
+                + "\n\nProject-specific rules go here. This block is yours — the "
+                "daemon never rewrites it.\n"
+            )
+        text = (
+            f"{_PREAMBLE_BEGIN} — managed by the daemon, do not hand-edit -->\n\n"
+            f"{remote.strip()}\n\n"
+            f"{_PREAMBLE_END}\n\n"
+            f"{_OPERATOR_BEGIN} — this is your project. Edit freely. -->\n\n"
+            f"{operator}\n\n"
+            f"{_OPERATOR_END}\n"
+        )
+        try:
+            self._source.parent.mkdir(parents=True, exist_ok=True)
+            self._source.write_text(text)
+        except OSError as e:
+            _log(f"instructions-renderer: bootstrap failed: {e}")
+            return None
+        _log(
+            "instructions-renderer: created AGENT_INSTRUCTIONS.md "
+            f"({'adopted CLAUDE.md' if adopted else 'placeholder'} as OPERATOR_CONTENT)"
+        )
+        return text
+
     # ── remote refresh (standard → source preamble block) ───────────
     def refresh_from_remote(self) -> bool:
         """Fetch the canonical preamble and overwrite the
@@ -180,7 +243,18 @@ class AgentInstructionsRenderer:
         try:
             text = self._source.read_text()
         except OSError:
-            return False
+            # HD-11 — SELF-HEAL. A project adopted without a scaffold has no
+            # AGENT_INSTRUCTIONS.md at all, so §17 never engaged for it: its
+            # CLAUDE.md is whatever a human typed, wired to nothing, and no
+            # preamble refresh can ever reach it. Measured 2026-09-14: four of
+            # the seven projects on this machine were in exactly that state.
+            # Adopt the existing CLAUDE.md (if any) as the OPERATOR_CONTENT —
+            # that IS the operator's project-specific rules, which is what the
+            # block is for — so the render below reproduces their file with the
+            # canonical preamble above it and loses nothing.
+            if self._bootstrap_source(remote) is None:
+                return False
+            return True
         b = text.find(_PREAMBLE_BEGIN)
         e = text.find(_PREAMBLE_END)
         if b < 0 or e < 0 or e < b:

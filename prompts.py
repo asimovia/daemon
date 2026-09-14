@@ -492,12 +492,18 @@ class BriefingPipeline:
 
     def _delegation_position(self) -> Dict[str, Any]:
         """HD-3 — where this conv sits in the delegation tree, read from the
-        conv sidecar (cheap: one small JSON). `{depth, parent, max_depth}`."""
-        depth, parent = 0, None
+        conv sidecar (cheap: one small JSON).
+        `{depth, parent, member, max_depth}`."""
+        depth, parent, member = 0, None, None
         # The coordinator conv is the operator's root by definition, whatever
         # linkage the architect-consult protocol left in its sidecar.
         if self.conv == "_onboarding_v1":
-            return {"depth": 0, "parent": None, "max_depth": self._max_depth()}
+            return {
+                "depth": 0,
+                "parent": None,
+                "member": self._sidecar_member(),
+                "max_depth": self._max_depth(),
+            }
         try:
             meta = (
                 json.loads(
@@ -506,10 +512,29 @@ class BriefingPipeline:
                 or {}
             )
             parent = str(meta.get("parent_conv") or "") or None
+            member = str(meta.get("member") or "") or None
             depth = int(meta.get("depth") or (1 if parent else 0))
         except Exception:  # noqa: BLE001 — no sidecar = a root
             pass
-        return {"depth": depth, "parent": parent, "max_depth": self._max_depth()}
+        return {
+            "depth": depth,
+            "parent": parent,
+            "member": member,
+            "max_depth": self._max_depth(),
+        }
+
+    def _sidecar_member(self) -> Optional[str]:
+        """The team member this conv is an instance of, from the sidecar."""
+        try:
+            meta = (
+                json.loads(
+                    (self.paths.runtime / "conv_meta.json").read_text() or "{}"
+                ).get(self.conv)
+                or {}
+            )
+            return str(meta.get("member") or "") or None
+        except Exception:  # noqa: BLE001
+            return None
 
     def _max_depth(self) -> int:
         try:
@@ -521,17 +546,20 @@ class BriefingPipeline:
         return 3
 
     def _section_team(self) -> str:
-        """HD-3 (hierarchical-delegation) — `## Your team`: the catalog this
-        agent may delegate to, the THREE triggers that justify delegating,
-        the one call that does it, and the report contract every child owes
-        its parent.
+        """HD-3/HD-9/HD-11 (hierarchical-delegation) — `## Your team`.
 
-        Skipped for the roadmap-architect (its SOP dispatches waves through
-        /chat/dispatch and reads [architect-wake]; a second delegation
-        doctrine would contradict it) and for service agents that are
-        themselves leaves (deploy / db / testing / audit / docs / review —
-        they redirect out-of-scope work instead of delegating). A conv at
-        max depth gets the report contract only: it may not delegate."""
+        Four things an agent needs and could not previously know: WHO is in
+        the catalog and what each is for (`owns`), WHEN handing off is right
+        (the three triggers + this member's own `never` line), HOW to do it
+        (one call, then end the turn), and what a child owes its parent (the
+        anchor it inherits, the report, the commit trailers, who writes the
+        diary entry).
+
+        Skipped for the roadmap-architect (its SOP already dispatches waves
+        and reads `[architect-wake]`; two delegation doctrines would
+        contradict each other) and for service agents that are leaves by
+        design. A conv at max depth keeps the reporting half and loses the
+        delegating half."""
         if self.agent_type not in ("custom", None):
             return ""
         try:
@@ -552,10 +580,17 @@ class BriefingPipeline:
                 port = 5570
         base = _daemon_base_url(port)
         cluster_id = getattr(self.cluster, "id", "") or ""
+        me = pos.get("member") or ""
 
-        def _purpose(mid: str) -> str:
+        def _one_line(m: Dict[str, Any]) -> str:
+            """`owns` is authored for exactly this purpose. Fall back to the
+            first prose line only for a member the operator wrote before the
+            field existed (the daemon backfills the canonical ones on boot)."""
+            owns = str(m.get("owns") or "").strip()
+            if owns:
+                return owns
             try:
-                body = (store.team_get(mid).get("body") or "").strip()
+                body = (store.team_get(str(m.get("id"))).get("body") or "").strip()
             except Exception:  # noqa: BLE001
                 return ""
             for para in body.split("\n\n"):
@@ -564,58 +599,119 @@ class BriefingPipeline:
                     return (line[:140] + "…") if len(line) > 140 else line
             return ""
 
-        rows = []
+        rows, mine = [], None
         for m in roster:
             mid = str(m.get("id") or "")
-            # Singletons (architect-master, roadmap-orchestrator) are system
-            # roles with one instance each — never a delegation target.
-            if not mid or str(m.get("kind") or "") == "singleton":
+            if not mid:
                 continue
-            eng = " / ".join(
-                x for x in (str(m.get("client") or ""), str(m.get("model") or "")) if x
-            )
-            rows.append(
-                f"- `{mid}` · {m.get('name') or mid}"
-                + (f" ({eng})" if eng else "")
-                + (f" — {_purpose(mid)}" if _purpose(mid) else "")
-            )
+            if mid == me:
+                mine = m
+                continue
+            # Singletons are system roles with one instance each — the
+            # architect-master and the orchestrator are never delegation
+            # targets, they are who delegates.
+            if str(m.get("kind") or "") == "singleton":
+                continue
+            rows.append(f"- `{mid}` · {m.get('name') or mid} — {_one_line(m)}")
 
-        report_contract = (
-            "### Report contract (owed by every delegated child)\n\n"
-            "When your work is complete, the LAST line of your final reply MUST be one JSON object on one line:\n\n"
-            '`⟦report⟧ {"outcome":"success|partial|failed|blocked|no-recipe","commit":"<sha or null>",'
+        anchor_rule = (
+            "1. **Anchor**: you inherit your parent's `(initiative, task)` — it is stated in your brief. "
+            'Emit `⟦anchor⟧ {"i":"<init>","t":"<task>"}` with THOSE ids. Do NOT invent a new initiative or task '
+            "for a step someone delegated to you; that splits one piece of work across two roadmap entries."
+        )
+        report_rule = (
+            "2. **Report**: the LAST line of your final reply MUST be one JSON object on one line:\n\n"
+            '   `⟦report⟧ {"outcome":"success|partial|failed|blocked|no-recipe","commit":"<sha or null>",'
             '"files":["<path>",…],"tests":"green|red|none","next":"<one line: what remains or why blocked>"}`\n\n'
-            "The daemon strips it from the chat and posts it to your parent as a `[delegate-wake]` turn. "
-            "No report = outcome `no-report` = counted as a failure. Never fake `success` without a real commit sha."
+            "   The daemon strips it from the chat and posts it to your parent. No report = outcome `no-report` = "
+            "counted as a failure. Never claim `success` without a real commit sha."
+        )
+        commit_rule_child = (
+            "3. **Commits**: your trailers are `Agent: <your member id>`, `Model:`, `MeshKore:` — and, because this "
+            "work was delegated, `Parent: <parent member id>@<parent conv>` (Standard §9.1). Name the task id in the "
+            "commit body too, not only in the anchor."
+        )
+        diary_rule_child = (
+            "4. **Diary**: do NOT write a `.meshkore/log/<date>.md` entry for the step you were delegated. Your parent "
+            "writes ONE entry covering the whole unit of work, from your report — otherwise a single feature leaves "
+            "five interleaved fragments. The ONE exception is a durable operation that must be findable by date on its "
+            "own (a release, a deploy, a standard bump): that writes its own entry AND reports."
+        )
+        child_duties = "### What you owe your parent\n\n" + "\n".join(
+            [anchor_rule, report_rule, commit_rule_child, diary_rule_child]
+        )
+        root_duties = (
+            "### What you owe the operator (you are a root — nobody delegated to you)\n\n"
+            "1. **Anchor** this conv to its `(initiative, task)` the usual way (Standard §24); every child you delegate "
+            "inherits it, so the whole unit of work stays on ONE roadmap entry.\n"
+            "2. **No report needed** — you answer the operator directly. Your children owe reports to YOU.\n"
+            "3. **Commits**: `Agent: <your member id>`, `Model:`, `MeshKore:` (no `Parent:` — you have none).\n"
+            "4. **Diary**: YOU write the `.meshkore/log/<date>.md` entry, and it covers the whole unit of work — "
+            "yours AND what your children did, summarised from their reports, naming the members involved and the "
+            "`#<initiative>` / `#<task>`. One entry per unit, not one per agent."
         )
 
-        head = f"## Your team — delegation (you are `{self.conv}`, depth {pos['depth']} of {pos['max_depth']})"
+        head = (
+            f"## Your team — delegation (you are `{self.conv}`"
+            + (f", member `{me}`" if me else "")
+            + f", depth {pos['depth']} of {pos['max_depth']})"
+        )
         if pos["parent"]:
-            head += f"\n\nYou were delegated by `{pos['parent']}`. Do the brief you were given, nothing wider; report to it, never to the operator."
+            head += (
+                f"\n\nYou were delegated by `{pos['parent']}`. Do the brief you were given and nothing wider; "
+                "report to it, never to the operator."
+            )
         if pos["depth"] >= pos["max_depth"]:
             return (
                 head
-                + "\n\n**You are at the maximum depth: you may NOT delegate.** Do the work yourself; if part of it needs a role you are not, say so in `next` and report `partial`.\n\n"
-                + report_contract
+                + "\n\n**You are at the maximum delegation depth: you may NOT delegate.** Do the work yourself; "
+                "if part of it needs a role you are not, say so in `next` and report `partial`.\n\n"
+                + child_duties
             )
-        catalog = "### Catalog\n\n" + "\n".join(rows)
+
+        catalog = "### Catalog — who to hand what to\n\n" + "\n".join(rows)
+        never = str((mine or {}).get("never") or "").strip()
+        prefers = [str(x) for x in ((mine or {}).get("delegates_to") or [])]
+        boundary = ""
+        if never or prefers:
+            bits = []
+            if never:
+                bits.append(
+                    f"**You must NOT** {never[0].lower() + never[1:]} Hand it to the member that owns it."
+                )
+            if prefers:
+                bits.append(
+                    "You normally hand off to: "
+                    + ", ".join(f"`{x}`" for x in prefers)
+                    + "."
+                )
+            boundary = "### Your own boundary\n\n" + " ".join(bits)
         when = (
             "### Delegate ONLY when one of these holds\n\n"
             "1. The work crosses into ANOTHER module (a frontend task needs an API change): delegate that half, keep yours.\n"
             "2. The step needs a PRIVILEGED role: deploys, releases and publishing go to `deployer` — even if you know how.\n"
             "3. The step is LONG and OPAQUE (a full test run, a deploy pipeline): delegate it so your turn can end instead of blocking.\n\n"
-            "Otherwise do it yourself — a small fix, its test and its commit are ONE agent's job. Never delegate to spread a task thin, and never delegate a step that is already running."
+            "Otherwise do it yourself — a small fix, its test and its commit are ONE agent's job. Never delegate to spread a task "
+            "thin, never delegate a step that is already running, and never delegate just to avoid reading code."
         )
         how = (
             "### How\n\n"
-            f"`POST {base}/chat/delegate` with BOTH headers `Authorization: Bearer <token from .meshkore/credentials/portal-token>` and `X-MeshKore-Project: {cluster_id}`. Body:\n\n"
+            f"`POST {base}/chat/delegate` with BOTH headers `Authorization: Bearer <token from .meshkore/credentials/portal-token>` "
+            f"and `X-MeshKore-Project: {cluster_id}`. Body:\n\n"
             '```json\n{"parent_conv":"'
             + self.conv
-            + '","member":"<id from the catalog>","brief":"<what to do, its acceptance, where the relevant code is>","initiative_id":"<yours>","task_id":"<yours>"}\n```\n\n'
-            "It answers `202 {conv, depth}`. **Then END YOUR TURN.** Do not poll, do not sleep. When the child finishes, the daemon posts a `[delegate-wake]` turn to you with its report; several children → one wake each. "
-            f"Fan-out is capped per parent and depth at {pos['max_depth']}: a 409/429 tells you why — do that part yourself."
+            + '","member":"<id from the catalog>",'
+            '"brief":"<what to do, its acceptance, where the relevant code is>"}\n```\n\n'
+            "The child INHERITS your initiative and task automatically — pass `initiative_id`/`task_id` only to override them. "
+            "It answers `202 {conv, depth}`. **Then END YOUR TURN.** Do not poll, do not sleep. When the child finishes, the daemon "
+            "posts a `[delegate-wake]` turn to you with its report; several children → one wake each. Fan-out is capped per parent "
+            f"and depth at {pos['max_depth']}: a 409/429 tells you why — do that part yourself."
         )
-        return "\n\n".join([head, catalog, when, how, report_contract])
+        parts = [head, catalog]
+        if boundary:
+            parts.append(boundary)
+        parts += [when, how, child_duties if pos["parent"] else root_duties]
+        return "\n\n".join(parts)
 
     def _section_core_rules(self) -> str:
         # SINGLE source of truth: the live daemon port the runner injected.

@@ -7,6 +7,64 @@
 
 # daemon — version changelog
 
+- 1.35.16 — **FOUR OF SEVEN PROJECTS HAD A `CLAUDE.md` WIRED TO NOTHING.**
+  Follow-on from 1.35.15: fixing WHO gets the §17 refresh exposed that most
+  projects have no `.meshkore/public/AGENT_INSTRUCTIONS.md` at all. They were
+  adopted, not scaffolded, so §17 never engaged: their `CLAUDE.md` is
+  whatever a human typed once, connected to no standard, unreachable by any
+  refresh. `refresh_from_remote` now self-heals — it creates the source file
+  and **adopts the existing `CLAUDE.md` as the OPERATOR_CONTENT block**,
+  which is precisely what that block is for, so the render reproduces the
+  operator's rules with the canonical preamble above them and loses nothing.
+  A previous render header or an already-rendered preamble in the adopted
+  file is stripped rather than nested. No CLAUDE.md at all yields a
+  placeholder block, never an empty one.
+
+- 1.35.15 — **EVERY PROJECT'S `CLAUDE.md` WAS FROZEN AT ITS SCAFFOLD
+  PREAMBLE.** The §17 refresh in the VersionWatcher read
+  `self.daemon.instructions_renderer`, a per-request property that resolves
+  to the DEFAULT project — so one shared daemon refreshed exactly one
+  cluster's per-CLI files and every other project kept whatever preamble it
+  was created with, forever. Measured on this machine: the boot project had
+  the current text, a sibling still pointed agents at `.meshkore/protocols/`,
+  a folder renamed away on 2026-06-21. Same shape as the coordinator-binding
+  bug (ATM14g): a per-project property called from a daemon-global loop. The
+  watcher now walks every BUILT context (building them all here would do work
+  the operator never asked for — a project gets its refresh on the next tick
+  after its first request). Also fixes the stale path at the canonical
+  source: the published preamble now names `.meshkore/workflows/` and the
+  W-numbered runbooks.
+
+- 1.35.14 — **THE TEAM CARD NOW SAYS WHO TO HAND WORK TO, AND A TREE OF
+  AGENTS LEAVES ONE TRACE.** Standard v33 (§28), initiative
+  `hierarchical-delegation` (HD-9/10/11 + HD-5's `tester`). py-1.35.13 gave
+  any agent the ability to delegate; nothing told it WHO existed or what
+  they were for — the briefing catalog was built by truncating each member's
+  init prompt to 140 chars, which reads as a job title, not as an answer to
+  "delegate to me when…". Member cards gain three optional fields — `owns`
+  (one line, the catalog entry every other member reads), `delegates_to`,
+  `never` (the hand-off boundary) — validated as one line of ≤240 chars
+  because they are injected into every other member's system prompt on every
+  spawn. `TeamStore.upgrade_delegation_fields` backfills the canonical
+  values into rosters that predate the fields **without touching the prose
+  body** (it is the operator's, hand-edited and git-tracked) and skips
+  members the contract doesn't know rather than guessing;
+  `ensure_canonical_members` offers a newly-canonical member ONCE and
+  records it, so a deletion sticks. Both run on the first touch of every
+  project the shared daemon serves. The canonical team gains a tenth member,
+  `tester` (agent_type `testing`), whose first rule is to follow
+  `.meshkore/workflows/W10-verify-<project>.md` and report `no-recipe`
+  rather than improvise a suite. Documentation duties across a tree are now
+  enforced where they can be: `POST /chat/delegate` makes the child INHERIT
+  the parent's `(initiative, task)` (an explicit body field still overrides)
+  and states them, the commit trailers (`Agent: <member id>`,
+  `Parent: <parent>@<conv>`) and the no-diary-entry rule in the brief, so one
+  unit of work stays on one roadmap entry instead of minting a near-duplicate
+  per delegated step. The `## Your team` briefing section now renders the
+  catalog from `owns`, adds the member's own boundary, and splits its closing
+  duties by position — a child owes its parent a report, a root owes the
+  operator one diary entry covering its children's work.
+
 - 1.35.13 — **ANY AGENT CAN DELEGATE TO THE TEAM CATALOG; CHILDREN WAKE THEIR
   PARENT.** Initiative `hierarchical-delegation` (HD-1/2/3). The wake on a
   child's final was roadmap-architect-only, with a note that generalising it
