@@ -7,6 +7,30 @@
 
 # daemon — version changelog
 
+- 1.35.13 — **ANY AGENT CAN DELEGATE TO THE TEAM CATALOG; CHILDREN WAKE THEIR
+  PARENT.** Initiative `hierarchical-delegation` (HD-1/2/3). The wake on a
+  child's final was roadmap-architect-only, with a note that generalising it
+  "needs cycle-protection design first" — the guards now exist, in the daemon,
+  not in prompts. `_dispatch_mutex_check` refuses, for ANY parented dispatch, a
+  cycle (409 `delegation-cycle`), a depth beyond `cluster.yaml#delegation.max_depth`
+  (409, default 3) and more live children per parent than `architect.wave_cap`
+  (429); `depth` lives in the conv sidecar; re-entering an existing child is
+  not a new edge; the coordinator conv is always a root. `⟦report⟧
+  {outcome, commit, files, tests, next}` is the child's last line — same marker
+  family as `⟦anchor⟧`, captured on the delta and the final path, never shown
+  in the chat, persisted on the conv and quoted verbatim in the wake; no report
+  is an explicit `no-report` failure and a non-zero exit overrides a happy
+  report. A `[delegate-wake]` user turn resumes any parent with a verdict per
+  outcome; a wake to an archived parent is dropped and logged. The architect
+  branch keeps its `[architect-wake]` shape and matrix, fed by the report.
+  `POST /chat/delegate {parent_conv, member, brief, …}` creates a bound child
+  with the tree fields filled in and rides the normal dispatch path. Custom
+  convs get a `## Your team` briefing section: the catalog (singletons out),
+  the three delegation triggers, the call, "end your turn after delegating",
+  the report contract; a conv at max depth may not delegate. Verified with a
+  spawned daemon: a custom parent delegates in one call, the child reports and
+  wakes it exactly once; cycle + depth refused over HTTP.
+
 - 1.35.12 — **THE MASTER CHAT OF EVERY PROJECT BUT ONE WAS BOUND TO NO MEMBER.**
   Five rounds of "the team card says muse, the chat header says Auto" (ATM14),
   four of them fixed in the browser, and the defect was never there. The
