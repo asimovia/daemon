@@ -203,6 +203,9 @@ def route_post(self, daemon):  # noqa: N802
         return self._json(*daemon.chat_dispatch(self._read_json_body()))
     if p == "/chat/cancel":
         return self._json(*daemon.chat_cancel(self._read_json_body()))
+    # HD-3 (hierarchical-delegation) — hand a step to a catalog member.
+    if p == "/chat/delegate":
+        return self._json(*daemon.chat_delegate(self._read_json_body()))
 
     # py-1.12.19 — Standard v16 chat-turn queue mutations.
     #   POST /chat/conv/<id>/queue                  {text}      → add

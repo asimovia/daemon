@@ -5,7 +5,7 @@ still resolves on the combined instance -> byte-identical."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from prompts import _agent_type_normalised
 from teamsvc import COORDINATOR_CONV
@@ -67,6 +67,13 @@ class ChatMixin:
         parent_conv = body.get("parent_conv")
         if parent_conv is not None:
             parent_conv = str(parent_conv).strip() or None
+        # HD-1 (hierarchical-delegation) — a dispatch that names a parent is
+        # creating (or re-entering) a child: its depth is the parent's + 1.
+        # Computed here, validated in _dispatch_mutex_check, persisted with
+        # the parent_conv so the tree survives a restart.
+        depth: Optional[int] = (
+            self._conv_meta_depth(parent_conv) + 1 if parent_conv else None
+        )
         # py-1.10.19 — `initiative_id` + `task_id` (initiative
         # `agent-activity-surface`). Both already flow on the wire
         # (architect prompt + story-runner cockpit dispatch); now
@@ -164,6 +171,7 @@ class ChatMixin:
             parent_conv=parent_conv,
             task_id=task_id,
             initiative_id=initiative_id,
+            depth=depth,
         )
         if mutex_err is not None:
             code_err, body_err = mutex_err
@@ -255,6 +263,7 @@ class ChatMixin:
                 client=client_pref,
                 provider=provider_pref,
                 member=member,
+                depth=depth,
             )
         except Exception as e:
             return 400, {"error": str(e)}

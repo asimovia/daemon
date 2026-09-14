@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from prompts import _agent_type_normalised
+from utils import _log
 
 
 class CoordinationMixin:
@@ -19,6 +20,7 @@ class CoordinationMixin:
         parent_conv: Optional[str],
         task_id: Optional[str],
         initiative_id: Optional[str] = None,
+        depth: Optional[int] = None,
     ) -> Optional[Tuple[int, Dict[str, Any]]]:
         """py-1.10.25 — server-side enforcement of dispatch invariants
         the architect prompt claims but the LLM sometimes ignores.
@@ -107,6 +109,22 @@ class CoordinationMixin:
         # Invariants 2 + 3 both need the conv_meta sidecar.
         if parent_conv:
             all_meta = self._conv_meta_load()
+
+            # HD-1 (hierarchical-delegation) — tree guards. These are what
+            # make "any agent may delegate" safe to switch on: the wake hook
+            # used to be roadmap-architect-only precisely because nothing
+            # here stopped a custom conv from delegating to itself, or a
+            # chain from growing without bound. All three are cheap sidecar
+            # reads; all three refuse with a hint the agent can act on.
+            tree_err = self._delegation_tree_check(
+                conv=conv,
+                parent_conv=parent_conv,
+                depth=depth,
+                live=live,
+                all_meta=all_meta,
+            )
+            if tree_err is not None:
+                return tree_err
 
             # Invariant 2: no parallel dispatch on same (parent_conv, task_id).
             # Only meaningful when both parent_conv and task_id are set —
@@ -263,6 +281,166 @@ class CoordinationMixin:
                 }
 
         return None
+
+    def chat_delegate(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        """HD-3 — `POST /chat/delegate`: the ONE call an agent makes to hand a
+        step to a catalog member.
+
+        Body: `parent_conv` (the caller), `member` (catalog id), `brief`
+        (what to do), optional `initiative_id` / `task_id` / `module_id` /
+        `title`. Creates a fresh child conv bound to the member with the
+        parent recorded, so every guard in `_dispatch_mutex_check` (cycle,
+        depth, fan-out, task mutex) and the wake on final apply — this is
+        `/chat/dispatch` with the tree fields filled in correctly, not a
+        second dispatch path. Returns `202 {conv, depth, member}`."""
+        if not isinstance(body, dict):
+            return 400, {"error": "JSON object body required"}
+        parent_conv = str(body.get("parent_conv") or "").strip()
+        member = str(body.get("member") or "").strip()
+        brief = str(body.get("brief") or body.get("text") or "").strip()
+        missing = [
+            k
+            for k, v in (
+                ("parent_conv", parent_conv),
+                ("member", member),
+                ("brief", brief),
+            )
+            if not v
+        ]
+        if missing:
+            return 400, {"error": "delegate-missing-fields", "missing": missing}
+        if not self.team_store.exists(member):
+            return 400, {"error": f"unknown team member {member!r}", "member": member}
+        if parent_conv not in (self._conv_meta_load() or {}):
+            return 404, {
+                "error": "unknown-parent-conv",
+                "parent_conv": parent_conv,
+                "hint": "parent_conv must be YOUR conv id (the one you were dispatched on).",
+            }
+        import secrets
+
+        conv = f"dg-{member}-{secrets.token_hex(3)}"
+        text = (
+            f"[delegated by `{parent_conv}`]\n\n{brief}\n\n"
+            "When done, end your final reply with the ⟦report⟧ line described in "
+            "`## Your team` — it is what wakes your parent."
+        )
+        req: Dict[str, Any] = {
+            "conv": conv,
+            "text": text,
+            "member": member,
+            "parent_conv": parent_conv,
+            "author": f"delegate:{parent_conv}",
+        }
+        for k in ("initiative_id", "task_id", "module_id"):
+            if body.get(k):
+                req[k] = str(body[k]).strip()
+        code, resp = self.chat_dispatch(req)
+        if code >= 400:
+            return code, resp
+        depth = self._conv_meta_depth(conv)
+        _log(f"delegate: {parent_conv} → {conv} ({member}, depth {depth})")
+        return 202, {
+            "ok": True,
+            "conv": conv,
+            "member": member,
+            "depth": depth,
+            "parent_conv": parent_conv,
+            **({"queued": True} if resp.get("queued") else {}),
+        }
+
+    def _delegation_tree_check(
+        self,
+        *,
+        conv: str,
+        parent_conv: str,
+        depth: Optional[int],
+        live: Any,
+        all_meta: Dict[str, Any],
+    ) -> Optional[Tuple[int, Dict[str, Any]]]:
+        """HD-1 — the three guards that bound a delegation tree.
+
+        Cycle: `conv` may not be its own parent, nor any ancestor of the
+        parent (a→b→a). Depth: the child's depth (parent + 1) may not exceed
+        `cluster.yaml#delegation.max_depth` (default 3). Fan-out: a parent
+        may not have more live children than `architect.wave_cap` — the same
+        cap the roadmap-architect's waves already obey, now for every conv.
+
+        Re-entering an EXISTING child (a follow-up turn on the same conv from
+        the same parent) passes all three: it is not a new edge."""
+        if conv == parent_conv:
+            return 409, {
+                "error": "delegation-cycle",
+                "conv": conv,
+                "parent_conv": parent_conv,
+                "hint": "A conv cannot delegate to itself.",
+            }
+        ancestors = self._conv_meta_ancestors(parent_conv)
+        if conv in ancestors:
+            return 409, {
+                "error": "delegation-cycle",
+                "conv": conv,
+                "parent_conv": parent_conv,
+                "ancestors": [parent_conv, *ancestors],
+                "hint": (
+                    f"`{conv}` is an ancestor of `{parent_conv}` — a child may "
+                    "never delegate back up its own tree. Report to your parent "
+                    "with a ⟦report⟧ block instead."
+                ),
+            }
+        existing = all_meta.get(conv) or {}
+        re_entry = existing.get("parent_conv") == parent_conv
+        max_depth = self._delegation_max_depth()
+        if depth is not None and depth > max_depth and not re_entry:
+            return 409, {
+                "error": "delegation-depth-exceeded",
+                "conv": conv,
+                "parent_conv": parent_conv,
+                "depth": depth,
+                "max_depth": max_depth,
+                "hint": (
+                    f"`{parent_conv}` sits at depth {depth - 1}; the tree is "
+                    f"capped at {max_depth} (cluster.yaml#delegation.max_depth). "
+                    "Do the work yourself and ⟦report⟧ to your parent."
+                ),
+            }
+        if not re_entry:
+            cap = self._wave_cap()
+            children = [
+                c
+                for c in live
+                if c != conv
+                and (all_meta.get(c) or {}).get("parent_conv") == parent_conv
+            ]
+            if len(children) >= cap:
+                return 429, {
+                    "error": "wave-cap-reached",
+                    "wave_cap": cap,
+                    "current_wave_size": len(children),
+                    "parent_conv": parent_conv,
+                    "children": sorted(children),
+                    "hint": (
+                        f"`{parent_conv}` already has {len(children)} live "
+                        f"child(ren) (cap={cap}). End your turn; each child "
+                        "wakes you with its ⟦report⟧ when it finishes, then "
+                        "delegate the next one. Operator can raise "
+                        "`cluster.yaml.architect.wave_cap`."
+                    ),
+                }
+        return None
+
+    def _delegation_max_depth(self) -> int:
+        """HD-1 — `cluster.yaml#delegation.max_depth`, default 3, clamped
+        1..8. Depth 0 is the operator's root; 3 allows
+        root → developer → deployer → tester without leaving room for
+        a runaway chain."""
+        try:
+            raw = (self.cluster.data.get("delegation") or {}).get("max_depth")
+            if raw is None:
+                return 3
+            return max(1, min(8, int(raw)))
+        except Exception:
+            return 3
 
     def _wave_cap(self) -> int:
         """Return the per-architect parallel-worker cap. Read from

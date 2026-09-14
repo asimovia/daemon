@@ -243,6 +243,7 @@ class BriefingPipeline:
             self._section_project_context(),
             self._section_role(),
             self._section_member(),
+            self._section_team(),
             self._section_core_rules(),
             self._section_agent_focus(),
             self._section_agent_redirect(),
@@ -488,6 +489,133 @@ class BriefingPipeline:
         return (
             "## Team member profile (your standing instructions)\n\n" + self.member_body
         )
+
+    def _delegation_position(self) -> Dict[str, Any]:
+        """HD-3 — where this conv sits in the delegation tree, read from the
+        conv sidecar (cheap: one small JSON). `{depth, parent, max_depth}`."""
+        depth, parent = 0, None
+        # The coordinator conv is the operator's root by definition, whatever
+        # linkage the architect-consult protocol left in its sidecar.
+        if self.conv == "_onboarding_v1":
+            return {"depth": 0, "parent": None, "max_depth": self._max_depth()}
+        try:
+            meta = (
+                json.loads(
+                    (self.paths.runtime / "conv_meta.json").read_text() or "{}"
+                ).get(self.conv)
+                or {}
+            )
+            parent = str(meta.get("parent_conv") or "") or None
+            depth = int(meta.get("depth") or (1 if parent else 0))
+        except Exception:  # noqa: BLE001 — no sidecar = a root
+            pass
+        return {"depth": depth, "parent": parent, "max_depth": self._max_depth()}
+
+    def _max_depth(self) -> int:
+        try:
+            raw = (self.cluster.data.get("delegation") or {}).get("max_depth")
+            if raw is not None:
+                return max(1, min(8, int(raw)))
+        except Exception:  # noqa: BLE001
+            pass
+        return 3
+
+    def _section_team(self) -> str:
+        """HD-3 (hierarchical-delegation) — `## Your team`: the catalog this
+        agent may delegate to, the THREE triggers that justify delegating,
+        the one call that does it, and the report contract every child owes
+        its parent.
+
+        Skipped for the roadmap-architect (its SOP dispatches waves through
+        /chat/dispatch and reads [architect-wake]; a second delegation
+        doctrine would contradict it) and for service agents that are
+        themselves leaves (deploy / db / testing / audit / docs / review —
+        they redirect out-of-scope work instead of delegating). A conv at
+        max depth gets the report contract only: it may not delegate."""
+        if self.agent_type not in ("custom", None):
+            return ""
+        try:
+            from team import TeamStore
+
+            store = TeamStore(self.paths)
+            roster = store.team_list()
+        except Exception:  # noqa: BLE001 — no roster, no section
+            return ""
+        if not roster:
+            return ""
+        pos = self._delegation_position()
+        port = self.daemon_port
+        if not port:
+            try:
+                port = int(self.paths.port_file.read_text().strip())
+            except (OSError, ValueError):
+                port = 5570
+        base = _daemon_base_url(port)
+        cluster_id = getattr(self.cluster, "id", "") or ""
+
+        def _purpose(mid: str) -> str:
+            try:
+                body = (store.team_get(mid).get("body") or "").strip()
+            except Exception:  # noqa: BLE001
+                return ""
+            for para in body.split("\n\n"):
+                line = " ".join(para.split())
+                if line and not line.startswith("#"):
+                    return (line[:140] + "…") if len(line) > 140 else line
+            return ""
+
+        rows = []
+        for m in roster:
+            mid = str(m.get("id") or "")
+            # Singletons (architect-master, roadmap-orchestrator) are system
+            # roles with one instance each — never a delegation target.
+            if not mid or str(m.get("kind") or "") == "singleton":
+                continue
+            eng = " / ".join(
+                x for x in (str(m.get("client") or ""), str(m.get("model") or "")) if x
+            )
+            rows.append(
+                f"- `{mid}` · {m.get('name') or mid}"
+                + (f" ({eng})" if eng else "")
+                + (f" — {_purpose(mid)}" if _purpose(mid) else "")
+            )
+
+        report_contract = (
+            "### Report contract (owed by every delegated child)\n\n"
+            "When your work is complete, the LAST line of your final reply MUST be one JSON object on one line:\n\n"
+            '`⟦report⟧ {"outcome":"success|partial|failed|blocked|no-recipe","commit":"<sha or null>",'
+            '"files":["<path>",…],"tests":"green|red|none","next":"<one line: what remains or why blocked>"}`\n\n'
+            "The daemon strips it from the chat and posts it to your parent as a `[delegate-wake]` turn. "
+            "No report = outcome `no-report` = counted as a failure. Never fake `success` without a real commit sha."
+        )
+
+        head = f"## Your team — delegation (you are `{self.conv}`, depth {pos['depth']} of {pos['max_depth']})"
+        if pos["parent"]:
+            head += f"\n\nYou were delegated by `{pos['parent']}`. Do the brief you were given, nothing wider; report to it, never to the operator."
+        if pos["depth"] >= pos["max_depth"]:
+            return (
+                head
+                + "\n\n**You are at the maximum depth: you may NOT delegate.** Do the work yourself; if part of it needs a role you are not, say so in `next` and report `partial`.\n\n"
+                + report_contract
+            )
+        catalog = "### Catalog\n\n" + "\n".join(rows)
+        when = (
+            "### Delegate ONLY when one of these holds\n\n"
+            "1. The work crosses into ANOTHER module (a frontend task needs an API change): delegate that half, keep yours.\n"
+            "2. The step needs a PRIVILEGED role: deploys, releases and publishing go to `deployer` — even if you know how.\n"
+            "3. The step is LONG and OPAQUE (a full test run, a deploy pipeline): delegate it so your turn can end instead of blocking.\n\n"
+            "Otherwise do it yourself — a small fix, its test and its commit are ONE agent's job. Never delegate to spread a task thin, and never delegate a step that is already running."
+        )
+        how = (
+            "### How\n\n"
+            f"`POST {base}/chat/delegate` with BOTH headers `Authorization: Bearer <token from .meshkore/credentials/portal-token>` and `X-MeshKore-Project: {cluster_id}`. Body:\n\n"
+            '```json\n{"parent_conv":"'
+            + self.conv
+            + '","member":"<id from the catalog>","brief":"<what to do, its acceptance, where the relevant code is>","initiative_id":"<yours>","task_id":"<yours>"}\n```\n\n'
+            "It answers `202 {conv, depth}`. **Then END YOUR TURN.** Do not poll, do not sleep. When the child finishes, the daemon posts a `[delegate-wake]` turn to you with its report; several children → one wake each. "
+            f"Fan-out is capped per parent and depth at {pos['max_depth']}: a 409/429 tells you why — do that part yourself."
+        )
+        return "\n\n".join([head, catalog, when, how, report_contract])
 
     def _section_core_rules(self) -> str:
         # SINGLE source of truth: the live daemon port the runner injected.

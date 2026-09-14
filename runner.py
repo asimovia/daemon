@@ -124,6 +124,9 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         # conv is an instance of, injected into the FIRST turn's system prompt
         # by BriefingPipeline (`_section_member`). None for non-member convs.
         self.member_body = member_body
+        # HD-2 — the parsed ⟦report⟧ of the CURRENT turn (None until the
+        # child emits one). Read by runnerloop when the turn finalises.
+        self.report: Optional[Dict[str, Any]] = None
         self.stream_id = f"s_{int(time.time() * 1000):x}_{secrets.token_hex(2)}"
         self.pid: Optional[int] = None
         self.proc: Any = None  # subprocess.Popen
@@ -186,6 +189,14 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         + r"anchor-progress"
         + _ANCHOR_CLOSE
         + r"\s*(\{[^\n]*\})\s*(?:\n|$)",
+    )
+    # HD-2 (hierarchical-delegation) — the child's end-of-turn report. Same
+    # bracket-agnostic marker family as ⟦anchor⟧; one JSON object on one
+    # line, conventionally the LAST line of the final reply. Captured into
+    # `self.report` (runneranchor._take_report) and stripped from the
+    # visible text like the other markers.
+    _REPORT_RE = re.compile(
+        _ANCHOR_OPEN + r"report" + _ANCHOR_CLOSE + r"\s*(\{[^\n]*\})\s*(?:\n|$)",
     )
 
     def _briefing(self) -> str:

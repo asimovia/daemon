@@ -6,7 +6,7 @@ every self.* resolves on the combined instance -> byte-identical."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from prompts import _agent_type_from_conv_slug, _agent_type_normalised
 from utils import _debug_emit, _log, parse_frontmatter
@@ -82,6 +82,7 @@ class WakeMixin:
         child_agent_id: Optional[str],
         child_final_text: str,
         child_exit: Optional[int],
+        child_report: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Architect-wake hook (initiative `architect-wake-on-subagent`).
 
@@ -113,18 +114,39 @@ class WakeMixin:
                 agent_id=child_agent_id,
             )
             return
+        # HD-1 (hierarchical-delegation) — a wake to a parent that no longer
+        # exists as a live thread is dropped HERE, loudly. Dispatching into an
+        # archived conv would silently resurrect it.
+        try:
+            if self.chat_archive.is_archived(parent_conv):
+                _log(
+                    f"delegate-wake: parent {parent_conv} of {child_conv} is "
+                    "archived — wake dropped"
+                )
+                _debug_emit(
+                    "delegate-wake.dropped",
+                    msg=f"parent {parent_conv} is archived",
+                    lvl="warn",
+                    conv=child_conv,
+                    data={"parent_conv": parent_conv},
+                )
+                return
+        except Exception:  # noqa: BLE001 — archive lookup is best-effort
+            pass
         parent_type = _agent_type_from_conv_slug(parent_conv)
         if parent_type != "roadmap-architect":
-            # Wake hook is roadmap-architect-only for now. Generalising
-            # to any parent type is on roadmap (would let custom agents
-            # spawn worker children with auto-resume too) but needs
-            # cycle-protection design first.
-            _debug_emit(
-                "architect-wake.skipped",
-                msg=f"parent {parent_conv} is not a roadmap-architect conv",
-                lvl="debug",
-                conv=child_conv,
-                data={"parent_conv": parent_conv, "parent_type": parent_type},
+            # HD-1 — every OTHER parent type gets the general delegate-wake.
+            # The cycle / depth / fan-out guards that this branch used to
+            # wait for live in coordination._delegation_tree_check, so a
+            # custom conv delegating to a catalog member is now resumed
+            # exactly like the roadmap-architect always was.
+            self._wake_delegating_parent(
+                parent_conv=parent_conv,
+                child_conv=child_conv,
+                child_agent_id=child_agent_id,
+                child_final_text=child_final_text,
+                child_exit=child_exit,
+                child_report=child_report,
             )
             return
         # Build a compact wake message. Architect needs the child id +
@@ -136,6 +158,14 @@ class WakeMixin:
         exit_tag = f" exit={child_exit}" if child_exit not in (None, 0) else ""
         # py-1.10.24 — Classify the outcome + count failures per task.
         outcome = self._classify_subagent_final(preview, child_exit)
+        # HD-2 — a structured ⟦report⟧ outranks the preview heuristics: the
+        # child SAID what happened. `failed`/`blocked` map onto the matrix
+        # as an error; `success` still needs a real commit to count.
+        if child_report and str(child_report.get("outcome") or "") in (
+            "failed",
+            "blocked",
+        ):
+            outcome = "error"
         # Pull the task_id the child was working on so we can name it
         # in the wake AND bump the counter.
         child_meta = self._conv_meta_load().get(child_conv) or {}
@@ -210,9 +240,11 @@ class WakeMixin:
                 "the next wave (or emit the end-of-pass summary if everything "
                 "actionable is shipped or blocked)."
             )
+        report_block = self._format_report_block(child_report)
         wake_text = (
             f"[architect-wake] Subagent `{child_conv}`{agent_tag}{task_tag} finished{exit_tag}.\n\n"
             f"{verdict_line}\n\n"
+            f"{report_block}"
             f"Result preview:\n{preview}\n\n"
             f"{continuation}"
         )
@@ -268,3 +300,148 @@ class WakeMixin:
         # auto-archive happen directly from the runner's emit-final
         # path so they fire even when there's no parent to wake.
         self._broadcast_conv_activity(parent_conv)
+
+    # ── HD-1/HD-2: the general delegate-wake ─────────────────────────
+    _REPORT_OUTCOMES = ("success", "partial", "failed", "blocked", "no-recipe")
+
+    @staticmethod
+    def _format_report_block(report: Optional[Dict[str, Any]]) -> str:
+        """Render the child's ⟦report⟧ as a fenced JSON block for the wake
+        text, or "" when the child gave none."""
+        if not report:
+            return ""
+        import json
+
+        try:
+            body = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
+        except Exception:  # noqa: BLE001
+            body = str(report)
+        return f"Child report:\n```json\n{body}\n```\n\n"
+
+    def _wake_delegating_parent(
+        self,
+        *,
+        parent_conv: str,
+        child_conv: str,
+        child_agent_id: Optional[str],
+        child_final_text: str,
+        child_exit: Optional[int],
+        child_report: Optional[Dict[str, Any]],
+    ) -> None:
+        """HD-1 — resume ANY parent conv when one of its children finishes.
+
+        The wake is a `[delegate-wake]` user turn on the parent carrying the
+        child's ⟦report⟧ verbatim (HD-2) — or an explicit `no-report`
+        outcome when the child ended without one, which is a failure the
+        parent must handle, not a detail to guess at. Runs through
+        `chat_dispatch` so a parent mid-turn gets the wake queued, an idle
+        parent gets a fresh turn, and every dispatch invariant still holds.
+        The parent's own agent_type / member come from its sidecar so the
+        wake turn spawns the same engine the operator configured."""
+        outcome = str((child_report or {}).get("outcome") or "").strip().lower()
+        if outcome not in self._REPORT_OUTCOMES:
+            outcome = "no-report" if not child_report else "partial"
+        if child_exit not in (None, 0) and outcome in ("success", "partial"):
+            # A non-zero exit contradicts a happy report; the exit wins.
+            outcome = "failed"
+        child_meta = self._conv_meta_load().get(child_conv) or {}
+        member = str(child_meta.get("member") or "").strip()
+        task_id = child_meta.get("task_id") or None
+        preview = (child_final_text or "").strip()
+        if len(preview) > 800:
+            preview = preview[:800].rstrip() + " …(truncated)"
+        who = f"`{child_conv}`" + (f" ({member})" if member else "")
+        exit_tag = f" exit={child_exit}" if child_exit not in (None, 0) else ""
+        task_tag = f" on task `{task_id}`" if task_id else ""
+        if outcome == "no-report":
+            verdict = (
+                "VERDICT: ✗ no-report — the child ended its turn WITHOUT a "
+                "⟦report⟧ block, so its outcome is unknown. Treat it as not "
+                "done: read its thread if the preview is not enough, and either "
+                "re-delegate with a clearer brief or finish the step yourself."
+            )
+        elif outcome == "success":
+            verdict = "VERDICT: ✓ success — apply the report and continue your task."
+        elif outcome == "partial":
+            verdict = (
+                "VERDICT: ◐ partial — the child did part of the work; its `next` "
+                "field says what remains. Decide: finish it yourself or delegate "
+                "the remainder."
+            )
+        elif outcome == "no-recipe":
+            verdict = (
+                "VERDICT: ✗ no-recipe — the child had no workflow to follow "
+                "(e.g. no W10 verify recipe for this project). Nothing was run. "
+                "Write the missing recipe or verify by hand; do not re-delegate."
+            )
+        elif outcome == "blocked":
+            verdict = (
+                "VERDICT: ⏸ blocked — the child hit something it cannot resolve "
+                "(see `next`). Unblock it, route around it, or report blocked to "
+                "YOUR parent."
+            )
+        else:
+            verdict = (
+                f"VERDICT: ✗ failed{exit_tag} — the child did not complete the "
+                "step. One retry with a corrected brief is reasonable; a second "
+                "failure means do it yourself or report blocked upward."
+            )
+        wake_text = (
+            f"[delegate-wake] Your child {who}{task_tag} finished{exit_tag}.\n\n"
+            f"{verdict}\n\n"
+            f"{self._format_report_block(child_report)}"
+            f"Result preview:\n{preview}\n\n"
+            "Continue your own task from here. If you still have other children "
+            "in flight, each will wake you the same way — do not poll and do not "
+            "re-delegate a step that is already running. When YOUR work is "
+            "complete, end with your own ⟦report⟧ if you have a parent."
+        )
+        parent_type, _parent_agent_id = self._conv_meta_get(parent_conv)
+        parent_member = self._conv_meta_get_member(parent_conv)
+        _debug_emit(
+            "delegate-wake",
+            msg=f"waking {parent_conv} on {outcome} of {child_conv}",
+            conv=parent_conv,
+            agent_id=child_agent_id,
+            lvl=("info" if outcome in ("success", "partial") else "warn"),
+            data={
+                "child_conv": child_conv,
+                "child_exit": child_exit,
+                "outcome": outcome,
+                "report": child_report,
+                "task_id": task_id,
+            },
+        )
+        body: Dict[str, Any] = {
+            "conv": parent_conv,
+            "text": wake_text,
+            "author": "delegate-wake",
+            "agent_type": parent_type,
+        }
+        if parent_member:
+            body["member"] = parent_member
+        try:
+            code, resp = self.chat_dispatch(body)
+            if code >= 400:
+                _log(f"delegate-wake dispatch to {parent_conv} returned {code}: {resp}")
+                _debug_emit(
+                    "delegate-wake.failed",
+                    msg=f"chat_dispatch returned {code}",
+                    lvl="warn",
+                    conv=parent_conv,
+                    data={"code": code, "resp": resp},
+                )
+        except Exception as e:  # noqa: BLE001
+            _log(f"delegate-wake dispatch raised for {parent_conv}: {e}")
+            _debug_emit(
+                "delegate-wake.failed",
+                msg=str(e),
+                lvl="warn",
+                conv=parent_conv,
+            )
+        # Same as the architect branch: the parent is live (or queued) again —
+        # flip its `coordinating` / `waiting_on` for the cockpit right away.
+        try:
+            self._broadcast_conv_activity(parent_conv)
+        except Exception:  # noqa: BLE001
+            pass

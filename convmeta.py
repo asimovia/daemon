@@ -9,7 +9,7 @@ from fsatomic import atomic_write_json
 from clidrivers import driver_for
 
 import json
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from prompts import _agent_type_from_conv_slug, _agent_type_normalised
 from utils import _iso_now, _log
@@ -129,6 +129,8 @@ class ConvMetaMixin:
         client: Optional[str] = None,
         provider: Optional[str] = None,
         member: Optional[str] = None,
+        depth: Optional[int] = None,
+        report: Optional[Dict[str, Any]] = None,
     ) -> None:
         try:
             # py-1.16.0 (D-STORE-RETENTION-01) — drop the read cache so the
@@ -210,6 +212,17 @@ class ConvMetaMixin:
                     entry["member"] = m_norm
                 elif "member" in entry:
                     del entry["member"]
+            # HD-1 (hierarchical-delegation) — position in the delegation
+            # tree: 0 for a root the operator opened, parent's depth + 1 for
+            # a delegated child. Written once, with the parent_conv, on the
+            # dispatch that creates the child; the guards in
+            # coordination._dispatch_mutex_check read it back.
+            if depth is not None:
+                entry["depth"] = int(depth)
+            # HD-2 — the child's last `⟦report⟧` block, verbatim. Overwritten
+            # per turn; the parent wake quotes it and the cockpit can show it.
+            if report is not None:
+                entry["report"] = dict(report)
             all_meta[conv] = entry
             p = self._conv_meta_path()
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -232,6 +245,8 @@ class ConvMetaMixin:
                         "client": entry.get("client"),
                         "provider": entry.get("provider"),
                         "member": entry.get("member"),
+                        "depth": entry.get("depth"),
+                        "report": entry.get("report"),
                         "ts": _iso_now(),
                     }
                     if not existed_before:
@@ -248,3 +263,35 @@ class ConvMetaMixin:
         meta = self._conv_meta_load().get(conv) or {}
         p = meta.get("parent_conv")
         return str(p) if p else None
+
+    def _conv_meta_depth(self, conv: str) -> int:
+        """HD-1 — depth of `conv` in the delegation tree. A conv with no
+        recorded depth but a parent is treated as depth 1 (a pre-HD child);
+        a root is 0."""
+        if conv == "_onboarding_v1":
+            # The coordinator is the operator's root, whatever parent_conv
+            # the architect-consult protocol recorded on it.
+            return 0
+        meta = self._conv_meta_load().get(conv) or {}
+        d = meta.get("depth")
+        try:
+            if d is not None:
+                return max(0, int(d))
+        except (TypeError, ValueError):
+            pass
+        return 1 if meta.get("parent_conv") else 0
+
+    def _conv_meta_ancestors(self, conv: str, limit: int = 16) -> List[str]:
+        """HD-1 — `conv`'s ancestry, nearest first, following parent_conv.
+        Bounded so a corrupted sidecar (a→b→a) can never spin."""
+        out: List[str] = []
+        seen = {conv}
+        cur = conv
+        while len(out) < limit:
+            parent = self._conv_meta_parent(cur)
+            if not parent or parent in seen:
+                break
+            out.append(parent)
+            seen.add(parent)
+            cur = parent
+        return out

@@ -29,6 +29,7 @@ class ChatSpawnMixin:
         client: Optional[str] = None,
         provider: Optional[str] = None,
         member: Optional[str] = None,
+        depth: Optional[int] = None,
     ) -> ChatRunner:
         """Start one chat turn. Wires the chain so a buffered next
         prompt re-spawns automatically when the current turn finishes.
@@ -69,6 +70,7 @@ class ChatSpawnMixin:
             client=client,
             provider=provider,
             member=member,
+            depth=depth,
         )
         # ATM10 (agent-team) — if this conv is an INSTANCE of a team member,
         # resolve the member's init-prompt BODY so BriefingPipeline can inject

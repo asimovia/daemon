@@ -257,11 +257,22 @@ class RunnerLoopMixin:
         # tokens) or rely on the operator to nudge it.
         if self.daemon is not None:
             try:
+                # HD-2 — persist the turn's ⟦report⟧ on the conv first, so the
+                # parent (and the cockpit) can read it even if the wake fails.
+                if self.report is not None:
+                    try:
+                        a_type, a_id = self.daemon._conv_meta_get(self.conv)
+                        self.daemon._conv_meta_set(
+                            self.conv, a_type, a_id, report=self.report
+                        )
+                    except Exception as e:
+                        _log(f"report persist failed for {self.conv}: {e}")
                 self.daemon._maybe_wake_parent_architect(
                     child_conv=self.conv,
                     child_agent_id=self.agent_id,
                     child_final_text=cleaned_text,
                     child_exit=exit_code,
+                    child_report=self.report,
                 )
             except Exception as e:
                 _log(f"architect wake hook failed for {self.conv}: {e}")

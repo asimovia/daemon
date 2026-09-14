@@ -6,6 +6,7 @@ every self.* resolves on the combined instance -> byte-identical."""
 from __future__ import annotations
 
 import json
+import re
 from typing import List
 
 from utils import _log
@@ -66,10 +67,13 @@ class RunnerAnchorMixin:
         return self._strip_anchor_progress(visible)
 
     def _strip_anchor_progress(self, text: str) -> str:
-        """Detect `⟦anchor-progress⟧ {...}` lines anywhere in `text`,
+        """HD-2: also captures + strips a streamed `⟦report⟧` marker.
+
+        Detect `⟦anchor-progress⟧ {...}` lines anywhere in `text`,
         notify the daemon, and remove them so they don't reach the
         chat thread."""
         # py-1.14.10 — bracket-agnostic fast-path guard (see _ANCHOR_RE).
+        text = self._take_report(text)
         if "anchor-progress" not in text:
             return text
         out_parts: List[str] = []
@@ -92,6 +96,28 @@ class RunnerAnchorMixin:
         out_parts.append(text[last:])
         return "".join(out_parts)
 
+    def _take_report(self, text: str) -> str:
+        """HD-2 — pull a `⟦report⟧ {...}` marker out of `text`: parse the JSON
+        into `self.report` (last one wins) and return the text without it.
+        Malformed JSON is logged and stripped anyway — a broken marker must
+        not leak into the chat, and "no report" is the honest outcome."""
+        if "report" not in text:
+            return text
+
+        def _grab(m: "re.Match[str]") -> str:
+            raw = m.group(1)
+            try:
+                payload = json.loads(raw)
+                if isinstance(payload, dict):
+                    self.report = payload
+                else:
+                    _log(f"report: not an object in conv {self.conv}: {raw[:120]}")
+            except Exception as e:  # noqa: BLE001
+                _log(f"report: malformed JSON in conv {self.conv}: {e}")
+            return ""
+
+        return self._REPORT_RE.sub(_grab, text)
+
     def _strip_all_anchor_markers(self, text: str) -> str:
         """py-1.13.2 (anchor-strip-final fix, 2026-06-12). Belt-and-
         suspenders strip for the FINAL assistant message. The Claude SDK
@@ -110,6 +136,9 @@ class RunnerAnchorMixin:
         # py-1.14.10 — bracket-agnostic fast-path guard (see _ANCHOR_RE).
         # "anchor" in prose is harmless: the regexes still require a
         # bracket-wrapped marker + JSON body, so a bare word never matches.
+        # HD-2 — the report marker rides the same sweep (and the delta path
+        # below), so the final text is clean whichever path produced it.
+        text = self._take_report(text)
         if "anchor" not in text:
             return text
         cleaned = self._ANCHOR_RE.sub("", text, count=1)
