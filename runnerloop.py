@@ -134,6 +134,16 @@ class RunnerLoopMixin:
         # `result` event) was bypassing the anchor stripper because the
         # stripper runs delta-by-delta on `_cumulative_text`. Sweep both
         # marker kinds from the final text before persisting/broadcasting.
+        # DM-CLI-10 — flush an UNRESOLVED head buffer. Single-delta
+        # clients (codex emits the whole reply as ONE TextDelta) whose
+        # reply has no newline never trip the head resolver above, so
+        # the reply sat in `_head_buffer` and the turn finalised empty
+        # despite exit=0. The stream is over — no more fragments can
+        # arrive — so resolve unconditionally. Skipped when the buffer
+        # is empty so genuinely textless turns stay textless (and
+        # `anchor_missing` doesn't fire for a turn that said nothing).
+        if not self._anchor_head_resolved and self._head_buffer:
+            self._cumulative_text += self._resolve_anchor_head("", force=True)
         final_text = self._strip_all_anchor_markers(
             result_text or self._cumulative_text
         )

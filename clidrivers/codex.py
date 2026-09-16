@@ -77,11 +77,14 @@ class CodexDriver(ClientDriver):
         #   same probe rejected them: `gpt-5-pro` exists only on
         #   `v1/responses`, and `gpt-5-codex` — the obvious pick for a Codex
         #   driver — is DEPRECATED and 400s.
-        #   NOT VERIFIED: that codex-cli accepts these ids via `-m`. The
-        #   binary is not installed on this machine, so `find_binary()`
-        #   already reports the whole client unavailable and no picker can
-        #   dispatch one of these yet. First machine with codex installed
-        #   should re-check `codex exec --help`.
+        #   NOT VERIFIED: that codex-cli accepts these ids via `-m`
+        #   under ChatGPT-plan auth. Live 2026-09-16 (DM-CLI-10,
+        #   codex-cli 0.154.0): the empty id (CLI-configured default,
+        #   currently gpt-5.6-terra) works; `-m gpt-5` is REJECTED
+        #   ("not supported when using Codex with a ChatGPT account").
+        #   gpt-6-astra / gpt-5.6-sol still untested via `-m` — first
+        #   dispatcher to need a pinned model should verify before
+        #   trusting the picker.
         # Catalog refresh 2026-09-12 (DM-CLI-12): `gpt-5.6-sol` added —
         # OpenAI's rollout-safe default while GPT-6 Astra (needs Codex CLI
         # ≥ 0.153.1, enabled per account over days) lands; corroborated by

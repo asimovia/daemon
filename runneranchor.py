@@ -13,16 +13,23 @@ from utils import _log
 
 
 class RunnerAnchorMixin:
-    def _resolve_anchor_head(self, more_text: str) -> str:
+    def _resolve_anchor_head(self, more_text: str, *, force: bool = False) -> str:
         """Buffer the head of the reply until we can decide whether
         it opens with an anchor marker. Returns the text that's safe
         to forward downstream (i.e. the head minus any marker line).
 
-        Called for every delta until `_anchor_head_resolved` is True."""
+        Called for every delta until `_anchor_head_resolved` is True.
+        `force=True` resolves unconditionally — for the end-of-stream
+        flush (DM-CLI-10), when no more fragments can arrive so waiting
+        for a first line is pointless."""
         self._head_buffer += more_text
         # Wait for at least one full line OR a hard 4 KB cap before
         # deciding — protects against fragmented first deltas.
-        if "\n" not in self._head_buffer and len(self._head_buffer) < 4096:
+        if (
+            not force
+            and "\n" not in self._head_buffer
+            and len(self._head_buffer) < 4096
+        ):
             return ""  # hold the entire buffer for now
         m = self._ANCHOR_RE.match(self._head_buffer.lstrip())
         # Strip leading whitespace; re-anchor the offset.
