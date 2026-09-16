@@ -7,6 +7,23 @@
 
 # daemon — version changelog
 
+- 1.35.18 — **A CODEX TURN COULD FINISH `exit=0` AND ARRIVE EMPTY.**
+  Single-delta clients (codex emits its whole reply as ONE TextDelta) whose
+  reply carries no newline never tripped the LAL2 anchor head resolver, so the
+  entire text sat in `_head_buffer` and the turn finalised with nothing to
+  show — a silent, total loss of the answer that looked like a hung agent.
+  The reader now resolves the head buffer unconditionally once the stream is
+  over (`force=True` at finalize); genuinely textless turns still finalise
+  empty. Regression test `tests/test_reader_head_flush.py` (red before, green
+  after). Also refreshes the stale codex catalog comment with live 2026-09-16
+  evidence (codex-cli 0.154.0, ChatGPT-plan auth).
+
+- 1.35.17 — **WITHDRAWN, never consumed.** Its bundle was built while an
+  unrelated in-flight edit sat uncommitted in `daemon.py`, so the signed
+  artifact did not match what this entry described. Nothing had pulled it;
+  the release rolled forward to 1.35.18 rather than republish a second
+  artifact under one version number. Do not reuse this number.
+
 - 1.35.16 — **FOUR OF SEVEN PROJECTS HAD A `CLAUDE.md` WIRED TO NOTHING.**
   Follow-on from 1.35.15: fixing WHO gets the §17 refresh exposed that most
   projects have no `.meshkore/public/AGENT_INSTRUCTIONS.md` at all. They were
