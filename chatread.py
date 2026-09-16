@@ -65,6 +65,14 @@ class ChatReadMixin:
             p = (all_meta.get(c) or {}).get("parent_conv")
             if p:
                 children_by_parent.setdefault(str(p), []).append(c)
+        # HD-12 — a member session serves whoever handed it a brief, so its
+        # edges live in the open-request ledger, not in `parent_conv`. The
+        # rail needs both: who is working FOR you, and who you are waiting on.
+        for c in all_meta:
+            for r in (all_meta.get(c) or {}).get("open_requests") or []:
+                p = str((r or {}).get("parent_conv") or "")
+                if p and c not in children_by_parent.setdefault(p, []):
+                    children_by_parent[p].append(c)
 
         entries: List[Dict[str, Any]] = []
         for conv in all_convs:
@@ -80,6 +88,21 @@ class ChatReadMixin:
                 ),
                 "agent_id": meta.get("agent_id"),
                 "parent_conv": meta.get("parent_conv"),
+                # HD-12 — the briefs this session is holding, and the convs
+                # waiting on them. One row per member, however many agents
+                # are queued behind it.
+                "open_requests": [
+                    {
+                        "id": r.get("id"),
+                        "parent_conv": r.get("parent_conv"),
+                        "parent_label": r.get("parent_label"),
+                        "task_id": r.get("task_id"),
+                        "brief": str(r.get("brief") or "")[:160],
+                        "at": r.get("at"),
+                    }
+                    for r in (meta.get("open_requests") or [])
+                    if isinstance(r, dict)
+                ],
                 "initiative_id": meta.get("initiative_id"),
                 "task_id": meta.get("task_id"),
                 # MP1 (py-1.13.3) — surface the per-conv model preference

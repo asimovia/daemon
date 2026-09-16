@@ -83,6 +83,8 @@ class WakeMixin:
         child_final_text: str,
         child_exit: Optional[int],
         child_report: Optional[Dict[str, Any]] = None,
+        parent_conv: Optional[str] = None,
+        request_ids: Optional[List[str]] = None,
     ) -> None:
         """Architect-wake hook (initiative `architect-wake-on-subagent`).
 
@@ -104,7 +106,48 @@ class WakeMixin:
         a missing wake never blocks the child's final from being
         broadcast.
         """
-        parent_conv = self._conv_meta_parent(child_conv)
+        # HD-12 — a member session answers to whoever handed it a brief, and
+        # that is a LIST. Close the requests this turn covered and wake each
+        # requester once; `parent_conv` being passed in means we are already
+        # inside that loop and must not re-enter it.
+        if parent_conv is None:
+            pending = self._delegation_requests(child_conv)
+            if pending:
+                named = (child_report or {}).get("for")
+                named = [str(x) for x in named] if isinstance(named, list) else []
+                closed = self._delegation_requests_close(child_conv, named)
+                if not closed and named:
+                    # It named ids nobody is holding — a typo must not strand
+                    # every parent waiting on this session.
+                    _log(
+                        f"delegate-wake: {child_conv} reported for {named} but none "
+                        "are open — closing the whole batch instead"
+                    )
+                    closed = self._delegation_requests_close(child_conv, None)
+                by_parent: Dict[str, List[str]] = {}
+                for r in closed:
+                    by_parent.setdefault(str(r.get("parent_conv") or ""), []).append(
+                        str(r.get("id") or "")
+                    )
+                by_parent.pop("", None)
+                for pconv, ids in by_parent.items():
+                    self._maybe_wake_parent_architect(
+                        child_conv=child_conv,
+                        child_agent_id=child_agent_id,
+                        child_final_text=child_final_text,
+                        child_exit=child_exit,
+                        child_report=child_report,
+                        parent_conv=pconv,
+                        request_ids=ids,
+                    )
+                still = self._delegation_requests(child_conv)
+                if still:
+                    _log(
+                        f"delegate-wake: {child_conv} still holds {len(still)} open "
+                        "request(s) — it reported on part of its batch"
+                    )
+                return
+        parent_conv = parent_conv or self._conv_meta_parent(child_conv)
         if not parent_conv:
             _debug_emit(
                 "architect-wake.skipped",
@@ -147,6 +190,7 @@ class WakeMixin:
                 child_final_text=child_final_text,
                 child_exit=child_exit,
                 child_report=child_report,
+                request_ids=request_ids,
             )
             return
         # Build a compact wake message. Architect needs the child id +
@@ -327,6 +371,7 @@ class WakeMixin:
         child_final_text: str,
         child_exit: Optional[int],
         child_report: Optional[Dict[str, Any]],
+        request_ids: Optional[List[str]] = None,
     ) -> None:
         """HD-1 — resume ANY parent conv when one of its children finishes.
 
@@ -386,8 +431,19 @@ class WakeMixin:
                 "step. One retry with a corrected brief is reasonable; a second "
                 "failure means do it yourself or report blocked upward."
             )
+        # HD-12 — name the request, because the same session may be holding
+        # briefs from other agents and one report can cover several of them.
+        req_tag = ""
+        if request_ids:
+            ids = ", ".join(f"`{i}`" for i in request_ids if i)
+            if ids:
+                req_tag = (
+                    f" answering your request {ids}"
+                    if len(request_ids) == 1
+                    else f" answering your requests {ids}"
+                )
         wake_text = (
-            f"[delegate-wake] Your child {who}{task_tag} finished{exit_tag}.\n\n"
+            f"[delegate-wake] {who}{req_tag}{task_tag} finished{exit_tag}.\n\n"
             f"{verdict}\n\n"
             f"{self._format_report_block(child_report)}"
             f"Result preview:\n{preview}\n\n"

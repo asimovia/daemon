@@ -93,7 +93,11 @@ def test_delegate_child_reports_and_wakes_a_custom_parent(daemon: Daemon) -> Non
     )
     assert r.status_code == 202, r.text
     child = r.json()["conv"]
-    assert child.startswith("dg-developer-") and r.json()["depth"] == 1
+    # HD-12 — the brief goes to the member's ONE session, named for the
+    # member, not to a fresh per-errand conv.
+    assert child == "mb-developer" and r.json()["depth"] == 1
+    assert r.json()["reused"] is False and r.json()["open_requests"] == 1
+    request_id = r.json()["request_id"]
 
     # The child's report is persisted on its conv and it wakes the parent.
     def _woken():
@@ -106,7 +110,8 @@ def test_delegate_child_reports_and_wakes_a_custom_parent(daemon: Daemon) -> Non
     wakes = _wait(_woken, what="delegate-wake on the parent")
     assert len(wakes) == 1, wakes
     text = wakes[0]["text"]
-    assert f"[delegate-wake] Your child `{child}` (developer)" in text
+    assert f"[delegate-wake] `{child}` (developer)" in text
+    assert request_id in text
     assert "VERDICT: ✓ success" in text
     assert '"files": [\n    "x.py"\n  ]' in text or '"x.py"' in text
     # The marker itself never reaches the chat.
@@ -127,7 +132,11 @@ def test_delegate_child_reports_and_wakes_a_custom_parent(daemon: Daemon) -> Non
     # The snapshot exposes the tree + the report for the cockpit.
     snap = daemon.get("/chat/snapshot", headers=daemon.auth).json()
     row = next(c for c in snap["convs"] if c["conv"] == child)
-    assert row["parent_conv"] == parent
+    # HD-12 — the edge lives in the ledger while the brief is open, and the
+    # ledger is empty again once it has been reported on.
+    assert row["open_requests"] == []
+    parent_row = next(c for c in snap["convs"] if c["conv"] == parent)
+    assert parent_row["conv"] == parent
 
 
 @pytest.mark.cluster("populated")

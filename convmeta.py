@@ -258,6 +258,121 @@ class ConvMetaMixin:
         except Exception as e:
             _log(f"conv_meta write failed: {e}")
 
+    # ── HD-12 · the open-request ledger ────────────────────────────────
+    #
+    # A team member is ONE session, not one session per errand. When four
+    # agents each need a deploy, they all hand their brief to the same
+    # `deployer` conv, and that agent decides whether four briefs are four
+    # deploys or one — which is what a human team does and what four
+    # parallel `dg-deployer-*` convs could never do: they would have raced
+    # each other into the same working tree.
+    #
+    # The consequence is that a member conv has MANY parents at once, so
+    # `parent_conv` (one slot) stops being the truth. This ledger is: every
+    # brief that has been handed over and not yet reported on, each with the
+    # conv that asked and the chain it came down, so the wake can go back to
+    # all of them and the guards can still see the shape of the tree.
+
+    MAX_OPEN_REQUESTS = 12
+
+    def _delegation_lock(self) -> Any:
+        """Read-modify-write on one member's ledger, serialised. Several
+        parents delegating to the same member in the same second is the
+        NORMAL case here, not a race worth losing a brief to."""
+        lk = getattr(self, "_delegation_lock_obj", None)
+        if lk is None:
+            import threading
+
+            lk = threading.Lock()
+            self._delegation_lock_obj = lk
+        return lk
+
+    def _delegation_requests(self, conv: str) -> List[Dict[str, Any]]:
+        """Briefs handed to `conv` that nobody has reported on yet."""
+        meta = self._conv_meta_load().get(conv) or {}
+        reqs = meta.get("open_requests")
+        return [dict(r) for r in reqs] if isinstance(reqs, list) else []
+
+    def _delegation_request_add(
+        self, conv: str, req: Dict[str, Any]
+    ) -> List[Dict[str, Any]]:
+        """Append one request; returns the ledger as it now stands."""
+        with self._delegation_lock():
+            self._conv_meta_cache = None
+            all_meta = self._conv_meta_load()
+            entry = all_meta.get(conv) or {}
+            reqs = entry.get("open_requests")
+            reqs = [dict(r) for r in reqs] if isinstance(reqs, list) else []
+            reqs.append(dict(req))
+            # A ledger that grows without bound means nobody is reporting;
+            # dropping the OLDEST keeps the newest briefs answerable instead
+            # of refusing every new one.
+            if len(reqs) > self.MAX_OPEN_REQUESTS:
+                dropped = reqs[: len(reqs) - self.MAX_OPEN_REQUESTS]
+                reqs = reqs[-self.MAX_OPEN_REQUESTS :]
+                _log(
+                    f"delegation ledger {conv}: dropped {len(dropped)} stale "
+                    f"request(s) over the cap of {self.MAX_OPEN_REQUESTS}"
+                )
+            entry["open_requests"] = reqs
+            all_meta[conv] = entry
+            self._conv_meta_write_all(all_meta, conv)
+            return [dict(r) for r in reqs]
+
+    def _delegation_requests_close(
+        self, conv: str, ids: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """Close and RETURN the requests this turn answered.
+
+        `ids` empty/None closes every open request — the default, because a
+        member that reports without naming requests has finished the batch
+        it was holding. Naming a subset is how a deployer says "these three
+        frontend deploys went out together, the API one is still queued"."""
+        wanted = {str(i) for i in (ids or []) if str(i).strip()}
+        with self._delegation_lock():
+            self._conv_meta_cache = None
+            all_meta = self._conv_meta_load()
+            entry = all_meta.get(conv) or {}
+            reqs = entry.get("open_requests")
+            reqs = [dict(r) for r in reqs] if isinstance(reqs, list) else []
+            if not reqs:
+                return []
+            if wanted:
+                closed = [r for r in reqs if str(r.get("id")) in wanted]
+                kept = [r for r in reqs if str(r.get("id")) not in wanted]
+            else:
+                closed, kept = reqs, []
+            entry["open_requests"] = kept
+            all_meta[conv] = entry
+            self._conv_meta_write_all(all_meta, conv)
+            return closed
+
+    def _conv_meta_write_all(self, all_meta: Dict[str, Any], conv: str) -> None:
+        """Persist the whole sidecar + tell the cockpit this conv moved."""
+        try:
+            p = self._conv_meta_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(p, all_meta, sort_keys=True)
+            self._conv_meta_cache = None
+        except Exception as e:  # noqa: BLE001 — never lose a turn over the sidecar
+            _log(f"conv_meta ledger write failed: {e}")
+            return
+        if getattr(self, "hub", None) is not None:
+            try:
+                entry = all_meta.get(conv) or {}
+                self.hub.broadcast(
+                    {
+                        "type": "conv.meta_updated",
+                        "conv": conv,
+                        "agent_type": entry.get("agent_type"),
+                        "member": entry.get("member"),
+                        "open_requests": entry.get("open_requests") or [],
+                        "ts": _iso_now(),
+                    }
+                )
+            except Exception as bx:  # noqa: BLE001
+                _log(f"conv meta ledger broadcast failed: {bx}")
+
     def _conv_meta_parent(self, conv: str) -> Optional[str]:
         """Return the parent conv id recorded for `conv`, if any."""
         meta = self._conv_meta_load().get(conv) or {}

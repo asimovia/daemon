@@ -7,6 +7,38 @@
 
 # daemon — version changelog
 
+- 1.35.19 — **A TEAM MEMBER IS ONE SESSION, NOT ONE PER ERRAND (HD-12).**
+  `/chat/delegate` minted a fresh `dg-<member>-<hex>` conv per call, so five
+  agents that each needed a deploy got five deployers deploying the same
+  working tree at the same time, and an agents rail nobody could read. A
+  brief now goes to the member's ONE session — created as `mb-<member>` on
+  first use, reused for ever after, busy or not — and the existing chat
+  queue merges it into that session's next turn, so the member sees the
+  whole batch it is holding and decides that three frontend briefs are one
+  deploy. Because a session now answers to many agents at once, the single
+  `parent_conv` slot stops being the truth: each open brief is a row in an
+  **open-request ledger** on the conv (`open_requests`, also surfaced in
+  `/chat/snapshot`), carrying who asked, the anchor and the chain it came
+  down. One `⟦report⟧` wakes every requester it covers — `"for":["rq-…"]`
+  names a subset, omitting it answers the whole batch — and the cycle,
+  depth and fan-out guards now read the request's own lineage, with
+  fan-out counting SESSIONS rather than briefs (two deploys handed to the
+  same deployer are one collaboration, not two). Legacy convs with a
+  `parent_conv` and no ledger keep the old single-parent wake.
+  `tests/test_member_sessions.py` (15).
+
+  Same release, second fix — **"CUOTA EXCEDIDA" ON AN AGENT THAT MERELY
+  SAID "RATE LIMIT".**
+  `_RATE_LIMIT_PATTERNS` matched bare `rate limit`, bare `429` and
+  `Anthropic API … limit` — ordinary vocabulary for an agent whose task is
+  a rate-limited API. A child that only explained mempool.space's free tier
+  was classified `rate-limited`, and that verdict is not cosmetic: it pauses
+  the whole agent_type for 30 minutes and 503s every later dispatch. The
+  patterns now require an error ENVELOPE — a code, a status or an exhausted
+  resource. The cockpit half of the same bug (which hid two complete answers
+  from the operator on 2026-09-16) shipped in `architect@a6d6a6b`.
+  `tests/test_rate_limit_classifier.py` (5).
+
 - 1.35.18 — **A CODEX TURN COULD FINISH `exit=0` AND ARRIVE EMPTY.**
   Single-delta clients (codex emits its whole reply as ONE TextDelta) whose
   reply carries no newline never tripped the LAL2 anchor head resolver, so the

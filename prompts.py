@@ -495,6 +495,7 @@ class BriefingPipeline:
         conv sidecar (cheap: one small JSON).
         `{depth, parent, member, max_depth}`."""
         depth, parent, member = 0, None, None
+        requests: List[Dict[str, Any]] = []
         # The coordinator conv is the operator's root by definition, whatever
         # linkage the architect-consult protocol left in its sidecar.
         if self.conv == "_onboarding_v1":
@@ -503,6 +504,7 @@ class BriefingPipeline:
                 "parent": None,
                 "member": self._sidecar_member(),
                 "max_depth": self._max_depth(),
+                "requests": [],
             }
         try:
             meta = (
@@ -514,6 +516,22 @@ class BriefingPipeline:
             parent = str(meta.get("parent_conv") or "") or None
             member = str(meta.get("member") or "") or None
             depth = int(meta.get("depth") or (1 if parent else 0))
+            # HD-12 — a member session has no single parent: it has a ledger
+            # of open requests. Its depth is the deepest one it is holding,
+            # and the requests themselves are what it owes an answer to.
+            reqs = meta.get("open_requests")
+            if isinstance(reqs, list) and reqs:
+                requests = [r for r in reqs if isinstance(r, dict)]
+                depth = max([depth] + [len(r.get("chain") or []) for r in requests])
+                parent = (
+                    parent
+                    or str(
+                        requests[-1].get("parent_label")
+                        or requests[-1].get("parent_conv")
+                        or ""
+                    )
+                    or None
+                )
         except Exception:  # noqa: BLE001 — no sidecar = a root
             pass
         return {
@@ -521,6 +539,7 @@ class BriefingPipeline:
             "parent": parent,
             "member": member,
             "max_depth": self._max_depth(),
+            "requests": requests,
         }
 
     def _sidecar_member(self) -> Optional[str]:
@@ -622,8 +641,11 @@ class BriefingPipeline:
         report_rule = (
             "2. **Report**: the LAST line of your final reply MUST be one JSON object on one line:\n\n"
             '   `⟦report⟧ {"outcome":"success|partial|failed|blocked|no-recipe","commit":"<sha or null>",'
-            '"files":["<path>",…],"tests":"green|red|none","next":"<one line: what remains or why blocked>"}`\n\n'
-            "   The daemon strips it from the chat and posts it to your parent. No report = outcome `no-report` = "
+            '"files":["<path>",…],"tests":"green|red|none","next":"<one line: what remains or why blocked>",'
+            '"for":["rq-…"]}`\n\n'
+            "   `for` lists the request ids this report answers — one, or several when you did them as one piece "
+            "of work. Omit it and the daemon assumes you answered EVERY open request you were holding. The daemon "
+            "strips the line from the chat and posts it to whoever asked. No report = outcome `no-report` = "
             "counted as a failure. Never claim `success` without a real commit sha."
         )
         commit_rule_child = (
@@ -656,7 +678,24 @@ class BriefingPipeline:
             + (f", member `{me}`" if me else "")
             + f", depth {pos['depth']} of {pos['max_depth']})"
         )
-        if pos["parent"]:
+        reqs = pos.get("requests") or []
+        if reqs:
+            # HD-12 — the batch is the whole point of a shared session: an
+            # agent that cannot see the other briefs cannot merge them.
+            lines = "\n".join(
+                f"- `{r.get('id')}` from `{r.get('parent_label') or r.get('parent_conv')}`"
+                + (f" · task `{r.get('task_id')}`" if r.get("task_id") else "")
+                + f" — {str(r.get('brief') or '')[:160]}"
+                for r in reqs
+            )
+            head += (
+                f"\n\n### Open requests you are holding ({len(reqs)})\n\n{lines}\n\n"
+                "These came from different agents and are all waiting on you. Read them together before you act: "
+                "where several collapse into ONE piece of work, do it once and name every id in `for`. Where they "
+                "genuinely differ, answer them in the order that wastes least work — you decide, nobody is queueing "
+                "for you. Every id must eventually appear in some report, or the agent that asked waits forever."
+            )
+        elif pos["parent"]:
             head += (
                 f"\n\nYou were delegated by `{pos['parent']}`. Do the brief you were given and nothing wider; "
                 "report to it, never to the operator."
@@ -702,10 +741,15 @@ class BriefingPipeline:
             + self.conv
             + '","member":"<id from the catalog>",'
             '"brief":"<what to do, its acceptance, where the relevant code is>"}\n```\n\n'
-            "The child INHERITS your initiative and task automatically — pass `initiative_id`/`task_id` only to override them. "
-            "It answers `202 {conv, depth}`. **Then END YOUR TURN.** Do not poll, do not sleep. When the child finishes, the daemon "
-            "posts a `[delegate-wake]` turn to you with its report; several children → one wake each. Fan-out is capped per parent "
-            f"and depth at {pos['max_depth']}: a 409/429 tells you why — do that part yourself."
+            "The brief INHERITS your initiative and task automatically — pass `initiative_id`/`task_id` only to override them. "
+            "It answers `202 {conv, request_id, open_requests, reused}`. **Then END YOUR TURN.** Do not poll, do not sleep. "
+            "When that member reports, the daemon posts a `[delegate-wake]` turn to you naming your request id.\n\n"
+            "**A member is ONE session, not one per errand.** Your brief goes to the `deployer` that already exists — the same "
+            "session other agents are handing deploys to. That is deliberate: it is how three frontend changes become one deploy "
+            "instead of three agents racing in the same working tree. If that member is mid-turn your brief is merged into its "
+            "next turn, so it sees the whole batch at once. You will NOT get a private copy of it, and `reused: true` in the "
+            "response tells you it was already busy with somebody.\n\n"
+            f"Fan-out is capped per requester and depth at {pos['max_depth']}: a 409/429 tells you why — do that part yourself."
         )
         parts = [head, catalog]
         if boundary:

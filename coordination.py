@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from prompts import _agent_type_normalised
-from utils import _log
+from utils import _iso_now, _log
 
 
 class CoordinationMixin:
@@ -282,17 +282,106 @@ class CoordinationMixin:
 
         return None
 
+    def _member_session_conv(self, member: str) -> Optional[str]:
+        """HD-12 — the ONE live conv this member is running in, or None.
+
+        A member is a person, not a ticket. `deployer` is a chair somebody
+        is sitting in: you hand it work, you do not clone it. Archived convs
+        do not count (they are history, we never delete them), and among
+        several live ones — a roster that predates HD-12 can have leftover
+        `dg-deployer-*` convs — the most recently touched wins, so work
+        converges on one session instead of splitting again."""
+        try:
+            all_meta = self._conv_meta_load() or {}
+        except Exception:  # noqa: BLE001
+            return None
+        candidates: List[Tuple[str, str]] = []
+        for conv, meta in all_meta.items():
+            if not isinstance(meta, dict):
+                continue
+            if str(meta.get("member") or "").strip() != member:
+                continue
+            try:
+                if self.chat_archive.is_archived(conv):
+                    continue
+            except Exception:  # noqa: BLE001 — archive lookup is best-effort
+                pass
+            candidates.append((conv, str(meta.get("updated_at") or "")))
+        if not candidates:
+            return None
+        preferred = f"mb-{member}"
+        for conv, _ in candidates:
+            if conv == preferred:
+                return conv
+        candidates.sort(key=lambda c: (c[1], c[0]), reverse=True)
+        return candidates[0][0]
+
+    def _new_member_session_name(self, member: str, all_meta: Dict[str, Any]) -> str:
+        """`mb-<member>`, unless that name is already taken by an ARCHIVED
+        session — reusing it would dispatch into the operator's history and
+        silently resurrect a closed thread. We never delete convs, so the
+        suffix is how a member gets a second life."""
+        base = f"mb-{member}"
+        if base not in all_meta:
+            return base
+        import secrets
+
+        for _ in range(4):
+            candidate = f"{base}-{secrets.token_hex(2)}"
+            if candidate not in all_meta:
+                return candidate
+        return f"{base}-{secrets.token_hex(4)}"
+
+    def _delegation_chain(self, conv: str) -> List[str]:
+        """The convs from the root down to `conv`, inclusive.
+
+        For a member session the chain is not `parent_conv` — it has many —
+        so it is carried ON each request and the deepest open one wins. That
+        is what keeps the cycle and depth guards meaningful once the tree
+        stops being a tree and becomes a graph of sessions."""
+        reqs = self._delegation_requests(conv)
+        if reqs:
+            deepest = max(reqs, key=lambda r: len(r.get("chain") or []))
+            chain = [str(c) for c in (deepest.get("chain") or [])]
+            if conv not in chain:
+                chain.append(conv)
+            return chain
+        return [str(c) for c in reversed(self._conv_meta_ancestors(conv))] + [conv]
+
+    def _open_request_targets(self, parent_conv: str) -> List[str]:
+        """Member sessions currently holding a brief from `parent_conv`."""
+        out: List[str] = []
+        try:
+            all_meta = self._conv_meta_load() or {}
+        except Exception:  # noqa: BLE001
+            return out
+        for conv, meta in all_meta.items():
+            if not isinstance(meta, dict):
+                continue
+            reqs = meta.get("open_requests")
+            if not isinstance(reqs, list):
+                continue
+            if any(str((r or {}).get("parent_conv")) == parent_conv for r in reqs):
+                out.append(conv)
+        return out
+
     def chat_delegate(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        """HD-3 — `POST /chat/delegate`: the ONE call an agent makes to hand a
-        step to a catalog member.
+        """HD-3/HD-12 — `POST /chat/delegate`: hand a step to a catalog member.
 
         Body: `parent_conv` (the caller), `member` (catalog id), `brief`
-        (what to do), optional `initiative_id` / `task_id` / `module_id` /
-        `title`. Creates a fresh child conv bound to the member with the
-        parent recorded, so every guard in `_dispatch_mutex_check` (cycle,
-        depth, fan-out, task mutex) and the wake on final apply — this is
-        `/chat/dispatch` with the tree fields filled in correctly, not a
-        second dispatch path. Returns `202 {conv, depth, member}`."""
+        (what to do), optional `initiative_id` / `task_id` / `module_id`.
+
+        The brief goes to the member's ONE session (HD-12), created on first
+        use and reused ever after — so five agents that all need a deploy
+        queue five briefs with the SAME deployer, which then decides that
+        three of them are one deploy. Before this each delegation minted its
+        own `dg-<member>-<hex>` conv, which meant five deployers deploying
+        the same tree at the same time, and a rail nobody could read.
+
+        The brief is delivered live: if that session is mid-turn the
+        existing chat queue merges it into its next turn, so the member
+        always sees the whole batch it is holding. Returns
+        `202 {conv, request_id, open_requests, reused}`."""
         if not isinstance(body, dict):
             return 400, {"error": "JSON object body required"}
         parent_conv = str(body.get("parent_conv") or "").strip()
@@ -311,7 +400,8 @@ class CoordinationMixin:
             return 400, {"error": "delegate-missing-fields", "missing": missing}
         if not self.team_store.exists(member):
             return 400, {"error": f"unknown team member {member!r}", "member": member}
-        if parent_conv not in (self._conv_meta_load() or {}):
+        all_meta = self._conv_meta_load() or {}
+        if parent_conv not in all_meta:
             return 404, {
                 "error": "unknown-parent-conv",
                 "parent_conv": parent_conv,
@@ -319,11 +409,10 @@ class CoordinationMixin:
             }
         import secrets
 
-        # HD-11 — the child INHERITS the parent's anchor unless the caller
-        # overrides it. Without this every delegated step anchors itself
-        # somewhere else and one unit of work ends up split across several
-        # roadmap entries — the exact thing §24 exists to prevent.
-        parent_meta = (self._conv_meta_load() or {}).get(parent_conv) or {}
+        # HD-11 — the brief INHERITS the caller's anchor unless overridden.
+        # Without this every delegated step anchors itself somewhere else and
+        # one unit of work ends up split across several roadmap entries.
+        parent_meta = all_meta.get(parent_conv) or {}
         initiative_id = (
             str(body.get("initiative_id") or "").strip()
             or str(parent_meta.get("initiative_id") or "").strip()
@@ -337,28 +426,101 @@ class CoordinationMixin:
             f"{parent_member}@{parent_conv}" if parent_member else parent_conv
         )
 
-        conv = f"dg-{member}-{secrets.token_hex(3)}"
+        existing = self._member_session_conv(member)
+        conv = existing or self._new_member_session_name(member, all_meta)
+
+        # ── guards, computed on the REQUEST's lineage ──────────────────
+        chain = self._delegation_chain(parent_conv)
+        if conv == parent_conv or conv in chain:
+            return 409, {
+                "error": "delegation-cycle",
+                "member": member,
+                "conv": conv,
+                "chain": chain,
+                "hint": (
+                    f"`{conv}` is already upstream of you in this unit of work — "
+                    "asking it to do your step would deadlock you both. Do this part "
+                    "yourself, or report `blocked` naming what you need."
+                ),
+            }
+        max_depth = self._delegation_max_depth()
+        if len(chain) >= max_depth:
+            return 409, {
+                "error": "delegation-max-depth",
+                "depth": len(chain),
+                "max_depth": max_depth,
+                "hint": (
+                    f"this brief would sit at depth {len(chain)} and the cluster's "
+                    f"limit is {max_depth} (`cluster.yaml#delegation.max_depth`). "
+                    "Do it yourself or report `partial`."
+                ),
+            }
+        cap = self._wave_cap()
+        held = [t for t in self._open_request_targets(parent_conv) if t != conv]
+        if len(held) >= cap:
+            return 429, {
+                "error": "delegation-fan-out",
+                "open_with": held,
+                "wave_cap": cap,
+                "hint": (
+                    f"you already have briefs open with {len(held)} member(s) and the "
+                    f"cap is {cap} (`cluster.yaml#architect.wave_cap`). End your turn, "
+                    "read the reports, then hand over the next one."
+                ),
+            }
+
+        request_id = f"rq-{secrets.token_hex(3)}"
+        request = {
+            "id": request_id,
+            "parent_conv": parent_conv,
+            "parent_label": parent_label,
+            "brief": brief[:400],
+            "initiative_id": initiative_id or None,
+            "task_id": task_id or None,
+            "chain": chain,
+            "at": _iso_now(),
+        }
+        ledger = self._delegation_request_add(conv, request)
+        others = [r for r in ledger if str(r.get("id")) != request_id]
+
         anchor_line = (
-            f"Anchor: you are working on initiative `{initiative_id}` / task `{task_id}` — "
-            f'inherited from your parent. Emit `⟦anchor⟧ {{"i":"{initiative_id}","t":"{task_id}"}}` '
-            "as your first line; do NOT create a new initiative or task for this step.\n\n"
+            f"Anchor for THIS request: initiative `{initiative_id}` / task `{task_id}` — "
+            f'inherited from `{parent_label}`. Emit `⟦anchor⟧ {{"i":"{initiative_id}","t":"{task_id}"}}` '
+            "for the work you do on it; do NOT create a new initiative or task.\n\n"
             if initiative_id and task_id
             else ""
         )
+        batch_line = ""
+        if others:
+            lines = "\n".join(
+                f"- `{r.get('id')}` from `{r.get('parent_label') or r.get('parent_conv')}`"
+                f" — {str(r.get('brief') or '')[:120]}"
+                for r in others
+            )
+            batch_line = (
+                f"**You are already holding {len(others)} other open "
+                f"{'request' if len(others) == 1 else 'requests'}:**\n\n{lines}\n\n"
+                "Look at the whole batch before you act. If several of them collapse "
+                "into ONE piece of work — three frontend changes that need one deploy — "
+                "do it once and report once, listing every request id it covers in "
+                "`for`. That judgement is the reason you are a session and not a "
+                "queue.\n\n"
+            )
         text = (
-            f"[delegated by `{parent_label}`]\n\n{brief}\n\n"
-            f"{anchor_line}"
+            f"[delegated by `{parent_label}` · request `{request_id}`]\n\n{brief}\n\n"
+            f"{batch_line}{anchor_line}"
             f"Commit trailers for this work: `Agent: {member}`, `Model:`, `MeshKore:`, "
             f"`Parent: {parent_label}`.\n\n"
-            "When done, end your final reply with the ⟦report⟧ line described in "
-            "`## Your team` — it is what wakes your parent. Do not write a diary entry "
-            "for this step; your parent writes one for the whole unit of work."
+            "When you have answered a request, end your final reply with the ⟦report⟧ "
+            "line described in `## Your team`, naming the request ids it closes in "
+            f'`"for"` (e.g. `"for":["{request_id}"]`). That is what wakes whoever asked. '
+            "Do not write a diary entry for a delegated step; the agent that owns the "
+            "unit of work writes one for the whole thing."
         )
         req: Dict[str, Any] = {
             "conv": conv,
             "text": text,
             "member": member,
-            "parent_conv": parent_conv,
             "author": f"delegate:{parent_conv}",
         }
         if initiative_id:
@@ -369,14 +531,22 @@ class CoordinationMixin:
             req["module_id"] = str(body["module_id"]).strip()
         code, resp = self.chat_dispatch(req)
         if code >= 400:
+            # Never leave a brief in the ledger that nobody was told about:
+            # the member would be woken for work it never received.
+            self._delegation_requests_close(conv, [request_id])
             return code, resp
-        depth = self._conv_meta_depth(conv)
-        _log(f"delegate: {parent_conv} → {conv} ({member}, depth {depth})")
+        _log(
+            f"delegate: {parent_conv} → {conv} ({member}, request {request_id}, "
+            f"{len(ledger)} open, {'reused' if existing else 'new session'})"
+        )
         return 202, {
             "ok": True,
             "conv": conv,
             "member": member,
-            "depth": depth,
+            "request_id": request_id,
+            "reused": bool(existing),
+            "open_requests": len(ledger),
+            "depth": len(chain),
             "parent_conv": parent_conv,
             "initiative_id": initiative_id or None,
             "task_id": task_id or None,
