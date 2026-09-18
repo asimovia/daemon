@@ -1,3 +1,7 @@
+## py-1.35.20 — 2026-09-18
+
+- DM-CLI-13: Meta/Muse as a claude-code provider without the muse CLI — dispatch via API, no login or CLI install required.
+
 ## py-1.35.6 — 2026-09-12
 
 - Add Meta Muse Code CLI dispatch, native OAuth/Keychain or managed API-key authentication, Spark model catalog and all reasoning efforts.
