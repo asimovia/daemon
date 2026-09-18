@@ -22,6 +22,19 @@ from utils import (
 )
 
 
+def _sigusr1_available() -> bool:
+    """GH1-WINBOOT (meshkore/daemon#1): True only where the SIGUSR1 dump can
+    actually run. `faulthandler.register` is documented "Availability: Unix"
+    and `signal.SIGUSR1` doesn't exist on Windows — same guard as lifecycle."""
+    try:
+        import faulthandler as _fh
+        import signal as _sig
+
+        return hasattr(_fh, "register") and hasattr(_sig, "SIGUSR1")
+    except Exception:  # noqa: BLE001 — never let feature detection fail boot
+        return False
+
+
 class QueryMixin:
     def health(self) -> Dict[str, Any]:
         # py-1.2.0 — Surface the cluster.yaml.daemon block (or its
@@ -174,7 +187,12 @@ class QueryMixin:
             "rate-limit.auto-pause.v1",  # py-1.10.26 — subagent finals classified as rate-limited auto-pause their agent_type for 30 min; chat_dispatch returns 503 during cooldown; manual POST /agent-types/<t>/{pause,unpause} for operator override; /health.paused_agent_types advertises state.
             "quota.aware-dispatch.v1",  # py-1.10.27 — per-(platform,model) persistent QuotaState at .runtime/quota-state.json + QuotaProber thread that auto-clears expired pauses; /quota GET + /quota/<key>/{pause,unpause} endpoints.
             "chat.snapshot.v1",  # py-1.11.0+ — daemon-authoritative conv list. GET /chat/snapshot (boot), GET /chat/convs, GET /chat/conv/<id>/meta, GET /chat/conv/<id>/messages?before=&limit= (paginated history). WS events: conv.created, conv.meta_updated, conv.archived, conv.unarchived, conv.activity. py-1.11.1 Phase 2 deleted the legacy back-compat surfaces (/health.chat_active_convs, /health.chat_activity, /state.timeline.recent_events, chat.archived/chat.unarchived WS aliases). Initiative `chat-state-rearchitecture`.
-            "diagnostics.sigusr1.v1",  # py-1.12.24 — `kill -USR1 <pid>` dumps every thread's stack to .meshkore/.runtime/threads.log via faulthandler.register. Designed for live diagnosis of lock-contention bugs like the 2026-06-10 globex hang.
+            # GH1-WINBOOT (meshkore/daemon#1) — faulthandler.register + SIGUSR1
+            # are Unix-only; hide the feature on Windows so the cockpit never
+            # offers a dump that can't happen.
+            *(
+                ["diagnostics.sigusr1.v1"] if _sigusr1_available() else []
+            ),  # py-1.12.24 — `kill -USR1 <pid>` dumps every thread's stack to .meshkore/.runtime/threads.log via faulthandler.register. Designed for live diagnosis of lock-contention bugs like the 2026-06-10 globex hang.
             "http.bounded-pool.v1",  # py-1.12.24 — ThreadingHTTPServer replaced with PoolHTTPServer (ThreadPoolExecutor with bounded max_workers; default 64, configurable via cluster.yaml.daemon.http.max_workers). Caps OS thread count regardless of request rate.
             "daemon.modular.layer-1.v1",  # py-1.12.25 DM3 — Paths + storage classes extracted to daemon/paths.py + daemon/storage.py. Bundler concatenates in dep order. Cockpit may use this feature to gate "view source layout" affordances in the future.
             "daemon.modular.layer-2.v1",  # py-1.12.26 DM4 — Hub + WSClient + HEARTBEAT_SEC extracted to daemon/hub.py. ws.broadcast contract unchanged; cockpit + tests unaffected.

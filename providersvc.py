@@ -32,6 +32,7 @@ from providers import (
     known_client_key_ids,
     known_provider_ids,
     provider_for,
+    key_alias_for,
 )
 from utils import _log
 from clidrivers import driver_for
@@ -113,7 +114,17 @@ class ProvidersMixin:
         ).strip()
         enabled = pcfg.get("enabled", True) is not False
         requires_key = bool(meta.get("requires_key"))
-        key = self._provider_key_store().get(pid)
+        store = self._provider_key_store()
+        key = store.get(pid)
+        if key is None:
+            # DM-CLI-13 — one vendor, one key. Meta's bearer authenticates
+            # both the `muse` CLI slot and the `meta` endpoint, and the
+            # operator has no reason to know which slot the cockpit wrote
+            # it to. Falling back here is the difference between "I set the
+            # key and nothing happened" and it just working.
+            alias = key_alias_for(pid)
+            if alias:
+                key = store.get(alias)
         available = enabled and (not requires_key or bool(key))
         return {
             "id": pid,
@@ -134,7 +145,13 @@ class ProvidersMixin:
         when a key is actually stored."""
         if client_id not in CLIENT_KEY_SPECS:
             return None
-        return self._provider_key_store().get(client_id)
+        store = self._provider_key_store()
+        key = store.get(client_id)
+        if key is None:
+            alias = key_alias_for(client_id)  # muse ← meta
+            if alias:
+                key = store.get(alias)
+        return key
 
     def client_enabled(self, client_id: str) -> bool:
         cfg = self.global_ledger.load_clients_config()
@@ -175,13 +192,23 @@ class ProvidersMixin:
     def _auth_slot_ids(self) -> list:
         return [*known_provider_ids(), *known_client_key_ids()]
 
+    def _slot_key_present(self, slot_id: str) -> bool:
+        """Is there a key that authenticates this slot — its own, or the
+        one stored under its alias? Both Meta rows must read as configured
+        after the operator types the key once, or the Config screen tells
+        them a lie about what they just did."""
+        store = self._provider_key_store()
+        if store.present(slot_id):
+            return True
+        alias = key_alias_for(slot_id)
+        return bool(alias) and store.present(alias)
+
     def _auth_slot_config_entry(
         self, slot_id: str, providers_cfg: Dict[str, Any]
     ) -> Dict[str, Any]:
         """One row of the unified list. `hasEndpoint` tells the cockpit
         whether to render the base-url/small-model inputs (only ZAI-like
         claude-code providers swap an endpoint; Codex/Gemini don't)."""
-        keystore = self._provider_key_store()
         if slot_id in PROVIDERS:
             meta = PROVIDERS[slot_id]
             r = self.resolve_provider(slot_id)
@@ -194,14 +221,14 @@ class ProvidersMixin:
                 "enabled": bool(r.get("enabled")),
                 "baseUrl": r.get("base_url") or "",
                 "smallFastModel": r.get("small_fast_model") or "",
-                "keyPresent": keystore.present(slot_id),
+                "keyPresent": self._slot_key_present(slot_id),
                 "available": bool(r.get("available")),
                 "models": list(meta.get("models") or []),
             }
         spec = CLIENT_KEY_SPECS[slot_id]
         pcfg = providers_cfg.get(slot_id) or {}
         enabled = pcfg.get("enabled", True) is not False
-        key_present = keystore.present(slot_id)
+        key_present = self._slot_key_present(slot_id)
         return {
             "id": slot_id,
             "label": spec.get("label") or slot_id,

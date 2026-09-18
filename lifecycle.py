@@ -102,11 +102,19 @@ class LifecycleMixin:
         # `kill -USR1 <pid>`; daemon appends every thread's stack to
         # `.meshkore/.runtime/threads.log`. Caught lock-contention bugs
         # (like 2026-06-10) leave actionable stacks for diagnosis.
-        threads_log = open(self.paths.runtime / "threads.log", "a")
-        faulthandler.register(
-            signal.SIGUSR1, file=threads_log, all_threads=True, chain=False
-        )
-        self._threads_log_fp = threads_log  # keep ref so GC doesn't close
+        # GH1-WINBOOT (meshkore/daemon#1): faulthandler.register is Unix-only
+        # (and so is SIGUSR1). Guard it — a diagnostic-only feature must never
+        # take down the whole server on a platform that can't use it.
+        if hasattr(faulthandler, "register") and hasattr(signal, "SIGUSR1"):
+            threads_log = open(
+                self.paths.runtime / "threads.log", "a", encoding="utf-8"
+            )
+            faulthandler.register(
+                signal.SIGUSR1, file=threads_log, all_threads=True, chain=False
+            )
+            self._threads_log_fp = threads_log  # keep ref so GC doesn't close
+        else:
+            self._threads_log_fp = None
         # D-TLS-01 — wrap the socket with TLS when the bundle is
         # present. Cockpit uses https://daemon.meshkore.com:<port>
         # then, no mixed-content / LNA Issues.

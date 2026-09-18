@@ -292,3 +292,25 @@ def test_auto_scaffold_on_boot_then_serves(tmp_path: Path) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_scaffold_utf8_roundtrip(tmp_path: Path) -> None:
+    """GH1-WINBOOT (meshkore/daemon#1, bug 1): scaffolded templates carry
+    chars outside cp1252 (⟦/→/—). On a stock Windows box the old
+    encoding-less write crashed mid-scaffold and poisoned the retry.
+    Every file must be strict-UTF-8 bytes, and a unicode project name
+    must survive the write→read loop."""
+    paths = scaffold.scaffold_cluster(
+        tmp_path, "Tëst ⟦Clüstér⟧", description="dësc → here"
+    )
+    files = [p for p in paths.root.rglob("*") if p.is_file()]
+    assert files, "scaffold wrote no files"
+    for p in files:
+        p.read_bytes().decode("utf-8")  # raises on cp1252-poisoned bytes
+    cy = (paths.root / ".meshkore" / "public" / "cluster.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "Tëst ⟦Clüstér⟧" in cy
+    # The scaffolded tree reloads as a live Cluster (the read half of the
+    # Windows crash: cp1252 bytes die here with UnicodeDecodeError).
+    assert Cluster(paths).id == "t-st-cl-st-r"

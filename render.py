@@ -109,7 +109,11 @@ class AgentInstructionsRenderer:
 
     def _read_local_standard_version(self) -> Optional[int]:
         try:
-            return int((self.paths.meshkore / "STANDARD_VERSION").read_text().strip())
+            return int(
+                (self.paths.meshkore / "STANDARD_VERSION")
+                .read_text(encoding="utf-8")  # GH1-WINBOOT: cp1252 locale
+                .strip()
+            )
         except Exception:
             return None
 
@@ -140,7 +144,7 @@ class AgentInstructionsRenderer:
         a target whose content already matches is skipped (no disk churn,
         no WS spam). Returns the list of files actually (re)written."""
         try:
-            body = self._source.read_text()
+            body = self._source.read_text(encoding="utf-8")  # GH1-WINBOOT
             self._mtime = self._source.stat().st_mtime
         except OSError:
             return []
@@ -152,10 +156,12 @@ class AgentInstructionsRenderer:
             content = _render_header(audience) + body
             dest = self.paths.root / rel
             try:
-                if dest.exists() and dest.read_text() == content:
+                if (
+                    dest.exists() and dest.read_text(encoding="utf-8") == content
+                ):  # GH1-WINBOOT
                     continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(content)
+                dest.write_text(content, encoding="utf-8")  # GH1-WINBOOT
                 written.append(rel)
             except OSError as e:
                 _log(f"instructions-renderer: write {rel} failed: {e}")
@@ -183,7 +189,7 @@ class AgentInstructionsRenderer:
         try:
             legacy = self.paths.root / "CLAUDE.md"
             if legacy.is_file():
-                body = legacy.read_text()
+                body = legacy.read_text(encoding="utf-8")  # GH1-WINBOOT
                 # Drop a previous render header (it is re-added by render_targets).
                 if body.lstrip().startswith("<!-- Auto-rendered from"):
                     end = body.find("-->")
@@ -221,7 +227,7 @@ class AgentInstructionsRenderer:
         )
         try:
             self._source.parent.mkdir(parents=True, exist_ok=True)
-            self._source.write_text(text)
+            self._source.write_text(text, encoding="utf-8")  # GH1-WINBOOT
         except OSError as e:
             _log(f"instructions-renderer: bootstrap failed: {e}")
             return None
@@ -241,7 +247,7 @@ class AgentInstructionsRenderer:
         if not remote:
             return False
         try:
-            text = self._source.read_text()
+            text = self._source.read_text(encoding="utf-8")  # GH1-WINBOOT
         except OSError:
             # HD-11 — SELF-HEAL. A project adopted without a scaffold has no
             # AGENT_INSTRUCTIONS.md at all, so §17 never engaged for it: its
@@ -279,7 +285,7 @@ class AgentInstructionsRenderer:
         if new_text == text:
             return False
         try:
-            self._source.write_text(new_text)
+            self._source.write_text(new_text, encoding="utf-8")  # GH1-WINBOOT
         except OSError as e:
             _log(f"instructions-renderer: preamble write failed: {e}")
             return False

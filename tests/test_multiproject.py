@@ -413,6 +413,37 @@ def test_register_same_folder_twice_is_idempotent(daemon, tmp_path: Path) -> Non
 
 
 @pytest.mark.cluster("populated")
+def test_register_adopt_existing_keeps_tree_and_id(daemon, tmp_path: Path) -> None:
+    # GH1-ADOPT (meshkore/daemon#1, issue 3): a pre-existing,
+    # standard-compliant folder (hand-authored .meshkore/, never registered)
+    # adopts as-is: the folder's cluster.yaml id wins over the onboarding
+    # name, nothing is scaffolded, and the file is byte-identical after.
+    close = {"Connection": "close"}
+    root = tmp_path / "mwmodel"
+    pub = root / ".meshkore" / "public"
+    pub.mkdir(parents=True, exist_ok=True)
+    cy = pub / "cluster.yaml"
+    cy.write_text(
+        'version: 1\nid: mwmodel-world\ntype: dev\nname: "MWModel"\n'
+        'description: "Hand-built before the daemon ever ran here."\n'
+        "daemon:\n  auto_update: true\n",
+        encoding="utf-8",
+    )
+    (root / ".meshkore" / "STANDARD_VERSION").write_text("30", encoding="utf-8")
+    before = cy.read_bytes()
+    r = daemon.post(
+        "/projects",
+        headers={**daemon.auth, **close},
+        json={"path": str(root), "name": "mwmodel"},
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["id"] == "mwmodel-world", body  # cluster.yaml wins, not --id/name
+    assert body.get("scaffolded") is False, body
+    assert cy.read_bytes() == before, "adopt rewrote the operator's cluster.yaml"
+
+
+@pytest.mark.cluster("populated")
 def test_register_same_cluster_id_elsewhere_is_rejected(daemon, tmp_path: Path) -> None:
     # AX23: a second folder carrying an already-registered cluster id
     # (e.g. `<repo>/.meshkore` vs `<repo>/engine/.meshkore` sharing one id)

@@ -224,7 +224,9 @@ def test_unified_listing_includes_codex_and_gemini(tmp_path: Path) -> None:
     code, body = d.provider_config_get_http()
     assert code == 200
     ids = {p["id"] for p in body["providers"]}
-    assert ids == {"anthropic", "zai", "codex", "gemini", "muse"}
+    # DM-CLI-13 — `meta` joined the list: Meta is reachable both as a CLI
+    # (`muse`) and as a claude-code provider (`meta`), one key for both.
+    assert ids == {"anthropic", "meta", "zai", "codex", "gemini", "muse"}
     codex = next(p for p in body["providers"] if p["id"] == "codex")
     gemini = next(p for p in body["providers"] if p["id"] == "gemini")
     # Codex/Gemini have no base-url swap — the cockpit shouldn't render
@@ -399,3 +401,85 @@ def test_codex_spawn_leaves_env_untouched_when_no_stored_key(
     monkeypatch.setenv("OPENAI_API_KEY", "operators-own-shell-key")
     env = _spawn_capture_env(root, monkeypatch, client="codex", daemon_obj=daemon_obj)
     assert env.get("OPENAI_API_KEY") == "operators-own-shell-key"
+
+
+# ── DM-CLI-13: Meta / Muse, one vendor reachable two ways ────────────────
+#
+# Muse arrived as a CLI driver, so a machine without the `muse` binary
+# could not use Muse at all — however good its API key was. That is what
+# the operator hit on 2026-09-18: key set in ⚙ General, and the member
+# dropdowns still refused it, as client AND as provider. Meta's Model API
+# is a plain Anthropic-compatible endpoint (probed: `/v1/messages` answers
+# with the Anthropic error envelope), so it is a provider too.
+
+
+def test_meta_is_a_provider_with_muse_models() -> None:
+    assert "meta" in known_provider_ids()
+    ids = [m["id"] for m in provider_models("meta")]
+    assert "muse-spark-1.3" in ids
+    # The content-use distinction must survive into the label the operator
+    # reads — picking a "contributor" model unknowingly is not acceptable.
+    labels = [m["label"] for m in provider_models("meta")]
+    assert any("Contributor" in x and "Meta products" in x for x in labels)
+
+
+def test_meta_launch_env_points_claude_code_at_meta(tmp_path: Path) -> None:
+    env = build_launch_env(
+        {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "native-key"},
+        "meta",
+        resolved={
+            "base_url": "https://api.meta.ai/v1",
+            "auth_token": "meta-tok",
+            "model": "muse-spark-1.3",
+            "small_fast_model": "muse-spark-1.2",
+        },
+    )
+    assert env["ANTHROPIC_BASE_URL"] == "https://api.meta.ai/v1"
+    assert env["ANTHROPIC_AUTH_TOKEN"] == "meta-tok"
+    assert env["ANTHROPIC_MODEL"] == "muse-spark-1.3"
+    # the native Anthropic key must not travel to Meta
+    assert "ANTHROPIC_API_KEY" not in env
+
+
+def test_one_meta_key_satisfies_both_the_provider_and_the_cli(
+    tmp_path: Path,
+) -> None:
+    """The operator types the key once. Which of the two Meta rows they
+    happened to fill is not something they should have to know."""
+    d = _daemon(tmp_path)
+    assert d.resolve_provider("meta")["available"] is False
+
+    d.provider_config_set_http({"providers": {"muse": {"key": "meta-tok"}}})
+
+    r = d.resolve_provider("meta")
+    assert r["available"] is True and r["auth_token"] == "meta-tok"
+    assert r["base_url"] == "https://api.meta.ai/v1"
+    assert d.resolve_client_key("muse") == "meta-tok"
+
+
+def test_the_alias_works_in_the_other_direction_too(tmp_path: Path) -> None:
+    d = _daemon(tmp_path)
+    d.provider_config_set_http({"providers": {"meta": {"key": "from-provider-row"}}})
+    assert d.resolve_client_key("muse") == "from-provider-row"
+    assert d.resolve_provider("meta")["auth_token"] == "from-provider-row"
+
+
+def test_both_meta_rows_report_the_key_as_present(tmp_path: Path) -> None:
+    import json
+
+    d = _daemon(tmp_path)
+    d.provider_config_set_http({"providers": {"muse": {"key": "meta-secret-xyz"}}})
+    code, body = d.provider_config_get_http()
+    assert code == 200
+    rows = {r["id"]: r for r in body["providers"]}
+    assert rows["meta"]["keyPresent"] is True
+    assert rows["muse"]["keyPresent"] is True
+    # and still never the key itself
+    assert "meta-secret-xyz" not in json.dumps(body)
+
+
+def test_the_alias_does_not_leak_between_unrelated_vendors(tmp_path: Path) -> None:
+    d = _daemon(tmp_path)
+    d.provider_config_set_http({"providers": {"zai": {"key": "zai-only"}}})
+    assert d.resolve_provider("meta")["auth_token"] is None
+    assert d.resolve_client_key("codex") is None

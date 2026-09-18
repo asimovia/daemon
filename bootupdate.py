@@ -130,7 +130,8 @@ def _boot_self_update_if_needed(paths: Paths, args: Dict[str, Any]) -> None:
     cfg: Dict[str, Any] = {}
     try:
         if paths.cluster_yaml.exists():
-            cfg = parse_simple_yaml(paths.cluster_yaml.read_text())
+            # GH1-WINBOOT (meshkore/daemon#1): explicit UTF-8 (cp1252 locale).
+            cfg = parse_simple_yaml(paths.cluster_yaml.read_text(encoding="utf-8"))
     except Exception:
         cfg = {}
     d_block = cfg.get("daemon") if isinstance(cfg, dict) else None
@@ -266,7 +267,8 @@ def _boot_update_stamp(paths: Paths, *, outcome: str) -> None:
                     "version": DAEMON_VERSION,
                 },
                 indent=2,
-            )
+            ),
+            encoding="utf-8",  # GH1-WINBOOT (meshkore/daemon#1): cp1252 locale
         )
     except OSError:
         pass
@@ -280,7 +282,7 @@ def _boot_update_last_check_age(paths: Paths) -> Optional[float]:
     try:
         if not stamp.exists():
             return None
-        data = json.loads(stamp.read_text() or "{}")
+        data = json.loads(stamp.read_text(encoding="utf-8") or "{}")
         epoch = float(data.get("epoch") or 0)
         if epoch <= 0:
             return None

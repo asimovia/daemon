@@ -14,6 +14,8 @@ import os
 import signal
 import time
 
+import pytest
+
 from conftest import Daemon
 
 
@@ -65,3 +67,40 @@ def test_pool_bounds_concurrent_requests(daemon: Daemon) -> None:
         t.join(timeout=10)
     # At least 90% should succeed — the bounded pool queues, doesn't drop.
     assert ok[0] >= 45, f"only {ok[0]}/50 requests succeeded under burst"
+
+
+def test_sigusr1_feature_hidden_when_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GH1-WINBOOT (meshkore/daemon#1, bug 2): on Windows
+    (no faulthandler.register / SIGUSR1) the feature must be hidden so the
+    cockpit never offers a dump that can't happen. Simulated by forcing
+    the availability probe off and calling _features with a stub self."""
+    import sys
+    import types
+    from pathlib import Path as _Path
+
+    sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    import readapi  # type: ignore[import-not-found]
+
+    stub = types.SimpleNamespace(tls_enabled=False, cluster=types.SimpleNamespace())
+    assert "diagnostics.sigusr1.v1" in readapi.QueryMixin._features(stub)
+    monkeypatch.setattr(readapi, "_sigusr1_available", lambda: False)
+    feats = readapi.QueryMixin._features(stub)
+    assert "diagnostics.sigusr1.v1" not in feats
+
+
+def test_sigusr1_probe_matches_platform() -> None:
+    """GH1-WINBOOT: the probe agrees with the interpreter — True on Unix
+    (register + SIGUSR1 exist), False where either is missing."""
+    import sys
+    from pathlib import Path as _Path
+
+    sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    import faulthandler as _fh
+    import signal as _sig
+
+    import readapi  # type: ignore[import-not-found]
+
+    expected = hasattr(_fh, "register") and hasattr(_sig, "SIGUSR1")
+    assert readapi._sigusr1_available() is expected

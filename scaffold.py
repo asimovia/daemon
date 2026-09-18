@@ -167,10 +167,13 @@ def _yaml_str(s: str) -> str:
 
 
 def _w(path: Path, text: str) -> None:
+    # GH1-WINBOOT (meshkore/daemon#1): explicit UTF-8. Stock Windows decodes
+    # Path.write_text() with cp1252, which chokes on template chars (⟦/→)
+    # and leaves half-written files that break the retry on read.
     path.parent.mkdir(parents=True, exist_ok=True)
     if not text.endswith("\n"):
         text += "\n"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 def scaffold_cluster(
@@ -396,7 +399,9 @@ def _render_cli_targets(paths: Paths, body: str, std_ver: int) -> None:
         dest = paths.root / rel
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(header + body)
+            dest.write_text(
+                header + body, encoding="utf-8"
+            )  # GH1-WINBOOT: cp1252 locale
         except OSError as e:
             _log(f"init: render {rel} failed: {e}")
 
@@ -425,7 +430,9 @@ def _write_gitignore(root: Path) -> None:
         ".meshkore/scripts/",
     ]
     gi = root / ".gitignore"
-    existing = gi.read_text().splitlines() if gi.exists() else []
+    existing = (
+        gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
+    )  # GH1-WINBOOT: cp1252 locale
     have = set(line.strip() for line in existing)
     add = [e for e in entries if e not in have]
     if not add:
@@ -439,4 +446,4 @@ def _write_gitignore(root: Path) -> None:
         "roadmap/initiatives) IS versioned."
     )
     out.extend(add)
-    gi.write_text("\n".join(out) + "\n")
+    gi.write_text("\n".join(out) + "\n", encoding="utf-8")  # GH1-WINBOOT: cp1252 locale

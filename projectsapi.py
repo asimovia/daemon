@@ -145,9 +145,10 @@ class ProjectsMixin:
             except OSError:
                 pass
             tf = paths.token_file
-            if tf.exists() and tf.read_text().strip() == token:
+            # GH1-WINBOOT (meshkore/daemon#1): explicit UTF-8 (cp1252 locale).
+            if tf.exists() and tf.read_text(encoding="utf-8").strip() == token:
                 return False  # already in sync
-            tf.write_text(token)
+            tf.write_text(token, encoding="utf-8")
             try:
                 os.chmod(tf, 0o600)
             except OSError:
@@ -345,7 +346,9 @@ class ProjectsMixin:
             cy = Paths(root).cluster_yaml
             if cy.exists():
                 try:
-                    claimed = parse_simple_yaml(cy.read_text()).get("id")
+                    claimed = parse_simple_yaml(cy.read_text(encoding="utf-8")).get(
+                        "id"
+                    )
                 except Exception:  # noqa: BLE001 — unreadable yaml: no signal
                     claimed = None
                 if claimed and self._registry.has(claimed):

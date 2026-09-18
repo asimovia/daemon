@@ -36,7 +36,11 @@ class Cluster:
                 "\n   Run `meshcore init` (or hand-author cluster.yaml from"
                 "\n   https://meshkore.com/reference/cluster/templates/) and re-run.\n"
             )
-        self.data = parse_simple_yaml(self.paths.cluster_yaml.read_text())
+        # GH1-WINBOOT (meshkore/daemon#1): explicit UTF-8 — this is the exact
+        # read that dies on a cp1252-poisoned half-scaffold.
+        self.data = parse_simple_yaml(
+            self.paths.cluster_yaml.read_text(encoding="utf-8")
+        )
         # Validate the cron block last so a bad config logs warnings but
         # never blocks the daemon's other features.
         self.crons, errs = _validate_crons_block(self.data)

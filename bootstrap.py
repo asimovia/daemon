@@ -39,11 +39,11 @@ def _ensure_token(paths: Paths) -> str:
     """Read or freshly mint the architect bearer token."""
     paths.credentials.mkdir(parents=True, exist_ok=True)
     if paths.token_file.exists():
-        tok = paths.token_file.read_text().strip()
+        tok = paths.token_file.read_text(encoding="utf-8").strip()
         if tok:
             return tok
     tok = secrets.token_urlsafe(32)
-    paths.token_file.write_text(tok)
+    paths.token_file.write_text(tok, encoding="utf-8")
     try:
         os.chmod(paths.token_file, 0o600)
     except OSError:
@@ -61,7 +61,10 @@ def _migrate_cluster_daemon_block(paths: Paths) -> None:
     yml = paths.cluster_yaml
     if not yml.exists():
         return
-    text = yml.read_text()
+    # GH1-WINBOOT (meshkore/daemon#1): explicit UTF-8 — a cp1252-locale
+    # read of a half-scaffolded file raises UnicodeDecodeError and breaks
+    # the retry instead of healing it.
+    text = yml.read_text(encoding="utf-8")
     # Crude detection — we don't want to round-trip parse + reserialise
     # because our YAML parser is a tiny subset and would drop comments
     # the operator may have added. Just append a block at EOF if absent.
@@ -84,13 +87,13 @@ def _migrate_cluster_daemon_block(paths: Paths) -> None:
     # appended block so YAML stays valid (no trailing whitespace gymnastics).
     if not text.endswith("\n"):
         text += "\n"
-    yml.write_text(text + block)
+    yml.write_text(text + block, encoding="utf-8")
 
 
 def _last_runtime_port(paths: Paths) -> Optional[int]:
     """The port this cluster bound on its previous boot, if recorded."""
     try:
-        return int(paths.port_file.read_text().strip())
+        return int(paths.port_file.read_text(encoding="utf-8").strip())
     except Exception:
         return None
 
@@ -99,7 +102,7 @@ def _registry_read() -> Dict[str, int]:
     """Read the machine-global cluster_id → port map. Missing or corrupt
     file → {} (we'll re-derive a stable assignment from scratch)."""
     try:
-        data = json.loads(_PORT_REGISTRY_FILE.read_text())
+        data = json.loads(_PORT_REGISTRY_FILE.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except Exception as e:

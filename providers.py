@@ -49,6 +49,18 @@ _CROSS_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 ZAI_DEFAULT_BASE_URL = "https://api.z.ai/api/anthropic"
 ZAI_DEFAULT_SMALL_MODEL = "glm-4.5-air"
 
+# Meta's Model API speaks BOTH protocols on one base url: the Anthropic
+# Messages surface at `/v1/messages` and an OpenAI-shaped one at
+# `/v1/models`. Probed unauthenticated on 2026-09-18 — `/v1/messages`
+# answers with the Anthropic error envelope
+# (`{"error":{"type":"authentication_error"},"type":"error"}`), which is
+# what makes claude-code able to talk to it at all. Same string the Muse
+# CLI records as its own `api_base_url` in `~/.config/muse/auth.json`.
+META_DEFAULT_BASE_URL = "https://api.meta.ai/v1"
+# Verified present in the Muse CLI's own catalog (clidrivers/muse.py);
+# 1.1 appears in Meta's docs but not in the CLI, so it is not offered.
+META_DEFAULT_SMALL_MODEL = "muse-spark-1.2"
+
 
 # id → static metadata. `models` mirrors the cockpit's lib/models.ts
 # PROVIDER_CATALOG (both sides read a static catalog; upstream model
@@ -84,6 +96,32 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             {"id": "auto", "label": "Auto"},
         ],
     },
+    "meta": {
+        "id": "meta",
+        "label": "Meta (Muse Spark API)",
+        "requires_key": True,
+        "default_base_url": META_DEFAULT_BASE_URL,
+        "default_small_model": META_DEFAULT_SMALL_MODEL,
+        # DM-CLI-13 — Muse reached this cluster as a CLI first (`clidrivers/
+        # muse.py`), which means a machine without the `muse` binary could
+        # not use Muse at all, however good its API key was. It is also a
+        # plain Anthropic-compatible endpoint, so it is a PROVIDER too: the
+        # same key, no install, claude-code pointed at Meta. Labels mirror
+        # the CLI catalog verbatim — "contributor" is Meta's content-use
+        # distinction and the operator must see it before picking.
+        "models": [
+            {"id": "muse-spark-1.3", "label": "Muse Spark 1.3"},
+            {
+                "id": "muse-spark-1.3-contributor",
+                "label": "Muse Spark 1.3 Contributor (content may improve Meta products)",
+            },
+            {"id": "muse-spark-1.2", "label": "Muse Spark 1.2"},
+            {
+                "id": "muse-spark-1.2-contributor",
+                "label": "Muse Spark 1.2 Contributor (content may improve Meta products)",
+            },
+        ],
+    },
     "zai": {
         "id": "zai",
         "label": "ZAI (GLM)",
@@ -110,6 +148,27 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
 
 def known_provider_ids() -> List[str]:
     return sorted(PROVIDERS.keys())
+
+
+# A provider and a CLIENT can be the same vendor behind the same bearer —
+# Meta's key authenticates both the `muse` CLI and the `meta` endpoint. The
+# operator stores ONE key; whichever slot they happened to fill, both work.
+# Without this the Config screen would silently demand the same secret
+# twice, and the second omission looks exactly like "Muse doesn't work".
+PROVIDER_KEY_ALIASES: Dict[str, str] = {"meta": "muse"}
+
+
+def key_alias_for(slot_id: Optional[str]) -> Optional[str]:
+    """The other slot whose stored key authenticates this one, in EITHER
+    direction: `meta` ↔ `muse`. Whichever box the operator filled, the
+    other one is satisfied too."""
+    sid = str(slot_id or "").strip().lower()
+    if sid in PROVIDER_KEY_ALIASES:
+        return PROVIDER_KEY_ALIASES[sid]
+    for provider_id, client_id in PROVIDER_KEY_ALIASES.items():
+        if client_id == sid:
+            return provider_id
+    return None
 
 
 # ── client-level API keys (follow-up, same initiative) ──────────────────
