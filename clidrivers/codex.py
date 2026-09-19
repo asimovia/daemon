@@ -38,25 +38,42 @@ class CodexDriver(ClientDriver):
     label = "Codex CLI"
 
     def find_binary(self) -> Optional[str]:
+        # DM-CLI-17 — the old probe was PATH + nvm/homebrew shaped and
+        # missed the operator's real install: Codex ships as a macOS
+        # .app whose bundled CLI lives OUTSIDE every bin dir
+        # (/Applications/Codex.app/Contents/Resources/codex, NOT on
+        # PATH), so the cockpit greyed Codex out on a machine where it
+        # was installed and logged in. Probe the .app bundle locations
+        # too (system + per-user Applications), plus the Windows npm
+        # layout for coherence with MuseDriver; every candidate is
+        # verified present before it is returned.
         import shutil
 
-        found = shutil.which("codex")
-        if found:
-            return found
+        for name in ("codex", "codex.cmd", "codex.exe"):
+            found = shutil.which(name)
+            if found:
+                return found
         import glob
 
-        for pattern in [
+        candidates = [
             os.path.expanduser("~/.nvm/versions/node/v*/bin/codex"),
             "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex",
-        ]:
+            "/Applications/Codex.app/Contents/Resources/codex",
+            os.path.expanduser("~/Applications/Codex.app/Contents/Resources/codex"),
+        ]
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            candidates.append(os.path.join(appdata, "npm", "codex.cmd"))
+            candidates.append(os.path.join(appdata, "npm", "codex"))
+        for pattern in candidates:
             hits = sorted(glob.glob(pattern), reverse=True)
             if hits and os.access(hits[0], os.X_OK):
                 return hits[0]
         return None
 
     def install_hint(self) -> str:
-        return "install via `npm i -g @openai/codex`"
+        return "install via `npm i -g @openai/codex` or the Codex macOS app"
 
     def auth_configured(self) -> Optional[bool]:
         if os.environ.get("OPENAI_API_KEY"):
@@ -90,10 +107,18 @@ class CodexDriver(ClientDriver):
         # ≥ 0.153.1, enabled per account over days) lands; corroborated by
         # independent third-party Codex catalogs. `gpt-5` kept (still
         # resolves). `gpt-5-codex` stays excluded (deprecated, 400s).
+        # Catalog refresh 2026-09-19 (DM-CLI-17): `gpt-5.6-terra` added —
+        # it is the operator's live CLI-configured default (read from
+        # ~/.codex/config.toml `model = "gpt-5.6-terra"` on 2026-09-19),
+        # i.e. what the empty id already resolves to here; pinning it
+        # makes it explicitly selectable. `-m` acceptance under ChatGPT
+        # plan auth is UNVERIFIED for every pinned id (same caveat as
+        # astra/sol — DM-CLI-10 showed `-m gpt-5` rejected on plan auth).
         # Empty id stays FIRST so the safe default (whatever `codex login`
         # configured) is what a fresh member gets.
         return [
             {"id": "", "label": "Default (CLI config)"},
+            {"id": "gpt-5.6-terra", "label": "GPT-5.6 Terra"},
             {"id": "gpt-6-astra", "label": "GPT-6 Astra"},
             {"id": "gpt-5.6-sol", "label": "GPT-5.6 Sol"},
             {"id": "gpt-5", "label": "GPT-5"},

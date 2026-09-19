@@ -189,3 +189,45 @@ def test_transient_error_allowlist() -> None:
     assert d.is_transient_error("Service Unavailable") is True
     assert d.is_transient_error("") is False
     assert d.is_transient_error("invalid API key") is False
+
+
+# ── models_catalog (DM-CLI-17) ─────────────────────────────────────
+
+
+def test_models_catalog_default_first_and_terra_pinned() -> None:
+    catalog = _driver().models_catalog()
+    assert catalog[0]["id"] == ""  # safe default stays first
+    ids = [m["id"] for m in catalog]
+    assert "gpt-5.6-terra" in ids  # operator's live CLI default 2026-09-19
+    assert "gpt-5-codex" not in ids  # deprecated, 400s
+
+
+# ── find_binary (DM-CLI-17) ────────────────────────────────────────
+
+
+def test_find_binary_detects_macos_app_bundle(monkeypatch) -> None:
+    # The operator's real install: Codex.app bundle, NOT on PATH.
+    # Regression: the old probe returned None on exactly this machine.
+    import shutil
+
+    bundle = "/Applications/Codex.app/Contents/Resources/codex"
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    import os as _os
+
+    monkeypatch.setattr(_os, "access", lambda p, mode: True if p == bundle else False)
+    import glob as _glob
+
+    monkeypatch.setattr(
+        _glob, "glob", lambda pattern: [pattern] if pattern == bundle else []
+    )
+    assert _driver().find_binary() == bundle
+
+
+def test_find_binary_none_when_nothing_present(monkeypatch) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    import glob as _glob
+
+    monkeypatch.setattr(_glob, "glob", lambda pattern: [])
+    assert _driver().find_binary() is None
