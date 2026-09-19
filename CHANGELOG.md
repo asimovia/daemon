@@ -1,3 +1,7 @@
+## py-1.35.21 — 2026-09-19
+
+- DM-CLI-14: one shared Meta/Muse switch + advertised alias — POST /config/providers mirrors enabled across the meta<->muse alias so the two Config rows can never disagree; both rows carry sharesKeyWith so the cockpit explains the shared credential.
+
 ## py-1.35.20 — 2026-09-18
 
 - DM-CLI-13: Meta/Muse as a claude-code provider without the muse CLI — dispatch via API, no login or CLI install required.
