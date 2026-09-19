@@ -1,3 +1,7 @@
+## py-1.35.24 — 2026-09-19
+
+- DM-CLI-18: singleton auto-bind for agent_type-only dispatches + runner error origin tag — Run All dispatches carry agent_type with no member, so the member's client/model/provider never applied and turns silently ran defaults; teamsvc binds exactly one idle singleton claimant, ambiguous/conflicting dispatches stay memberless. Runner config errors now tag conv/client/provider/model on the wall.
+
 ## py-1.35.23 — 2026-09-19
 
 - DM-CLI-13: Meta mapping fix — base https://api.meta.ai without /v1, 5 env vars, /v1 path normalization. Windows accepts Meta only as a model fetch.
