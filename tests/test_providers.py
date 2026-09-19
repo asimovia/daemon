@@ -483,3 +483,39 @@ def test_the_alias_does_not_leak_between_unrelated_vendors(tmp_path: Path) -> No
     d.provider_config_set_http({"providers": {"zai": {"key": "zai-only"}}})
     assert d.resolve_provider("meta")["auth_token"] is None
     assert d.resolve_client_key("codex") is None
+
+
+def test_toggling_meta_mirrors_enabled_to_muse_and_back(
+    tmp_path: Path,
+) -> None:
+    """DM-CLI-14 — one shared Meta/Muse switch. The Config screen showed
+    Meta on while the Muse client row stayed off (and vice versa); the two
+    rows must never disagree about on/off."""
+    d = _daemon(tmp_path)
+    d.provider_config_set_http({"providers": {"meta": {"enabled": False}}})
+    code, body = d.provider_config_get_http()
+    assert code == 200
+    rows = {r["id"]: r for r in body["providers"]}
+    assert rows["meta"]["enabled"] is False
+    assert rows["muse"]["enabled"] is False
+
+    d.provider_config_set_http({"providers": {"muse": {"enabled": True}}})
+    code, body = d.provider_config_get_http()
+    assert code == 200
+    rows = {r["id"]: r for r in body["providers"]}
+    assert rows["muse"]["enabled"] is True
+    assert rows["meta"]["enabled"] is True
+
+
+def test_alias_rows_advertise_the_shared_credential(tmp_path: Path) -> None:
+    """DM-CLI-14 — each aliased row names the slot it shares its key with,
+    so the cockpit can explain the duplicate instead of showing two
+    mysterious Muse rows. Unrelated vendors advertise nothing."""
+    d = _daemon(tmp_path)
+    code, body = d.provider_config_get_http()
+    assert code == 200
+    rows = {r["id"]: r for r in body["providers"]}
+    assert rows["meta"]["sharesKeyWith"] == "muse"
+    assert rows["muse"]["sharesKeyWith"] == "meta"
+    assert rows["zai"]["sharesKeyWith"] is None
+    assert rows["codex"]["sharesKeyWith"] is None

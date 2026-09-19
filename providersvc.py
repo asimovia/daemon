@@ -224,6 +224,11 @@ class ProvidersMixin:
                 "keyPresent": self._slot_key_present(slot_id),
                 "available": bool(r.get("available")),
                 "models": list(meta.get("models") or []),
+                # DM-CLI-14 — the id whose stored key also authenticates
+                # this slot (`meta` ↔ `muse`), or None. Lets the cockpit
+                # explain the shared credential instead of showing a
+                # confusing duplicate.
+                "sharesKeyWith": key_alias_for(slot_id),
             }
         spec = CLIENT_KEY_SPECS[slot_id]
         pcfg = providers_cfg.get(slot_id) or {}
@@ -238,6 +243,9 @@ class ProvidersMixin:
             "baseUrl": "",
             "smallFastModel": "",
             "keyPresent": key_present,
+            # DM-CLI-14 — same shared-credential pointer as the provider
+            # branch above (`muse` ↔ `meta`).
+            "sharesKeyWith": key_alias_for(slot_id),
             # Codex/Gemini also work via their own native login (`codex
             # login` / `gcloud auth`) — the daemon key is an optional
             # convenience, so "available" doesn't require it, unlike ZAI.
@@ -306,6 +314,22 @@ class ProvidersMixin:
                 if isinstance(key, str) and key.strip():
                     keystore.set(slot_id, key)
                     _log(f"providers: stored API key for {slot_id} (0600)")
+
+        # DM-CLI-14 — alias coherence: `meta` ↔ `muse` share one key AND one
+        # switch. Toggling either row mirrors `enabled` to the other, so the
+        # two rows can never disagree about on/off (the Config screen showed
+        # Meta on while the Muse client stayed gated off, and vice versa).
+        # When both sides are patched in one request, dict order decides.
+        for slot_id, patch in (body.get("providers") or {}).items():
+            if slot_id not in known_slots or not isinstance(patch, dict):
+                continue
+            if "enabled" not in patch:
+                continue
+            alias = key_alias_for(slot_id)
+            if alias and alias in known_slots:
+                entry = dict(providers_cfg.get(alias) or {})
+                entry["enabled"] = bool(patch["enabled"])
+                providers_cfg[alias] = entry
 
         self.global_ledger.save_clients_config({"providers": providers_cfg})
         return self.provider_config_get_http()
