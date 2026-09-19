@@ -111,6 +111,9 @@ def test_default_model_and_effort_are_not_forced():
 def auth_path(tmp_path, monkeypatch):
     monkeypatch.delenv("META_API_KEY", raising=False)
     monkeypatch.delenv("MUSE_AUTH_PATH", raising=False)
+    # DM-CLI-15 — APPDATA set would reroute the default auth path to the
+    # Windows layout; pin the posix layout for these tests.
+    monkeypatch.delenv("APPDATA", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     path = tmp_path / "muse/auth.json"
     path.parent.mkdir()
@@ -160,6 +163,9 @@ def test_env_and_auth_path_override(auth_path, monkeypatch, tmp_path):
 
 def test_binary_fallback(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("USERPROFILE", raising=False)
     monkeypatch.setattr("clidrivers.muse.shutil.which", lambda name: None)
     driver = MuseDriver()
     assert driver.find_binary() is None
@@ -170,6 +176,37 @@ def test_binary_fallback(monkeypatch, tmp_path):
     assert driver.find_binary() is None
     binary.chmod(0o700)
     assert driver.find_binary() == str(binary)
+
+
+def test_binary_windows_layout(monkeypatch, tmp_path):
+    """DM-CLI-15 — a Windows npm-global install (service PATH, no which
+    hit) is found via %APPDATA%/npm/muse.cmd; %APPDATA%/muse/auth.json
+    authenticates it."""
+    monkeypatch.setattr("clidrivers.muse.shutil.which", lambda name: None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("MUSE_AUTH_PATH", raising=False)
+    monkeypatch.delenv("META_API_KEY", raising=False)
+    appdata = tmp_path / "AppData/Roaming"
+    npm_bin = appdata / "npm/muse.cmd"
+    npm_bin.parent.mkdir(parents=True)
+    npm_bin.write_text("@echo off\n")
+    npm_bin.chmod(0o700)
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    driver = MuseDriver()
+    assert driver.find_binary() == str(npm_bin)
+    # Auth record under %APPDATA% (not ~/.config) reads as configured.
+    assert driver.auth_configured() is False
+    auth = appdata / "muse/auth.json"
+    auth.parent.mkdir(parents=True)
+    auth.write_text(
+        json.dumps(
+            {"providers": {"meta": {"mechanism": "oauth", "storage": "keychain"}}}
+        )
+    )
+    assert driver.auth_configured() is True
 
 
 def test_listing_key_login_and_disabled(monkeypatch):

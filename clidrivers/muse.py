@@ -27,15 +27,34 @@ class MuseDriver(ClientDriver):
     label = "Muse Code (Meta)"
 
     def find_binary(self) -> Optional[str]:
-        found = shutil.which("muse")
-        if found:
-            return found
-        candidate = os.path.expanduser("~/.local/bin/muse")
-        return (
-            candidate
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK)
-            else None
-        )
+        # DM-CLI-15 — the old probe was posix-shaped (PATH + ~/.local/bin)
+        # and missed a Windows install: the binary lives under
+        # %APPDATA%/npm/muse.cmd, %LOCALAPPDATA%/Programs/... or a scoop
+        # shim, and a service-run daemon often has a minimal PATH, so
+        # which("muse") alone misses those too. Probe the .cmd/.exe names
+        # plus the known per-user locations; every candidate is verified
+        # present before it is returned.
+        for name in ("muse", "muse.cmd", "muse.exe"):
+            found = shutil.which(name)
+            if found:
+                return found
+        candidates = [os.path.expanduser("~/.local/bin/muse")]
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            candidates.append(os.path.join(appdata, "npm", "muse.cmd"))
+            candidates.append(os.path.join(appdata, "npm", "muse"))
+        localappdata = os.environ.get("LOCALAPPDATA", "").strip()
+        if localappdata:
+            candidates.append(
+                os.path.join(localappdata, "Programs", "muse", "muse.exe")
+            )
+        userprofile = os.environ.get("USERPROFILE", "").strip()
+        if userprofile:
+            candidates.append(os.path.join(userprofile, "scoop", "shims", "muse.exe"))
+        for candidate in candidates:
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        return None
 
     def install_hint(self) -> str:
         return "curl -fsSL https://dev.meta.ai/install.sh | bash; then muse login"
@@ -43,8 +62,16 @@ class MuseDriver(ClientDriver):
     def auth_configured(self) -> Optional[bool]:
         if os.environ.get("META_API_KEY", "").strip():
             return True
-        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-        path = Path(os.environ.get("MUSE_AUTH_PATH") or config / "muse/auth.json")
+        # DM-CLI-15 — on Windows the CLI stores its auth record under
+        # %APPDATA%/muse/auth.json, not ~/.config. MUSE_AUTH_PATH still
+        # wins when set (tests + exotic layouts).
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            win_default = Path(appdata) / "muse/auth.json"
+        else:
+            config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+            win_default = config / "muse/auth.json"
+        path = Path(os.environ.get("MUSE_AUTH_PATH") or win_default)
         try:
             record = json.loads(path.read_text())
             meta = record.get("providers", {}).get("meta", {})
