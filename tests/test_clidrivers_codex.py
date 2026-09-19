@@ -239,7 +239,14 @@ def test_find_binary_none_when_nothing_present(monkeypatch) -> None:
 def test_build_args_drops_claude_family_model() -> None:
     # A pre-ATM17 member file can carry an Anthropic id under codex —
     # forwarding it as `-m sonnet` would fail; run the CLI default.
-    for stale in ("sonnet", "opus", "auto", "claude-opus-4-6", "glm-4.6", "muse-spark-1.3"):
+    for stale in (
+        "sonnet",
+        "opus",
+        "auto",
+        "claude-opus-4-6",
+        "glm-4.6",
+        "muse-spark-1.3",
+    ):
         args = _driver().build_args(
             "/usr/bin/codex",
             prompt="hello",
