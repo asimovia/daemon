@@ -1,3 +1,7 @@
+## py-1.35.22 — 2026-09-19
+
+- DM-CLI-15: Windows-aware muse binary/auth probe — shutil.which over muse/muse.cmd/muse.exe plus per-user fallbacks (APPDATA npm, LocalAppData Programs, scoop shim) so a service-run daemon finds a Windows install; auth record also resolves under %APPDATA%/muse/auth.json.
+
 ## py-1.35.21 — 2026-09-19
 
 - DM-CLI-14: one shared Meta/Muse switch + advertised alias — POST /config/providers mirrors enabled across the meta<->muse alias so the two Config rows can never disagree; both rows carry sharesKeyWith so the cockpit explains the shared credential.
