@@ -1,3 +1,7 @@
+## py-1.35.23 — 2026-09-19
+
+- DM-CLI-13: Meta mapping fix — base https://api.meta.ai without /v1, 5 env vars, /v1 path normalization. Windows accepts Meta only as a model fetch.
+
 ## py-1.35.22 — 2026-09-19
 
 - DM-CLI-15: Windows-aware muse binary/auth probe — shutil.which over muse/muse.cmd/muse.exe plus per-user fallbacks (APPDATA npm, LocalAppData Programs, scoop shim) so a service-run daemon finds a Windows install; auth record also resolves under %APPDATA%/muse/auth.json.
