@@ -38,6 +38,42 @@ def _find_claude() -> Optional[str]:
     return None
 
 
+# Tools whose JSON schemas Meta's Model API rejects (DM-CLI-16).
+# Verified 2026-09-19 with real `claude` 2.1.267 turns against
+# https://api.meta.ai: the built-in `Artifact` tool's schema carries a
+# `pattern` using `\p{...}` unicode-property escapes + lookahead, and Meta
+# answers `400 Invalid JSON schema: "..." is not a "regex"` — rejecting the
+# whole request even when the turn never uses the tool. Disallowing it
+# client-side keeps it out of the sent schemas; the other ~25 tools
+# (Bash/Read/Edit/Write/Task/...) are accepted, and a real Bash tool-use
+# turn succeeds end-to-end.
+META_INCOMPATIBLE_TOOLS = ("Artifact",)
+
+
+def with_meta_tool_compat(args: List[str]) -> List[str]:
+    """Copy of claude-code argv with Meta-rejected tools folded into
+    `--disallowed-tools` (idempotent, no duplicates). Appends to the
+    existing value when the flag is present, else adds the flag."""
+    out = list(args)
+    if "--disallowed-tools" in out:
+        i = out.index("--disallowed-tools")
+        current = (
+            [t.strip() for t in out[i + 1].split(",") if t.strip()]
+            if i + 1 < len(out)
+            else []
+        )
+        for tool in META_INCOMPATIBLE_TOOLS:
+            if tool not in current:
+                current.append(tool)
+        if i + 1 < len(out):
+            out[i + 1] = ",".join(current)
+        else:
+            out.append(",".join(current))
+    else:
+        out.extend(["--disallowed-tools", ",".join(META_INCOMPATIBLE_TOOLS)])
+    return out
+
+
 class ClaudeCodeDriver(ClientDriver):
     id = "claude-code"
     label = "Claude Code"
