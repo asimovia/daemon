@@ -135,7 +135,10 @@ class MuseDriver(ClientDriver):
         use_session: bool,
     ) -> List[str]:
         args = [binary, "exec", "--json", "--yolo", "--no-foreign-personal-context"]
-        if model:
+        # ATM18 — an Anthropic/ZAI id saved under muse (pre-ATM17 member
+        # file) is dropped, not forwarded; the driver's own muse-spark
+        # ids are untouched (see coerce_foreign_model's carve-out).
+        if self.coerce_foreign_model(model):
             args.extend(["--model", model])
         if effort and effort != "default":
             args.extend(["--reasoning-effort", effort])

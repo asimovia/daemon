@@ -50,11 +50,48 @@ class Final:
 NormalizedEvent = Any  # TextDelta | ToolUse | ToolResult | Final
 
 
+# Model-id namespaces that only ever name claude-code provider-catalog
+# entries: the `auto` sentinel + Anthropic aliases (bare ids), the
+# `claude-` pins, ZAI's `glm-` models and Meta's `muse-spark` models.
+# Vendor namespaces — no Codex/Gemini/Muse-CLI model will ever carry one —
+# so a NON-Claude driver receiving such an id is looking at a stale member
+# file saved before the chained team combos (ATM17/ATM18), and handing it
+# to the CLI as `-m`/`--model` would fail or misroute the turn. Unknown ids
+# (a pinned `gpt-5.4`, any future model) are NOT covered: the daemon
+# forwards unlisted ids, and pinning must survive.
+_CLAUDE_FAMILY_EXACT = frozenset({"auto", "fable", "opus", "sonnet", "haiku"})
+_CLAUDE_FAMILY_PREFIXES = ("claude-", "glm-", "glm_", "muse-spark", "muse_spark")
+# The muse CLI's own catalog shares the `muse-spark` namespace with the Meta
+# provider, so those ids are only foreign under a driver that is neither
+# claude-code nor muse.
+_MUSE_PREFIXES = ("muse-spark", "muse_spark")
+
+
 class ClientDriver:
     """Base class. `id`/`label` identify the driver in `team.py`'s
     `client` field and the `GET /clients` catalog. Concrete drivers
     override the methods they need; the defaults here keep a minimal
     driver (e.g. one with no catalog yet) safe to register."""
+
+    def coerce_foreign_model(self, model: Optional[str]) -> Optional[str]:
+        """Drop a claude-family model id that reached a non-Claude driver.
+
+        Returns None when `model` can never run under this driver (stale
+        cross-client save — the caller omits the `-m`/`--model` flag and
+        the CLI runs its own default); returns `model` untouched otherwise,
+        including ''/None and any unknown id. `claude-code` accepts its
+        own catalogs by definition and is never coerced."""
+        if self.id == "claude-code":
+            return model
+        m = (model or "").strip()
+        if not m:
+            return model
+        low = m.lower()
+        if low in _CLAUDE_FAMILY_EXACT or low.startswith(_CLAUDE_FAMILY_PREFIXES):
+            if self.id == "muse" and low.startswith(_MUSE_PREFIXES):
+                return model
+            return None
+        return model
 
     prompt_file_stdin: bool = False
     id: str = "base"

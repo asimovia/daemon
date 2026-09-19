@@ -131,7 +131,9 @@ class GeminiDriver(ClientDriver):
             "-y",  # auto-approve tool calls — headless, no one to ask
             "--skip-trust",
         ]
-        if model:
+        # ATM18 — same stale cross-client guard as CodexDriver: a
+        # claude-family id under gemini is dropped, not forwarded.
+        if self.coerce_foreign_model(model):
             args.extend(["-m", model])
         # No effort flag exists on this CLI (see module docstring) —
         # `effort` is accepted for interface uniformity and silently

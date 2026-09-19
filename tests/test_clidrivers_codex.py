@@ -231,3 +231,34 @@ def test_find_binary_none_when_nothing_present(monkeypatch) -> None:
 
     monkeypatch.setattr(_glob, "glob", lambda pattern: [])
     assert _driver().find_binary() is None
+
+
+# ── ATM18: stale cross-client model ids are dropped, not forwarded ──────
+
+
+def test_build_args_drops_claude_family_model() -> None:
+    # A pre-ATM17 member file can carry an Anthropic id under codex —
+    # forwarding it as `-m sonnet` would fail; run the CLI default.
+    for stale in ("sonnet", "opus", "auto", "claude-opus-4-6", "glm-4.6", "muse-spark-1.3"):
+        args = _driver().build_args(
+            "/usr/bin/codex",
+            prompt="hello",
+            model=stale,
+            effort="default",
+            session_id="sid",
+            use_session=False,
+        )
+        assert "-m" not in args, stale
+
+
+def test_build_args_forwards_own_and_unknown_models() -> None:
+    for model in ("gpt-5", "gpt-5.6-terra", "gpt-5.4"):
+        args = _driver().build_args(
+            "/usr/bin/codex",
+            prompt="hello",
+            model=model,
+            effort="default",
+            session_id="sid",
+            use_session=False,
+        )
+        assert "-m" in args and args[args.index("-m") + 1] == model, model

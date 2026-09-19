@@ -168,7 +168,10 @@ class CodexDriver(ClientDriver):
             # freshly scaffolded project before the first commit).
             "--skip-git-repo-check",
         ]
-        if model:
+        # ATM18 — a claude-family id saved under codex (pre-ATM17 member
+        # file) is dropped, not forwarded: `codex exec -m sonnet` would
+        # fail, and the cockpit already heals the display the same way.
+        if self.coerce_foreign_model(model):
             args.extend(["-m", model])
         if effort and effort != "default":
             level = self._EFFORT_MAP.get(effort, effort)

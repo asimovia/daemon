@@ -135,3 +135,19 @@ def test_is_transient_error_allowlist() -> None:
     assert d.is_transient_error("RESOURCE_EXHAUSTED: quota exceeded") is True
     assert d.is_transient_error("") is False
     assert d.is_transient_error("invalid argument") is False
+
+
+# ── ATM18: stale cross-client model ids are dropped, not forwarded ──────
+
+
+def test_build_args_drops_claude_family_model() -> None:
+    for stale in ("opus", "auto", "claude-sonnet-4-6", "muse-spark-1.3"):
+        args = _driver().build_args(
+            "/usr/bin/gemini",
+            prompt="hi",
+            model=stale,
+            effort="default",
+            session_id="sid",
+            use_session=False,
+        )
+        assert "-m" not in args, stale

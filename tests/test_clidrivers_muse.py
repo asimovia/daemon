@@ -107,6 +107,30 @@ def test_default_model_and_effort_are_not_forced():
     assert driver_for("muse").id == "muse"
 
 
+def test_foreign_model_ids_are_dropped_own_catalog_survives():
+    # ATM18 — a pre-ATM17 Anthropic/ZAI id saved under muse is dropped, not
+    # forwarded as `--model sonnet`; the driver's own muse-spark ids pass.
+    for stale in ("sonnet", "opus", "auto", "claude-opus-4-6", "glm-4.6"):
+        args = MuseDriver().build_args(
+            "muse",
+            prompt="hi",
+            model=stale,
+            effort="default",
+            session_id="",
+            use_session=False,
+        )
+        assert "--model" not in args, stale
+    args = MuseDriver().build_args(
+        "muse",
+        prompt="hi",
+        model="muse-spark-1.3-contributor",
+        effort="default",
+        session_id="",
+        use_session=False,
+    )
+    assert args[args.index("--model") + 1] == "muse-spark-1.3-contributor"
+
+
 @pytest.fixture
 def auth_path(tmp_path, monkeypatch):
     monkeypatch.delenv("META_API_KEY", raising=False)
