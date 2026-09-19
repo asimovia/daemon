@@ -376,6 +376,42 @@ class TeamMixin:
             return conv
         return None
 
+    def _singleton_for_agent_type(
+        self, agent_type: str, *, exclude_conv: str
+    ) -> Optional[str]:
+        """DM-CLI-18 — the singleton member claiming an agent_type, if any.
+
+        Returns the member id when EXACTLY one `kind: singleton` member
+        claims `agent_type` and it holds no other live conv (so binding it
+        cannot 409); otherwise None. Every refusal mode preserves today's
+        memberless-dispatch behavior — the caller only auto-binds on a
+        hit, never errors on a miss.
+        """
+        if not (agent_type or "").strip():
+            return None
+        try:
+            members = self.team_store.team_list()
+        except Exception:
+            return None
+        claimants = [
+            str(m.get("id") or "")
+            for m in members
+            if str(m.get("kind") or "") == "singleton"
+            and str(m.get("agent_type") or "").strip() == agent_type.strip()
+            and str(m.get("id") or "")
+        ]
+        if len(claimants) != 1:
+            return None
+        try:
+            if (
+                self._singleton_live_conv(claimants[0], exclude_conv=exclude_conv)
+                is not None
+            ):
+                return None
+        except Exception:
+            return None
+        return claimants[0]
+
     # ── ATM14g: a member's engine change reaches its open convs ────────
     @staticmethod
     def _member_engine(fm: Dict[str, Any]) -> Dict[str, str]:

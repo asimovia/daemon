@@ -130,6 +130,28 @@ class ChatMixin:
                     member = "architect-master"
             except Exception:  # noqa: BLE001 — never block a turn on the roster
                 member = None
+        # DM-CLI-18 — general singleton auto-bind. A dispatch carrying only
+        # agent_type (Run All, external triggers) names a PROFILE, not a
+        # roster instance, so the member's client/model/provider never
+        # applied and the turn silently ran daemon defaults. When exactly
+        # one singleton member claims that agent_type AND it holds no other
+        # live conv (so binding cannot 409 inside _member_dispatch_prep),
+        # bind it. Zero/ambiguous claimants or a would-be conflict leave
+        # the dispatch memberless — today's behavior, no regression.
+        if not member and agent_type:
+            try:
+                member = self._singleton_for_agent_type(
+                    str(agent_type).strip(), exclude_conv=conv
+                )
+            except Exception:  # noqa: BLE001 — never block a turn on the roster
+                member = None
+            if member:
+                _debug_emit(
+                    "chat-dispatch.member-autobind",
+                    msg=f"bound {conv} to singleton {member}",
+                    lvl="info",
+                    conv=conv,
+                )
         if member:
             err, r_type, r_client, r_model, r_effort, r_provider = (
                 self._member_dispatch_prep(

@@ -16,6 +16,7 @@ import threading
 import time
 
 from clidrivers import driver_for
+from clidrivers.claudecode import with_meta_tool_compat
 from providers import CLIENT_KEY_SPECS, build_launch_env
 from runnerutil import _session_id_for_conv
 from utils import _append_timeline, _iso_now, _log
@@ -46,11 +47,22 @@ class RunnerSpawnMixin:
             )
         )
 
+    def _origin_tag(self) -> str:
+        # DM-CLI-18 — runner/config failures used to reach the wall as bare
+        # text with no word on WHICH conv / client / provider produced them,
+        # so a burned Anthropic quota looked identical to a Codex plan cap.
+        # Tag from live resolution (getattr defaults mirror spawn's own),
+        # never hardcoded per client.
+        client = str(getattr(self, "client", None) or "claude-code")
+        provider = str(getattr(self, "provider", None) or "anthropic")
+        model = str(getattr(self, "model", None) or "-")
+        return f"{self.conv} · {client}/{provider} · {model}"
+
     def _emit_runner_error(self, err: str) -> None:
         """Terminal failure of this turn: log it, emit it as the turn's final
         so no consumer is left waiting, and release the conv slot."""
         _log(err)
-        self._emit_final(f"[runner error] {err}")
+        self._emit_final(f"[runner error · {self._origin_tag()}] {err}")
         self.done.set()
 
     def spawn(self) -> None:
@@ -117,6 +129,14 @@ class RunnerSpawnMixin:
             # Thread the per-turn model in so build_launch_env can set
             # ANTHROPIC_MODEL alongside the --model argv (identical value).
             resolved = {**(resolved or {}), "model": self.model}
+            # DM-CLI-16 — Meta's Model API rejects the `Artifact` tool
+            # schema (400 Invalid JSON schema ... is not a "regex"),
+            # failing EVERY claude-code turn with tools. Disallow it
+            # client-side so it never reaches the wire; the remaining
+            # tools are accepted (verified live 2026-09-19: chat + real
+            # Bash tool-use turns succeed). Anthropic/ZAI are untouched.
+            if provider_id == "meta":
+                args = with_meta_tool_compat(args)
             env = build_launch_env(base_env, provider_id, resolved=resolved)
         else:
             env = base_env
