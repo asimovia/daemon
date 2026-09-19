@@ -125,6 +125,13 @@ class ProvidersMixin:
             alias = key_alias_for(pid)
             if alias:
                 key = store.get(alias)
+        if pid == "meta" and re.sub(r"/v1/?$", "", base_url.rstrip("/")) != base_url:
+            # DM-CLI-13 — machines seeded when the default still carried
+            # `/v1` keep that stale string in clients-config.json. The
+            # correct claude-code base is suffix-free
+            # (ANTHROPIC_BASE_URL="https://api.meta.ai"); normalize at
+            # resolve time so no stored config can 404 the spawn again.
+            base_url = re.sub(r"/v1/?$", "", base_url.rstrip("/"))
         available = enabled and (not requires_key or bool(key))
         return {
             "id": pid,

@@ -38,10 +38,22 @@ DEFAULT_PROVIDER = "anthropic"
 # The Anthropic-family env vars claude-code reads to pick its endpoint /
 # credentials. We manage ALL of them per launch so a value inherited from
 # the daemon's own environment can never silently route a turn to the
-# wrong backend. `ANTHROPIC_API_KEY` is scrubbed only on the ZAI path
+# wrong backend. `ANTHROPIC_API_KEY` is scrubbed only on the custom path
 # (see build_launch_env) — on the anthropic path we leave it intact so an
 # operator relying on a key-based native login keeps working.
 _CROSS_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
+# Model-routing vars claude-code reads alongside ANTHROPIC_MODEL. Meta's
+# own setup guide (DM-CLI-13) exports ANTHROPIC_MODEL plus all three
+# ANTHROPIC_DEFAULT_*_MODEL pointing at the SAME Muse id — without them
+# the CLI's internal alias resolution (opus/sonnet/haiku, background
+# tasks) falls back to Anthropic model names on a Meta endpoint.
+_DEFAULT_MODEL_KEYS = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+)
 
 # ZAI's Anthropic-compatible base URL. This is only the FROM-SCRATCH
 # default seeded into the config; the live value is always read back from
@@ -54,9 +66,17 @@ ZAI_DEFAULT_SMALL_MODEL = "glm-4.5-air"
 # `/v1/models`. Probed unauthenticated on 2026-09-18 — `/v1/messages`
 # answers with the Anthropic error envelope
 # (`{"error":{"type":"authentication_error"},"type":"error"}`), which is
-# what makes claude-code able to talk to it at all. Same string the Muse
-# CLI records as its own `api_base_url` in `~/.config/muse/auth.json`.
-META_DEFAULT_BASE_URL = "https://api.meta.ai/v1"
+# what makes claude-code able to talk to it at all.
+#
+# Base URL WITHOUT the `/v1` suffix — this is what Meta's own docs tell
+# the operator to export (`ANTHROPIC_BASE_URL="https://api.meta.ai"`,
+# DM-CLI-13): claude-code appends the versioned path itself, exactly
+# like the native `https://api.anthropic.com` and ZAI's
+# `https://api.z.ai/api/anthropic` (both suffix-free). With `/v1`
+# appended the CLI requested `/v1/v1/messages` and every turn 404d.
+# (The Muse CLI's `~/.config/muse/auth.json` records an `api_base_url`
+# WITH `/v1` — that is the CLI's own convention, NOT claude-code's.)
+META_DEFAULT_BASE_URL = "https://api.meta.ai"
 # Verified present in the Muse CLI's own catalog (clidrivers/muse.py);
 # 1.1 appears in Meta's docs but not in the CLI, so it is not offered.
 META_DEFAULT_SMALL_MODEL = "muse-spark-1.2"
@@ -248,8 +268,8 @@ def build_launch_env(
     pid = str(provider_id or DEFAULT_PROVIDER).strip().lower()
     if pid not in PROVIDERS or pid == DEFAULT_PROVIDER:
         # Native Anthropic — a clean slate. Drop model overrides too.
-        env.pop("ANTHROPIC_MODEL", None)
-        env.pop("ANTHROPIC_SMALL_FAST_MODEL", None)
+        for k in _DEFAULT_MODEL_KEYS:
+            env.pop(k, None)
         return env
 
     resolved = resolved or {}
@@ -264,6 +284,11 @@ def build_launch_env(
         env["ANTHROPIC_AUTH_TOKEN"] = token
     if model:
         env["ANTHROPIC_MODEL"] = model
+        # Meta's setup guide pins all three tier defaults to the same
+        # model id; harmless for ZAI, required for Meta alias resolution.
+        env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = model
+        env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = model
+        env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = model
     if small:
         env["ANTHROPIC_SMALL_FAST_MODEL"] = small
     # A custom-endpoint provider authenticates with AUTH_TOKEN — a

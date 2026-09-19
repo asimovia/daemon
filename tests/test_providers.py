@@ -428,15 +428,19 @@ def test_meta_launch_env_points_claude_code_at_meta(tmp_path: Path) -> None:
         {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "native-key"},
         "meta",
         resolved={
-            "base_url": "https://api.meta.ai/v1",
+            "base_url": "https://api.meta.ai",
             "auth_token": "meta-tok",
             "model": "muse-spark-1.3",
             "small_fast_model": "muse-spark-1.2",
         },
     )
-    assert env["ANTHROPIC_BASE_URL"] == "https://api.meta.ai/v1"
+    assert env["ANTHROPIC_BASE_URL"] == "https://api.meta.ai"
     assert env["ANTHROPIC_AUTH_TOKEN"] == "meta-tok"
     assert env["ANTHROPIC_MODEL"] == "muse-spark-1.3"
+    # Meta's guide pins all three tier defaults to the same model id.
+    assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "muse-spark-1.3"
+    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "muse-spark-1.3"
+    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "muse-spark-1.3"
     # the native Anthropic key must not travel to Meta
     assert "ANTHROPIC_API_KEY" not in env
 
@@ -453,8 +457,19 @@ def test_one_meta_key_satisfies_both_the_provider_and_the_cli(
 
     r = d.resolve_provider("meta")
     assert r["available"] is True and r["auth_token"] == "meta-tok"
-    assert r["base_url"] == "https://api.meta.ai/v1"
+    assert r["base_url"] == "https://api.meta.ai"
     assert d.resolve_client_key("muse") == "meta-tok"
+
+
+def test_stale_meta_v1_base_url_is_normalized(tmp_path: Path) -> None:
+    """Machines seeded before the /v1 fix keep the stale string in
+    clients-config.json — resolve must strip it so the spawn hits
+    <base>/v1/messages, not <base>/v1/v1/messages."""
+    d = _daemon(tmp_path)
+    d.provider_config_set_http(
+        {"providers": {"meta": {"key": "k", "base_url": "https://api.meta.ai/v1"}}}
+    )
+    assert d.resolve_provider("meta")["base_url"] == "https://api.meta.ai"
 
 
 def test_the_alias_works_in_the_other_direction_too(tmp_path: Path) -> None:
