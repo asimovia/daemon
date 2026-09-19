@@ -1,3 +1,7 @@
+## py-1.35.25 — 2026-09-19
+
+- ATM18: drop stale cross-client model ids in non-Claude drivers — a pre-ATM17 member file can carry an Anthropic id (sonnet/opus/auto/claude-opus-4-6) or another client's id (glm-4.6, muse-spark-1.3) under codex/gemini/muse; forwarding it as `-m`/`--model` would fail, so the driver now coerces it to the CLI default. Cockpit heals the editor seed + header the same way (isStaleModelForClient).
+
 ## py-1.35.24 — 2026-09-19
 
 - DM-CLI-18: singleton auto-bind for agent_type-only dispatches + runner error origin tag — Run All dispatches carry agent_type with no member, so the member's client/model/provider never applied and turns silently ran defaults; teamsvc binds exactly one idle singleton claimant, ambiguous/conflicting dispatches stay memberless. Runner config errors now tag conv/client/provider/model on the wall.
