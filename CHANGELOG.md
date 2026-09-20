@@ -1,3 +1,7 @@
+## py-1.35.26 — 2026-09-20
+
+- JL-6: jobs registry + bookmarks section (JL-1/JL-4) — persistent jobs with start/stop/restart/delete exposed over the daemon API, plus the bookmarks section backing the cockpit's Links/Bookmarks tabs.
+
 ## py-1.35.25 — 2026-09-19
 
 - ATM18: drop stale cross-client model ids in non-Claude drivers — a pre-ATM17 member file can carry an Anthropic id (sonnet/opus/auto/claude-opus-4-6) or another client's id (glm-4.6, muse-spark-1.3) under codex/gemini/muse; forwarding it as `-m`/`--model` would fail, so the driver now coerces it to the CLI default. Cockpit heals the editor seed + header the same way (isStaleModelForClient).
