@@ -11,7 +11,7 @@ Boundary:
   HTTP server, VersionWatcher, daemon_version, the stop/serve runtime.
 - PER-PROJECT (here): paths, cluster, state_manager, chat_sessions,
   chat_queue_manager, upload_store, storage_report, quota, runs,
-  chat_archive, timeline_rotator, links_registry, workflows_registry
+  chat_archive, timeline_rotator, links_registry, jobs_registry, workflows_registry
   (+ protocols_registry alias), instructions_renderer, cron_scheduler.
 
 DC-1 keeps exactly ONE context on the Daemon and aliases its attributes
@@ -39,6 +39,7 @@ from quota import QuotaState
 from runs import RunStore
 from runrotator import TimelineRotator
 from registries import LinksRegistry
+from jobs import JobsRegistry
 from workflows import WorkflowsRegistry
 from render import AgentInstructionsRenderer
 from cronsched import CronScheduler
@@ -100,6 +101,10 @@ class ProjectContext:
         self.timeline_rotator = TimelineRotator(paths, delete_days=_retention_days)
 
         self.links_registry = LinksRegistry(paths, phub)
+        # Initiative `jobs-and-links` (JL-1) — long-running processes the
+        # daemon owns. Construction reconciles `.runtime/jobs.json` against
+        # the live process table; it never auto-starts anything.
+        self.jobs_registry = JobsRegistry(paths, phub)
         self.workflows_registry = WorkflowsRegistry(paths, phub)
         # Back-compat alias for callers still using the pre-2026-06-21 name.
         self.protocols_registry = self.workflows_registry

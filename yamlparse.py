@@ -98,7 +98,39 @@ def parse_simple_yaml(text: str) -> Dict[str, Any]:
 
 
 def _strip_inline_comment(v: str) -> str:
+    """Drop a trailing ` # comment` — but never one INSIDE a quoted scalar.
+
+    JL-1: jobs.yaml stores shell commands (`git commit -m "fix #3"`), and the
+    naive regex truncated any value containing a space-hash. It was already
+    silently eating prose in links.yaml `notes:`. A quoted scalar ends at its
+    closing quote; anything after that is the comment."""
+    s = v.lstrip()
+    q = s[:1]
+    if q in ('"', "'"):
+        i = 1
+        while i < len(s):
+            if q == '"' and s[i] == "\\":
+                i += 2
+                continue
+            if s[i] == q:
+                return s[: i + 1]
+            i += 1
+        # Unterminated quote — fall through to the legacy behaviour.
     return re.sub(r"\s+#.*$", "", v)
+
+
+def _unescape_double_quoted(s: str) -> str:
+    """`\\"` → `"` and `\\\\` → `\\`, left to right (JL-1: the jobs emitter
+    escapes a command that contains BOTH quote characters)."""
+    out, i = [], 0
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s) and s[i + 1] in ('"', "\\"):
+            out.append(s[i + 1])
+            i += 2
+            continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
 
 
 def _split_top_level_commas(s: str) -> List[str]:
@@ -131,9 +163,9 @@ def _coerce(v: str) -> Any:
     s = v.strip()
     if not s:
         return ""
-    if (s.startswith('"') and s.endswith('"')) or (
-        s.startswith("'") and s.endswith("'")
-    ):
+    if len(s) >= 2 and s.startswith('"') and s.endswith('"'):
+        return _unescape_double_quoted(s[1:-1])
+    if len(s) >= 2 and s.startswith("'") and s.endswith("'"):
         return s[1:-1]
     if s.lower() in ("true", "yes"):
         return True

@@ -357,6 +357,59 @@ def route_post(self, daemon):  # noqa: N802
         jid = p[len("/cron/") : -len("/cancel")]
         ok = daemon.cron_scheduler.runner.cancel(jid)
         return self._json(200, {"ok": ok, "id": jid, "cancelled": ok})
+    # ── Initiative `jobs-and-links` (JL-1) — jobs control plane ──────
+    # Any agent (architect, tester, …) creates and drives jobs here; the
+    # daemon owns the child process, so it outlives the chat turn and the
+    # browser. Every mutation broadcasts `jobs.updated`.
+    if p == "/jobs":
+        return self._json(*daemon.jobs_registry.create(self._read_json_body()))
+    if p.startswith("/jobs/") and p.endswith("/stop"):
+        jid = urllib.parse.unquote(p[len("/jobs/") : -len("/stop")]).strip("/")
+        ok, msg = daemon.jobs_registry.stop(jid)
+        if not ok:
+            code = 404 if msg == "unknown job" else 409
+            return self._json(code, {"error": msg, "id": jid})
+        return self._json(
+            200, {"ok": True, "id": jid, "job": daemon.jobs_registry.get(jid)}
+        )
+    if p.startswith("/jobs/") and p.endswith("/restart"):
+        jid = urllib.parse.unquote(p[len("/jobs/") : -len("/restart")]).strip("/")
+        ok, msg = daemon.jobs_registry.restart(jid)
+        if not ok:
+            code = 404 if msg == "unknown job" else 409
+            return self._json(code, {"error": msg, "id": jid})
+        return self._json(
+            200, {"ok": True, "id": jid, "job": daemon.jobs_registry.get(jid)}
+        )
+    if p.startswith("/jobs/") and p.endswith("/start"):
+        jid = urllib.parse.unquote(p[len("/jobs/") : -len("/start")]).strip("/")
+        ok, msg = daemon.jobs_registry.start(jid)
+        if not ok:
+            code = 404 if msg == "unknown job" else 409
+            return self._json(code, {"error": msg, "id": jid})
+        return self._json(
+            200, {"ok": True, "id": jid, "job": daemon.jobs_registry.get(jid)}
+        )
+    # JL-4 — create/update one bookmark in links.yaml. Matched BEFORE the
+    # §13 module patch below: `/links/bookmarks/<id>` is not a module id.
+    if p.startswith("/links/bookmarks"):
+        bid = urllib.parse.unquote(p[len("/links/bookmarks") :]).strip("/")
+        body = self._read_json_body()
+        if not bid:
+            bid = str(body.get("id") or "").strip()
+        if not bid:
+            return self._json(400, {"error": "bookmark id required"})
+        ok, msg = daemon.links_registry.put_bookmark(bid, body)
+        if not ok:
+            return self._json(400, {"error": msg, "id": bid})
+        return self._json(
+            200,
+            {
+                "ok": True,
+                "id": bid,
+                "bookmark": daemon.links_registry.get_bookmark(bid),
+            },
+        )
     # Standard §13 — patch a module's entry in links.yaml.
     if p.startswith("/links/"):
         if self._need_auth():

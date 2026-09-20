@@ -173,6 +173,11 @@ class LifecycleMixin:
             try:
                 for _ctx in self._registry.built_contexts():
                     _ctx.cron_scheduler.stop()
+                    # JL-1: stop WATCHING jobs.yaml — deliberately NOT the
+                    # child processes. A daemon restart (self-update) must
+                    # not take the operator's dev servers down; the next
+                    # boot re-adopts the ones still alive.
+                    _ctx.jobs_registry.shutdown()
             except Exception:
                 pass
             try:

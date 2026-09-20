@@ -428,6 +428,10 @@ class Daemon(
         return self._resolve_ctx().links_registry
 
     @property
+    def jobs_registry(self):
+        return self._resolve_ctx().jobs_registry
+
+    @property
     def workflows_registry(self):
         return self._resolve_ctx().workflows_registry
 

@@ -27,6 +27,12 @@ class Paths:
         # Standard §13 — deployment links registry. Optional file; the
         # registry treats a missing file as { version: 1, modules: [] }.
         self.links_yaml = self.public / "links.yaml"
+        # Initiative `jobs-and-links` (JL-1) — Jobs registry. DEFINITIONS are
+        # committable (a job is "how you run this project locally", project
+        # knowledge like links.yaml); RUNTIME state is not — a pid means
+        # nothing on another machine, so it lives under .runtime/ with the
+        # per-job output logs, next to the cron runner's.
+        self.jobs_yaml = self.public / "jobs.yaml"
         # Standard §14 — workflows (reusable multi-scope ordered runbooks;
         # renamed from "protocols" 2026-06-21 — "protocol" is reserved for
         # agent-comms standards A2A/MCP). Legacy `protocols_*` kept for the
@@ -64,6 +70,9 @@ class Paths:
         # under .meshkore/.runtime/; the logs dir holds per-run captures.
         self.crons_state_path = self.runtime / "crons.json"
         self.crons_logs_dir = self.runtime / "logs" / "cron"
+        # JL-1 — jobs runtime state + per-job output logs (gitignored).
+        self.jobs_state_path = self.runtime / "jobs.json"
+        self.jobs_logs_dir = self.runtime / "logs" / "jobs"
         # py-1.12.19 — chat-turn queue (Standard v16). Per-conv FIFO
         # at `.meshkore/queues/<conv>.json`. Gitignored runtime artifact
         # — operator's typed pending instructions don't belong in git.

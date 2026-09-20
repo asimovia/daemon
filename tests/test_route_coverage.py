@@ -140,6 +140,12 @@ EXERCISE = [
     # /verify/shot with no ?path → 400 (proves wired without serving a file)
     ("GET", "/verify/shot", True, {("==", "/verify/shot")}),
     ("GET", "/links/__probe__", True, {("startswith", "/links/")}),
+    # ── jobs-and-links (JL-1 jobs / JL-4 bookmarks) ──
+    # GET /jobs on an empty registry → 200 {jobs: []}; GET of an unknown id →
+    # 404 {"error": "unknown job"} (a resource-404, not the fall-through).
+    ("GET", "/jobs", True, {("==", "/jobs")}),
+    ("GET", "/jobs/__probe__", True, {("startswith", "/jobs/")}),
+    ("GET", "/links/bookmarks", True, {("startswith", "/links/bookmarks")}),
     ("GET", "/workflows/__probe__", True, {("startswith", "/workflows/")}),
     ("GET", "/protocols/__probe__", True, {("startswith", "/protocols/")}),
     # ── POST, exact (auth → reaches the route table past the global gate) ──
@@ -184,6 +190,25 @@ EXERCISE = [
     ("POST", "/chat/conv/general/queue", True, {("startswith", "/chat/conv/")}),
     ("POST", "/runs/__probe__/cancel", True, {("startswith", "/runs/")}),
     ("POST", "/links/__probe__", True, {("startswith", "/links/")}),
+    # POST /jobs {} → 400 (`command` required); stop/restart/start of an
+    # unknown id → 404; DELETE of an unknown id → 404. All prove "wired".
+    ("POST", "/jobs", True, {("==", "/jobs")}),
+    (
+        "POST",
+        "/jobs/__probe__/stop",
+        True,
+        {("startswith", "/jobs/"), ("endswith", "/stop")},
+    ),
+    ("POST", "/jobs/__probe__/restart", True, {("endswith", "/restart")}),
+    ("POST", "/jobs/__probe__/start", True, {("endswith", "/start")}),
+    ("DELETE", "/jobs/__probe__", True, {("startswith", "/jobs/")}),
+    ("POST", "/links/bookmarks/__probe__", True, {("startswith", "/links/bookmarks")}),
+    (
+        "DELETE",
+        "/links/bookmarks/__probe__",
+        True,
+        {("startswith", "/links/bookmarks")},
+    ),
     ("POST", "/admission/__probe__", True, {("startswith", "/admission/")}),
     ("POST", "/credentials/probecred", True, {("startswith", "/credentials/")}),
     # §20 create with no `paths` → 400, and DELETE of an unknown bucket → 404.

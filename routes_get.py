@@ -588,10 +588,38 @@ def route_get(self, daemon):  # noqa: N802
                 "tick_sec": daemon.cron_scheduler.TICK_SEC,
             },
         )
-    # Standard §13 — deployment links registry.
+    # Initiative `jobs-and-links` (JL-1) — the Jobs registry. Portal-gated
+    # (NOT in PUBLIC_GET_EXACT): unlike /links, this surface controls
+    # processes, and even reading it discloses what runs on this machine.
+    if p == "/jobs":
+        daemon.jobs_registry.reload(broadcast=False)
+        return self._json(200, daemon.jobs_registry.as_dict())
+    if p.startswith("/jobs/"):
+        jid = urllib.parse.unquote(p[len("/jobs/") :]).strip("/")
+        if not jid:
+            return self._json(400, {"error": "job id required"})
+        daemon.jobs_registry.reload(broadcast=False)
+        job = daemon.jobs_registry.get(jid)
+        if job is None:
+            return self._json(404, {"error": "unknown job", "id": jid})
+        return self._json(200, job)
+    # Standard §13 — deployment links registry (+ bookmarks, JL-4: one file,
+    # one registry — `as_dict()` carries both halves of the cockpit's tabs).
     if p == "/links":
         daemon.links_registry.reload()
         return self._json(200, daemon.links_registry.as_dict())
+    if p.startswith("/links/bookmarks"):
+        bid = urllib.parse.unquote(p[len("/links/bookmarks") :]).strip("/")
+        daemon.links_registry.reload()
+        if not bid:
+            return self._json(
+                200,
+                {"version": 1, "bookmarks": daemon.links_registry.bookmarks},
+            )
+        entry = daemon.links_registry.get_bookmark(bid)
+        if entry is None:
+            return self._json(404, {"error": "unknown bookmark", "id": bid})
+        return self._json(200, entry)
     if p.startswith("/links/"):
         mid = urllib.parse.unquote(p[len("/links/") :]).strip("/")
         if not mid:

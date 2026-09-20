@@ -2,7 +2,8 @@
 
 DM-modularize-3 (py-1.14.5): two self-contained registry classes lifted
 verbatim from daemon.py. ``LinksRegistry`` parses/validates/serves
-``.meshkore/public/links.yaml`` (module → local/prod/version);
+``.meshkore/public/links.yaml`` (module → local/prod/version, plus the
+``bookmarks:`` section added by JL-4);
 ``WorkflowsRegistry`` (in workflows.py, renamed from ProtocolsRegistry
 2026-06-21) indexes ``.meshkore/workflows/`` (reusable ordered runbooks)
 + their per-day logs. Zero daemon coupling — pure FS + parsing, fed only
@@ -87,6 +88,56 @@ def _validate_links_block(
     return out, errs
 
 
+def _validate_bookmarks_block(
+    data: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """JL-4 — the `bookmarks:` section of the SAME links.yaml.
+
+    Decision (initiative `jobs-and-links`): no second registry and no
+    `bookmarks.yaml`. Internal deployment links and curated project
+    bookmarks are the same kind of thing — project-owned URLs — so they
+    share one file, one watcher and one `links.updated` event; the cockpit's
+    two tabs are a view, not a storage boundary. A `bookmarks.yaml` was
+    never created in any project (verified across every registered project
+    on 2026-09-20), so there is nothing to migrate."""
+    errs: List[str] = []
+    if not isinstance(data, dict):
+        return [], []
+    raw = data.get("bookmarks") or []
+    if not isinstance(raw, list):
+        return [], ["links.yaml: `bookmarks:` must be a list"]
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for i, b in enumerate(raw):
+        if not isinstance(b, dict):
+            errs.append(f"links.yaml: bookmarks[{i}] is not a mapping")
+            continue
+        url = b.get("url")
+        if not isinstance(url, str) or not url.strip():
+            errs.append(f"links.yaml: bookmarks[{i}] missing string `url`")
+            continue
+        bid = b.get("id")
+        bid = bid.strip() if isinstance(bid, str) and bid.strip() else f"bm{i + 1}"
+        if bid in seen:
+            errs.append(f"links.yaml: duplicate bookmark id {bid!r} (ignored)")
+            continue
+        seen.add(bid)
+        entry: Dict[str, Any] = {"id": bid, "url": url.strip()}
+        title = b.get("title")
+        entry["title"] = (
+            title.strip() if isinstance(title, str) and title.strip() else bid
+        )
+        tags = b.get("tags")
+        if isinstance(tags, list):
+            entry["tags"] = [str(t) for t in tags]
+        elif isinstance(tags, str) and tags.strip():
+            entry["tags"] = [t.strip() for t in tags.split(",") if t.strip()]
+        if b.get("notes") not in (None, ""):
+            entry["notes"] = b["notes"]
+        out.append(entry)
+    return out, errs
+
+
 class _PollingRegistry:
     """Shared poll-and-reload machinery for the file-backed registries.
 
@@ -123,7 +174,11 @@ class _PollingRegistry:
 
 
 class LinksRegistry(_PollingRegistry):
-    """Loads + watches .meshkore/public/links.yaml; broadcasts on change."""
+    """Loads + watches .meshkore/public/links.yaml; broadcasts on change.
+
+    Serves BOTH halves of the cockpit's Links zone (JL-4): `modules` (the
+    §13 deployment registry) and `bookmarks` (curated project URLs). One
+    file, one registry, one `links.updated` event."""
 
     POLL_SEC = 3.0
 
@@ -131,6 +186,7 @@ class LinksRegistry(_PollingRegistry):
         self.paths = paths
         self.hub = hub
         self.modules: List[Dict[str, Any]] = []
+        self.bookmarks: List[Dict[str, Any]] = []
         self.errors: List[str] = []
         self._mtime: Optional[float] = None
         self._start_watching()
@@ -138,10 +194,12 @@ class LinksRegistry(_PollingRegistry):
     def reload(self, broadcast: bool = True) -> bool:
         """Reread the file. Returns True if content changed."""
         if not self.paths.links_yaml.exists():
-            changed = bool(self.modules) or self._mtime is not None
-            self.modules, self.errors, self._mtime = [], [], None
+            changed = bool(self.modules or self.bookmarks) or self._mtime is not None
+            self.modules, self.bookmarks, self.errors, self._mtime = [], [], [], None
             if changed and broadcast:
-                self.hub.broadcast({"type": "links.updated", "modules": []})
+                self.hub.broadcast(
+                    {"type": "links.updated", "modules": [], "bookmarks": []}
+                )
             return changed
         try:
             mt = self.paths.links_yaml.stat().st_mtime
@@ -153,15 +211,22 @@ class LinksRegistry(_PollingRegistry):
             text = self.paths.links_yaml.read_text()
             data = parse_simple_yaml(text)
             mods, errs = _validate_links_block(data)
+            marks, berrs = _validate_bookmarks_block(data)
+            errs = errs + berrs
         except Exception as exc:
             _log(f"links.yaml: parse error — {exc}")
             return False
-        self.modules, self.errors, self._mtime = mods, errs, mt
+        self.modules, self.bookmarks = mods, marks
+        self.errors, self._mtime = errs, mt
         for e in errs:
             _log(f"links.yaml: {e}")
         if broadcast:
             self.hub.broadcast(
-                {"type": "links.updated", "modules": [m["id"] for m in self.modules]}
+                {
+                    "type": "links.updated",
+                    "modules": [m["id"] for m in self.modules],
+                    "bookmarks": [b["id"] for b in self.bookmarks],
+                }
             )
         return True
 
@@ -169,6 +234,7 @@ class LinksRegistry(_PollingRegistry):
         return {
             "version": 1,
             "modules": self.modules,
+            "bookmarks": self.bookmarks,
             "_errors": self.errors,
         }
 
@@ -224,12 +290,91 @@ class LinksRegistry(_PollingRegistry):
         self.reload(broadcast=True)
         return True, "ok"
 
+    # ── bookmarks (JL-4) — same file, same watcher, same WS event ─────
+    def get_bookmark(self, bid: str) -> Optional[Dict[str, Any]]:
+        for b in self.bookmarks:
+            if b["id"] == bid:
+                return b
+        return None
+
+    def _read_data(self) -> Tuple[Optional[Dict[str, Any]], str]:
+        if not self.paths.links_yaml.exists():
+            self.paths.links_yaml.parent.mkdir(parents=True, exist_ok=True)
+            self.paths.links_yaml.write_text("version: 1\nmodules: []\n")
+        try:
+            return parse_simple_yaml(self.paths.links_yaml.read_text()), ""
+        except Exception as exc:  # noqa: BLE001
+            return None, f"current links.yaml unparseable: {exc}"
+
+    def put_bookmark(self, bid: str, body: Dict[str, Any]) -> Tuple[bool, str]:
+        """Create-or-update one bookmark. Allowed keys: title/url/tags/notes."""
+        if not isinstance(body, dict):
+            return False, "body must be an object"
+        allowed = {"title", "url", "tags", "notes"}
+        unknown = set(body) - allowed - {"id"}
+        if unknown:
+            return False, f"bookmark keys not allowed: {sorted(unknown)}"
+        data, err = self._read_data()
+        if data is None:
+            return False, err
+        marks = data.get("bookmarks")
+        if not isinstance(marks, list):
+            marks = []
+        found = None
+        for b in marks:
+            if isinstance(b, dict) and b.get("id") == bid:
+                found = b
+                break
+        if found is None:
+            if not str(body.get("url") or "").strip():
+                return False, "`url` is required to create a bookmark"
+            found = {"id": bid}
+            marks.append(found)
+        for k in ("title", "url", "notes"):
+            if k in body:
+                found[k] = body[k]
+        if "tags" in body:
+            tags = body["tags"]
+            found["tags"] = (
+                [str(t) for t in tags]
+                if isinstance(tags, list)
+                else [t.strip() for t in str(tags).split(",") if t.strip()]
+            )
+        found.setdefault("title", bid)
+        data["bookmarks"] = marks
+        data["version"] = 1
+        atomic_write_text(self.paths.links_yaml, _emit_links_yaml(data))
+        self._mtime = None
+        self.reload(broadcast=True)
+        return True, "ok"
+
+    def delete_bookmark(self, bid: str) -> Tuple[bool, str]:
+        data, err = self._read_data()
+        if data is None:
+            return False, err
+        marks = data.get("bookmarks")
+        if not isinstance(marks, list):
+            return False, "unknown bookmark"
+        kept = [b for b in marks if not (isinstance(b, dict) and b.get("id") == bid)]
+        if len(kept) == len(marks):
+            return False, "unknown bookmark"
+        data["bookmarks"] = kept
+        data["version"] = 1
+        atomic_write_text(self.paths.links_yaml, _emit_links_yaml(data))
+        self._mtime = None
+        self.reload(broadcast=True)
+        return True, "ok"
+
 
 def _emit_links_yaml(data: Dict[str, Any]) -> str:
     """Tiny serializer for the links.yaml subset we care about. Stdlib-only.
-    Preserves block-mapping layout the file template ships with."""
+    Preserves block-mapping layout the file template ships with.
+
+    JL-4: emits the `bookmarks:` section too. Every write goes
+    parse → mutate → emit, so an emitter that forgot a section would erase
+    it on the next unrelated patch."""
     out: List[str] = [
-        "# .meshkore/public/links.yaml — Deployment links registry (standard §13).",
+        "# .meshkore/public/links.yaml — Deployment links + bookmarks registry (standard §13).",
         "# Agent-maintained. Do not check in secrets — URLs only.",
         "",
         f"version: {int(data.get('version') or 1)}",
@@ -239,7 +384,7 @@ def _emit_links_yaml(data: Dict[str, Any]) -> str:
     mods = data.get("modules") or []
     if not mods:
         out[-1] = "modules: []"
-        return "\n".join(out) + "\n"
+        return "\n".join(out) + _emit_bookmarks_section(data) + "\n"
     for m in mods:
         if not isinstance(m, dict):
             continue
@@ -254,7 +399,33 @@ def _emit_links_yaml(data: Dict[str, Any]) -> str:
                 out.append(f"      {k}: {_emit_scalar(kv)}")
         if "notes" in m and m["notes"] not in (None, ""):
             out.append(f"    notes: {_emit_scalar(m['notes'])}")
-    return "\n".join(out) + "\n"
+    return "\n".join(out) + _emit_bookmarks_section(data) + "\n"
+
+
+def _emit_bookmarks_section(data: Dict[str, Any]) -> str:
+    """The `bookmarks:` half of links.yaml (JL-4). Returns "" when the file
+    has no bookmarks at all, so existing clusters keep a byte-identical
+    links.yaml until someone adds one."""
+    marks = data.get("bookmarks")
+    if marks is None:
+        return ""
+    lines: List[str] = ["", ""]
+    if not marks:
+        lines.append("bookmarks: []")
+        return "\n".join(lines)
+    lines.append("bookmarks:")
+    for b in marks:
+        if not isinstance(b, dict):
+            continue
+        lines.append(f"  - id: {b.get('id') or 'bookmark'}")
+        lines.append(f"    title: {_emit_scalar(b.get('title') or b.get('id') or '')}")
+        lines.append(f"    url: {_emit_scalar(b.get('url') or '')}")
+        tags = b.get("tags") or []
+        if tags:
+            lines.append("    tags: [" + ", ".join(str(t) for t in tags) + "]")
+        if b.get("notes") not in (None, ""):
+            lines.append(f"    notes: {_emit_scalar(b['notes'])}")
+    return "\n".join(lines)
 
 
 def _emit_scalar(v: Any) -> str:

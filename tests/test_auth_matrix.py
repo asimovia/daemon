@@ -86,6 +86,10 @@ ANONYMOUS_OK = {
     # repo anyway (§2.2 commits public/, docs/, modules/).
     ("GET", "/links"),
     ("GET", "/links/__probe__"),
+    # JL-4 — bookmarks are a SECTION of the same links.yaml, so they inherit
+    # its reachability: committed project URLs, no secrets. (Writing one still
+    # needs the portal token — POST/DELETE are gated like every other write.)
+    ("GET", "/links/bookmarks"),
     ("GET", "/workflows"),
     ("GET", "/workflows/__probe__"),
     ("GET", "/protocols"),

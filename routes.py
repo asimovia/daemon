@@ -483,6 +483,23 @@ def make_handler(daemon: Any):
                 name = p[len("/credentials/") :]
                 code, resp = daemon.credential_delete(name)
                 return self._json(code, resp)
+            # Initiative `jobs-and-links` (JL-1) — stop the tree + drop the
+            # definition from jobs.yaml.
+            if p.startswith("/jobs/"):
+                jid = urllib.parse.unquote(p[len("/jobs/") :]).strip("/")
+                if not jid:
+                    return self._json(400, {"error": "job id required"})
+                return self._json(*daemon.jobs_registry.delete(jid))
+            # JL-4 — remove one bookmark from links.yaml. Before any other
+            # /links/ match so a bookmark id is never read as a module id.
+            if p.startswith("/links/bookmarks"):
+                bid = urllib.parse.unquote(p[len("/links/bookmarks") :]).strip("/")
+                if not bid:
+                    return self._json(400, {"error": "bookmark id required"})
+                ok, msg = daemon.links_registry.delete_bookmark(bid)
+                if not ok:
+                    return self._json(404, {"error": msg, "id": bid})
+                return self._json(200, {"ok": True, "id": bid, "deleted": True})
             # Standard §20 (v19) — operator-driven snapshot cleanup.
             if p.startswith("/snapshots/"):
                 bucket = urllib.parse.unquote(p[len("/snapshots/") :]).strip("/")
