@@ -12,6 +12,15 @@ from runner import ChatRunner
 from utils import _append_timeline, _debug_emit, _log
 
 
+def _member_rev(body: Optional[str]) -> str:
+    """TMR3 — short content hash of a member's init prompt. Stored per
+    conv so the next turn can tell "same standing instructions I was
+    briefed with" from "the operator rewrote them"."""
+    import hashlib
+
+    return hashlib.sha1((body or "").encode("utf-8")).hexdigest()[:12]
+
+
 class ChatSpawnMixin:
     def _spawn_chat_turn(
         self,
@@ -79,12 +88,25 @@ class ChatSpawnMixin:
         # body omitted `member`. Only the body is threaded through; the
         # pipeline itself decides to emit it on turn 1 only.
         member_body: Optional[str] = None
+        # TMR3 — and if the operator EDITED that profile since this conv was
+        # briefed with it, say so: the body is injected on turn 1 only, so
+        # without this an edited member never reaches the sessions already
+        # open under it — exactly the "I change it and nothing happens" the
+        # engine dials were fixed for in ATM14g.
+        member_profile_changed = False
         try:
             bound_member = self._conv_meta_get_member(conv)
             if bound_member:
                 member_body = (
                     self.team_store.team_get(bound_member).get("body") or ""
                 ).strip() or None
+                rev = _member_rev(member_body)
+                seen = self._conv_meta_get_member_rev(conv)
+                member_profile_changed = bool(seen) and seen != rev
+                if seen != rev:
+                    self._conv_meta_set(
+                        conv, resolved_type, resolved_id, member_rev=rev
+                    )
         except Exception:
             member_body = None
         # MP1 (py-1.13.3) / MP3 (py-1.13.4) — Resolve model + effort
@@ -114,6 +136,7 @@ class ChatSpawnMixin:
             client=resolved_client,
             provider=resolved_provider,
             member_body=member_body,
+            member_profile_changed=member_profile_changed,
             daemon=self,
             # FC-2 (daemon-centralized) — capture the dispatch's project so the
             # runner's BACKGROUND thread re-binds it before any self.daemon.*

@@ -182,6 +182,13 @@ class TeamMixin:
                     f"team: engine change on {mid} applied to "
                     f"{len(synced)} bound conv(s): {', '.join(synced)}"
                 )
+        # TMR3 — the operator's question after every save is "did this
+        # reach the agents that are already open?". Answer it in the save
+        # response: which live instances took the change now, and which
+        # are mid-turn and will take it on their next message (the running
+        # process keeps the argv it was launched with — we do not kill a
+        # turn in flight to apply a dial).
+        member["applied"] = self._team_applied_report(mid, before, member)
         self._team_broadcast("team.updated", mid)
         return 200, member
 
@@ -190,8 +197,114 @@ class TeamMixin:
             self.team_store.team_delete(mid)
         except TeamError as e:
             return self._team_err(e)
+        # TMR2 — deleting a member is a change to the TEAM, not just one
+        # file. Two things have to follow it or the cluster is left lying
+        # to itself: nobody may still be told to delegate to the member
+        # that is gone, and the chats that were running under it must keep
+        # working (an unbound conv keeps its engine dials and behaves like
+        # any agent the operator opened by hand — a dispatch naming a
+        # member that no longer exists is a 400 on every turn).
+        rewired = []
+        unbound = []
+        try:
+            rewired = self.team_store.forget_member(mid)
+        except Exception as e:  # noqa: BLE001 — the delete already happened
+            _log(f"team: delegates_to cleanup after deleting {mid} failed: {e}")
+        for other in rewired:
+            self._team_broadcast("team.updated", other)
+        try:
+            unbound = self._team_unbind_convs(mid)
+        except Exception as e:  # noqa: BLE001
+            _log(f"team: unbinding convs of deleted member {mid} failed: {e}")
+        if rewired or unbound:
+            _log(
+                f"team: deleted {mid} — rewired {len(rewired)} member(s), "
+                f"unbound {len(unbound)} conv(s)"
+            )
         self._team_broadcast("team.deleted", mid)
-        return 200, {"ok": True, "deleted": mid}
+        return 200, {
+            "ok": True,
+            "deleted": mid,
+            "rewired_members": rewired,
+            "unbound_convs": unbound,
+        }
+
+    def team_duplicate_http(self, mid: str) -> Tuple[int, Dict[str, Any]]:
+        """TMR3 — POST /team/<id>/duplicate. The whole card, new id."""
+        try:
+            member = self.team_store.team_duplicate(mid, today=_iso_now()[:10])
+        except TeamError as e:
+            return self._team_err(e)
+        new_id = str((member.get("frontmatter") or {}).get("id") or "")
+        self._team_broadcast("team.created", new_id)
+        return 201, member
+
+    def _team_unbind_convs(self, member: str) -> list:
+        """Clear the member binding on every conv that was an instance of
+        `member`, keeping its engine dials. Returns the convs touched."""
+        touched = []
+        try:
+            meta = self._conv_meta_load()
+        except Exception:  # noqa: BLE001
+            return touched
+        for conv, entry in list((meta or {}).items()):
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("member") or "").strip() != member:
+                continue
+            agent_type, agent_id = self._conv_meta_get(conv)
+            try:
+                # `member=""` deletes the key (see _conv_meta_set) and
+                # broadcasts conv.meta_updated, so open cockpits drop the
+                # member badge without a reload.
+                self._conv_meta_set(conv, agent_type, agent_id, member="")
+            except Exception as e:  # noqa: BLE001
+                _log(f"team: unbind failed for conv {conv}: {e}")
+                continue
+            touched.append(conv)
+        return touched
+
+    def _team_applied_report(
+        self, mid: str, before: Dict[str, Any], after: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """TMR3 — where this save landed: the live instances of `mid`,
+        split into the ones that will run the new config on their next
+        message and the ones that are mid-turn right now.
+
+        `profile_changed` says the init prompt itself moved, which is what
+        makes the next turn re-inject the member profile (chatspawn reads
+        the same revision marker)."""
+        engine_changed = self._member_engine(
+            after.get("frontmatter") or {}
+        ) != self._member_engine(before.get("frontmatter") or {})
+        profile_changed = (after.get("body") or "") != (before.get("body") or "")
+        convs, busy = [], []
+        try:
+            meta = self._conv_meta_load()
+        except Exception:  # noqa: BLE001
+            meta = {}
+        for conv, entry in (meta or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("member") or "").strip() != mid:
+                continue
+            try:
+                if self.chat_archive.is_archived(conv):
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            convs.append(conv)
+            try:
+                if self.chat_sessions.has(conv):
+                    busy.append(conv)
+            except Exception:  # noqa: BLE001
+                pass
+        return {
+            "convs": sorted(convs),
+            "busy": sorted(busy),
+            "engine_changed": engine_changed,
+            "profile_changed": profile_changed,
+        }
 
     @staticmethod
     def _team_err(e: TeamError) -> Tuple[int, Dict[str, Any]]:

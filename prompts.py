@@ -186,6 +186,7 @@ class BriefingPipeline:
         agent_type: Optional[str] = None,
         agent_id: Optional[str] = None,
         member_body: Optional[str] = None,
+        member_profile_changed: bool = False,
         daemon_port: Optional[int] = None,
         daemon: Any = None,
     ):
@@ -210,6 +211,7 @@ class BriefingPipeline:
         # conv is an INSTANCE of. Injected verbatim by `_section_member` on
         # the FIRST turn only (later turns get the usual tight reminder).
         self.member_body = (member_body or "").strip() or None
+        self.member_profile_changed = bool(member_profile_changed)
         # py-1.7.0 — agent_type drives role / focus / redirect / rules
         # selection from AGENT_PROMPTS. Defaults to 'custom' (General
         # coder) when missing/unknown so older cockpits and direct API
@@ -490,11 +492,28 @@ class BriefingPipeline:
         the FIRST turn of an instance, verbatim, right after the role block.
         Empty on later turns (the tight role reminder carries the identity)
         and for convs not bound to a member."""
-        if not self.member_body or not self.is_first_turn:
+        if not self.member_body:
             return ""
-        return (
-            "## Team member profile (your standing instructions)\n\n" + self.member_body
-        )
+        if self.is_first_turn:
+            return (
+                "## Team member profile (your standing instructions)\n\n"
+                + self.member_body
+            )
+        # TMR3 — the operator edited this member's card. The profile went
+        # in on turn 1 and nothing has re-read it since, so an edit had no
+        # way of reaching a session that was already open (the reason the
+        # engine dials get pushed onto bound convs, ATM14g). Re-inject it
+        # once, labelled, so the agent replaces what it was told rather
+        # than trying to reconcile two sets of standing instructions.
+        if self.member_profile_changed:
+            return (
+                "## Team member profile — UPDATED (replaces your standing "
+                "instructions)\n\nThe operator changed your member card. What "
+                "follows supersedes the profile you were given earlier in this "
+                "conversation; where they disagree, this text wins.\n\n"
+                + self.member_body
+            )
+        return ""
 
     def _delegation_position(self) -> Dict[str, Any]:
         """HD-3 — where this conv sits in the delegation tree, read from the
@@ -714,9 +733,28 @@ class BriefingPipeline:
                 + child_duties
             )
 
-        catalog = "### Catalog — who to hand what to\n\n" + "\n".join(rows)
+        # TMR2 — the roster is EDITABLE: the operator deletes members. Every
+        # line below that names somebody is filtered through who actually
+        # exists right now, because an agent told to "hand deploys to
+        # `deployer`" on a team with no deployer either stalls or invents a
+        # member id and gets a 400 back.
+        live_ids = {str(m.get("id") or "") for m in roster if m.get("id")}
+        if rows:
+            catalog = "### Catalog — who to hand what to\n\n" + "\n".join(rows)
+        else:
+            catalog = (
+                "### Catalog — who to hand what to\n\n"
+                "**Nobody.** This team has no other member you can delegate to: "
+                "every step of this work is yours, including the ones another "
+                "team would hand to a specialist. Follow the matching runbook in "
+                "`.meshkore/workflows/` and do it yourself."
+            )
         never = str((mine or {}).get("never") or "").strip()
-        prefers = [str(x) for x in ((mine or {}).get("delegates_to") or [])]
+        prefers = [
+            str(x)
+            for x in ((mine or {}).get("delegates_to") or [])
+            if str(x) in live_ids and str(x) != me
+        ]
         boundary = ""
         if never or prefers:
             bits = []
@@ -731,11 +769,26 @@ class BriefingPipeline:
                     + "."
                 )
             boundary = "### Your own boundary\n\n" + " ".join(bits)
+        # Who owns releases on THIS team, if anyone: the canonical `deployer`,
+        # else whatever member carries the deploy baseline.
+        deployer_id = ""
+        for m in roster:
+            mid_ = str(m.get("id") or "")
+            if not mid_ or mid_ == me:
+                continue
+            if mid_ == "deployer" or str(m.get("agent_type") or "") == "deploy":
+                deployer_id = mid_
+                break
+        rule_two = (
+            f"2. The step needs a PRIVILEGED role: deploys, releases and publishing go to `{deployer_id}` — even if you know how.\n"
+            if deployer_id
+            else "2. There is NO deploy/release member on this team: deploys, releases and publishing are YOURS. Do not delegate them to a member that does not exist — follow the W-runbook (`.meshkore/workflows/`) and run it yourself.\n"
+        )
         when = (
             "### Delegate ONLY when one of these holds\n\n"
             "1. The work crosses into ANOTHER module (a frontend task needs an API change): delegate that half, keep yours.\n"
-            "2. The step needs a PRIVILEGED role: deploys, releases and publishing go to `deployer` — even if you know how.\n"
-            "3. The step is LONG and OPAQUE (a full test run, a deploy pipeline): delegate it so your turn can end instead of blocking.\n\n"
+            + rule_two
+            + "3. The step is LONG and OPAQUE (a full test run, a deploy pipeline): delegate it so your turn can end instead of blocking.\n\n"
             "Otherwise do it yourself — a small fix, its test and its commit are ONE agent's job. Never delegate to spread a task "
             "thin, never delegate a step that is already running, and never delegate just to avoid reading code."
         )
@@ -750,8 +803,8 @@ class BriefingPipeline:
             "The brief INHERITS your initiative and task automatically — pass `initiative_id`/`task_id` only to override them. "
             "It answers `202 {conv, request_id, open_requests, reused}`. **Then END YOUR TURN.** Do not poll, do not sleep. "
             "When that member reports, the daemon posts a `[delegate-wake]` turn to you naming your request id.\n\n"
-            "**A member is ONE session, not one per errand.** Your brief goes to the `deployer` that already exists — the same "
-            "session other agents are handing deploys to. That is deliberate: it is how three frontend changes become one deploy "
+            "**A member is ONE session, not one per errand.** Your brief goes to the session that member ALREADY has — the same "
+            "one every other agent is handing that role to. That is deliberate: it is how three frontend changes become one deploy "
             "instead of three agents racing in the same working tree. If that member is mid-turn your brief is merged into its "
             "next turn, so it sees the whole batch at once. You will NOT get a private copy of it, and `reused: true` in the "
             "response tells you it was already busy with somebody.\n\n"

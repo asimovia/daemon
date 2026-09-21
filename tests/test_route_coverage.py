@@ -252,6 +252,8 @@ EXERCISE = [
         True,
         {("endswith", "/token/rotate")},
     ),
+    # TMR3 — duplicate a member card; unknown id → 404 resource (wired).
+    ("POST", "/team/__probe__/duplicate", True, {("endswith", "/duplicate")}),
     ("GET", "/team/requests/__probe__", False, {("startswith", "/team/requests/")}),
     (
         "GET",

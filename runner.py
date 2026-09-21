@@ -72,6 +72,7 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         client: Optional[str] = None,
         provider: Optional[str] = None,
         member_body: Optional[str] = None,
+        member_profile_changed: bool = False,
         daemon: Optional[Any] = None,
         project_id: Optional[str] = None,
     ):
@@ -124,6 +125,9 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         # conv is an instance of, injected into the FIRST turn's system prompt
         # by BriefingPipeline (`_section_member`). None for non-member convs.
         self.member_body = member_body
+        # TMR3 — the member profile moved since this conv was last briefed:
+        # re-inject it (BriefingPipeline decides how to word it).
+        self.member_profile_changed = bool(member_profile_changed)
         # HD-2 — the parsed ⟦report⟧ of the CURRENT turn (None until the
         # child emits one). Read by runnerloop when the turn finalises.
         self.report: Optional[Dict[str, Any]] = None
@@ -215,6 +219,7 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
             agent_type=self.agent_type,
             agent_id=self.agent_id,
             member_body=self.member_body,
+            member_profile_changed=self.member_profile_changed,
             # daemon-centralized — the ONE live port is the daemon's own; the
             # briefing must state it, not a per-project file that adopted
             # projects never get (which fell back to a dead 5570).

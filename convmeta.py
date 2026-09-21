@@ -107,6 +107,13 @@ class ConvMetaMixin:
         p = str(meta.get("provider") or "").strip().lower()
         return p or None
 
+    def _conv_meta_get_member_rev(self, conv: str) -> Optional[str]:
+        """TMR3 — the member-profile revision this conv was last briefed
+        with (see `_conv_meta_set`). None when never recorded."""
+        meta = self._conv_meta_load().get(conv) or {}
+        r = str(meta.get("member_rev") or "").strip()
+        return r or None
+
     def _conv_meta_get_member(self, conv: str) -> Optional[str]:
         """ATM10 (agent-team) — Read the team member this conv is an INSTANCE
         of. Returns the member id (e.g. 'api-developer') or None when the
@@ -131,6 +138,7 @@ class ConvMetaMixin:
         member: Optional[str] = None,
         depth: Optional[int] = None,
         report: Optional[Dict[str, Any]] = None,
+        member_rev: Optional[str] = None,
     ) -> None:
         try:
             # py-1.16.0 (D-STORE-RETENTION-01) — drop the read cache so the
@@ -219,6 +227,18 @@ class ConvMetaMixin:
             # coordination._dispatch_mutex_check read it back.
             if depth is not None:
                 entry["depth"] = int(depth)
+            # TMR3 — the revision of the member profile this conv was last
+            # briefed with. The init prompt is injected once, on turn 1, so
+            # an operator editing a member's standing instructions used to
+            # have no way to reach the sessions already running under it.
+            # chatspawn compares the member file's current revision with
+            # this and re-injects when they differ.
+            if member_rev is not None:
+                r_norm = str(member_rev).strip()
+                if r_norm:
+                    entry["member_rev"] = r_norm
+                elif "member_rev" in entry:
+                    del entry["member_rev"]
             # HD-2 — the child's last `⟦report⟧` block, verbatim. Overwritten
             # per turn; the parent wake quotes it and the cockpit can show it.
             if report is not None:

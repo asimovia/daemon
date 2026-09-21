@@ -69,6 +69,39 @@ _EXPOSURES = ("internal", "external")
 STRONGEST_MODEL_ALIAS = "opus"
 
 
+def slug_member_id(name: str) -> str:
+    """TMR1 — a member id derived from its display name.
+
+    The cockpit's "New member" form asks for a NAME, never an id: an
+    operator types "SEO writer", not "seo-writer". The id is ours to mint
+    (it is the file name under `.meshkore/team/`), so mint it here rather
+    than making every client reimplement the slug rule. Returns "" when
+    nothing usable survives — the caller then raises the normal
+    validation error.
+    """
+    txt = (name or "").strip().lower()
+    # Latin-1 letters an operator will type in a Spanish/French name.
+    for a, b in (
+        ("áàä", "a"),
+        ("éèë", "e"),
+        ("íìï", "i"),
+        ("óòö", "o"),
+        ("úùü", "u"),
+        ("ñ", "n"),
+        ("ç", "c"),
+    ):
+        for ch in a:
+            txt = txt.replace(ch, b)
+    txt = re.sub(r"[^a-z0-9]+", "-", txt).strip("-")
+    txt = re.sub(r"-{2,}", "-", txt)
+    if not txt:
+        return ""
+    # The id rule wants a leading letter and at most 32 chars total.
+    if not txt[0].isalpha():
+        txt = "m-" + txt
+    return txt[:32].rstrip("-")
+
+
 class TeamError(Exception):
     """Base for TeamStore failures; carries an HTTP-ish code + message."""
 
@@ -342,6 +375,16 @@ class TeamStore:
     # ── write ────────────────────────────────────────────────────────────
     def team_create(self, payload: Dict[str, Any], *, today: str) -> Dict[str, Any]:
         fm = _normalise_payload(payload, today=today)
+        # TMR1 — the cockpit posts a NAME and no id (an operator types
+        # "SEO writer"), and the daemon used to answer 400 "id must match
+        # ^[a-z]..." for every single create: the New-member form could
+        # not create anybody. Mint the id from the name, and make it
+        # unique instead of 409-ing on a name that already exists — a
+        # second "Developer" is a legitimate thing to want.
+        if not str(fm.get("id") or "").strip():
+            base = slug_member_id(str(payload.get("name") or ""))
+            if base:
+                fm["id"] = self._free_id(base)
         validate_member(fm)
         mid = fm["id"]
         if self.exists(mid):
@@ -392,6 +435,80 @@ class TeamStore:
         text = serialise_member(fm, body)
         self._path(mid).write_text(text, encoding="utf-8")
         return self.team_get(mid)
+
+    def _free_id(self, base: str) -> str:
+        """`base`, or the first `base-2`, `base-3`… that is free."""
+        base = base[:32].rstrip("-") or "member"
+        if not self.exists(base):
+            return base
+        for n in range(2, 100):
+            suffix = f"-{n}"
+            cand = (base[: 32 - len(suffix)]).rstrip("-") + suffix
+            if not self.exists(cand):
+                return cand
+        raise TeamConflict(f"no free id left for {base!r}", id=base)
+
+    def team_duplicate(self, mid: str, *, today: str) -> Dict[str, Any]:
+        """TMR3 — copy a member card whole: frontmatter, init prompt, refs.
+
+        Three fields are deliberately NOT copied, because copying them
+        would produce an invalid or dangerous twin:
+          - `kind: singleton` / `required` — two singletons of the same
+            role fight over the one live instance, and `required` would
+            make the copy undeletable;
+          - `exposure: external` — the token is per-member and minting one
+            for a copy the operator has not thought about widens the
+            attack surface silently. The copy is born internal.
+        Everything else (client/provider/model/effort, owns/never/
+        delegates_to, refs, colour, emoji, body) is byte-identical.
+        """
+        src = self.team_get(mid)
+        fm = dict(src.get("frontmatter") or {})
+        body = src.get("body") or ""
+        new_id = self._free_id(f"{mid}-copy")
+        fm["id"] = new_id
+        base_name = str(fm.get("name") or mid).strip()
+        fm["name"] = f"{base_name} (duplicate)"
+        fm["kind"] = "profile"
+        fm["required"] = False
+        fm["exposure"] = "internal"
+        fm["pinned_order"] = _order_of(fm) + 1 if _order_of(fm) < 9999 else 50
+        fm["created"] = today
+        fm["updated"] = today
+        validate_member(fm)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(self._path(new_id), serialise_member(fm, body))
+        return self.team_get(new_id)
+
+    def forget_member(self, mid: str) -> List[str]:
+        """TMR2 — after `mid` is gone, no other member may still list it.
+
+        `delegates_to` is read straight into every teammate's briefing
+        ("You normally hand off to: `deployer`"), so a stale entry is an
+        agent being told to delegate to somebody who does not exist. The
+        member files are the source of truth, so the fix belongs here and
+        not only in the prompt. Returns the ids actually rewritten."""
+        touched: List[str] = []
+        if not self.dir.exists():
+            return touched
+        for f in sorted(self.dir.glob("*.md")):
+            if f.stem == mid:
+                continue
+            try:
+                fm, body = split_member_file(f.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            dt = fm.get("delegates_to")
+            if not isinstance(dt, list) or mid not in [str(x) for x in dt]:
+                continue
+            fm["delegates_to"] = [str(x) for x in dt if str(x) != mid]
+            fm.setdefault("id", f.stem)
+            try:
+                atomic_write_text(f, serialise_member(fm, body))
+            except OSError:
+                continue
+            touched.append(f.stem)
+        return touched
 
     def team_delete(self, mid: str) -> None:
         p = self._path(mid)
@@ -551,6 +668,17 @@ def _normalise_payload(payload: Dict[str, Any], *, today: str) -> Dict[str, Any]
         "created": str(payload.get("created") or today),
         "updated": today,
     }
+    # HD-9 delegation contract — optional, and only carried when the caller
+    # sent it. TMR1: this used to be dropped silently, so a member created
+    # through the API (the cockpit, or a duplicate) came out with no `owns`
+    # line and was invisible in every other member's delegation catalog.
+    for key in ("owns", "never"):
+        v = payload.get(key)
+        if isinstance(v, str) and v.strip():
+            fm[key] = v.strip()
+    dt = payload.get("delegates_to")
+    if isinstance(dt, list):
+        fm["delegates_to"] = [str(x).strip() for x in dt if str(x).strip()]
     return fm
 
 

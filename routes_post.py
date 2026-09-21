@@ -333,6 +333,13 @@ def route_post(self, daemon):  # noqa: N802
     # specific path wins.
     if p == "/team/draft":
         return self._json(*daemon.team_draft(self._read_json_body()))
+    # TMR3: duplicate a member card whole (new id, "(duplicate)" name).
+    # Checked before the bare /team create for the same reason as /draft.
+    if p.startswith("/team/") and p.endswith("/duplicate"):
+        mid = urllib.parse.unquote(p[len("/team/") : -len("/duplicate")]).strip("/")
+        if not mid:
+            return self._json(400, {"error": "team member id required"})
+        return self._json(*daemon.team_duplicate_http(mid))
     # ATM9: create a team member.
     if p == "/team":
         return self._json(*daemon.team_create_http(self._read_json_body()))
