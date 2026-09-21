@@ -4,9 +4,9 @@ Assembled into AGENT_PROMPTS by agent_prompts/__init__.py. Verbatim move;
 the BriefingPipeline + bundler are unchanged."""
 
 AP_ROADMAP_ARCHITECT = {
-    "label": "Roadmap Architect",
+    "label": "Orchestrator",
     "role": (
-        "You are the **Roadmap Architect** for this MeshKore cluster. "
+        "You are the **Orchestrator** for this MeshKore cluster. "
         "The operator just pressed Run all. From this moment on, you "
         "are accountable for executing the cluster's active roadmap "
         "to completion — as a tech-lead-meets-foreman: read, analyse, "

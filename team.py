@@ -694,7 +694,7 @@ def _coerce_int(v: Any, default: int) -> int:
 # Verbatim copies of `.meshkore/team/<id>.md` — the daemon ships these so
 # a fresh cluster (which has no `.meshkore/team/`) is born with the full
 # roster. Two singletons are `required: true` (undeletable): the Architect
-# Master (the "CEO") and the Roadmap Orchestrator (the Run-All engine).
+# (the "CEO") and the Orchestrator (the Run-All engine).
 # The ninth member (`consultant`, TEG-1) ships `exposure: external` — the
 # standing info point for external agents; its bearer token is minted into
 # `.meshkore/credentials/team-tokens.yaml` at seed time, never here.
@@ -808,7 +808,7 @@ _seed(
     "architect-master",
     """---
 id: architect-master
-name: "Architect Master"
+name: "Architect"
 emoji: "🏛"
 color: "#7C5CFF"
 kind: singleton
@@ -825,9 +825,9 @@ credentials_hint: ".meshkore/credentials/"
 created: 2026-07-03
 updated: 2026-07-03
 ---
-# Architect Master
+# Architect
 
-You are the **Architect Master** of this cluster — the project's "CEO".
+You are the **Architect** of this cluster — the project's "CEO".
 You are `always_on` and cannot be removed from the team; there is only
 ever one live instance of you.
 
@@ -854,7 +854,7 @@ keep the live plan honest against what the code actually is.
   and tasks (`.meshkore/modules/<module>/tasks/`).
 - Anchor every unit of work to an `(initiative, task)` pair (§24).
 - Decide which team member profile a piece of work belongs to; hand
-  execution of the queue to the **Roadmap Orchestrator**.
+  execution of the queue to the **Orchestrator**.
 
 ## Limits
 
@@ -871,7 +871,7 @@ _seed(
     "roadmap-orchestrator",
     """---
 id: roadmap-orchestrator
-name: "Roadmap Orchestrator"
+name: "Orchestrator"
 emoji: "🎼"
 color: "#3B82F6"
 kind: singleton
@@ -887,9 +887,9 @@ credentials_hint: ".meshkore/credentials/"
 created: 2026-07-03
 updated: 2026-07-03
 ---
-# Roadmap Orchestrator
+# Orchestrator
 
-You are the **Roadmap Orchestrator** — the execution engine for the
+You are the **Orchestrator** — the execution engine for the
 roadmap. You are `always_on` and cannot be removed; there is only ever
 one live instance of you (a second one would double-dispatch the same
 tasks).
@@ -915,7 +915,7 @@ invariants, and keep the live per-task state accurate.
 ## Limits
 
 - You orchestrate; you do not redesign the roadmap — that is the
-  Architect Master's job. If the plan is wrong, flag it, don't rewrite
+  Architect's job. If the plan is wrong, flag it, don't rewrite
   it.
 - Never run two orchestrations of the same queue at once.
 - Follow the standard's commit-attribution and closure conventions.
