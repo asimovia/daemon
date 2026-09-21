@@ -82,15 +82,26 @@ class ChatSessionReaper(ProjectSweeper):
         reaped = self.daemon.chat_sessions.reap_dead()
         for conv, reason in reaped:
             _log(f"chat-reaper: reaped conv={conv} reason={reason} source={source}")
-            self._emit_chat_error(
-                conv,
-                reason=reason,
-                text=(
-                    "The turn ended without a reply — the CLI process"
-                    f" exited before answering ({reason}). Nothing was lost"
-                    " on the daemon side: resend the message to try again."
-                ),
-            )
+            # ORC0 — only ONE of the three reap reasons means the operator
+            # got no answer. `done-set-but-slot-held` and `runner-missing`
+            # are the opposite: the runner finished (that is what set
+            # `done`) and the slot was simply released a beat late, so the
+            # final is already in the thread. Telling the operator "the
+            # turn ended without a reply" underneath a turn that answered
+            # is REL1 crying wolf — observed 2026-09-21 on the demo-clone
+            # orchestrator, 4 seconds after it posted its reply. The slot
+            # still gets popped and conv.activity still goes false; the
+            # only thing suppressed is the bubble.
+            if reason == "subprocess-exited":
+                self._emit_chat_error(
+                    conv,
+                    reason=reason,
+                    text=(
+                        "The turn ended without a reply — the CLI process"
+                        f" exited before answering ({reason}). Nothing was lost"
+                        " on the daemon side: resend the message to try again."
+                    ),
+                )
             _debug_emit(
                 "chat-session.reaped",
                 msg=f"reaped {conv} ({reason})",
