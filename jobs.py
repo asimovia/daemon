@@ -60,7 +60,7 @@ from utils import _iso_now, _log, parse_simple_yaml
 _JOB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
-def _q(v: Any) -> str:
+def _yaml_quote(v: Any) -> str:
     """Emit a string value ALWAYS double-quoted.
 
     Not cosmetic: `parse_simple_yaml` coerces bare `true` / `no` / `3000`
@@ -157,19 +157,19 @@ def _emit_jobs_yaml(defs: List[Dict[str, Any]]) -> str:
         return "\n".join(out) + "\n"
     for j in defs:
         out.append(f"  - id: {j['id']}")
-        out.append(f"    name: {_q(j.get('name') or j['id'])}")
-        out.append(f"    command: {_q(j['command'])}")
+        out.append(f"    name: {_yaml_quote(j.get('name') or j['id'])}")
+        out.append(f"    command: {_yaml_quote(j['command'])}")
         if j.get("cwd"):
-            out.append(f"    cwd: {_q(j['cwd'])}")
+            out.append(f"    cwd: {_yaml_quote(j['cwd'])}")
         if j.get("port") not in (None, ""):
             out.append(f"    port: {int(j['port'])}")
         env = j.get("env") or {}
         if env:
             out.append("    env:")
             for k, v in env.items():
-                out.append(f"      {k}: {_q(v)}")
+                out.append(f"      {k}: {_yaml_quote(v)}")
         if j.get("notes") not in (None, ""):
-            out.append(f"    notes: {_q(j['notes'])}")
+            out.append(f"    notes: {_yaml_quote(j['notes'])}")
     return "\n".join(out) + "\n"
 
 

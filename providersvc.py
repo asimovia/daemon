@@ -37,7 +37,10 @@ from providers import (
 from utils import _log
 from clidrivers import driver_for
 
-_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+# REL2 — was `_PROVIDER_ID_RE`, which collided with team.py's (stricter)
+# regex in the flat bundle namespace: whichever module was inlined last
+# silently imposed its rule on the other.
+_PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 
 class ProviderKeyStore:

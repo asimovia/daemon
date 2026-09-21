@@ -31,7 +31,7 @@ from typing import Any, Dict, Optional, Tuple
 from team import (
     STRONGEST_MODEL_ALIAS,
     TeamError,
-    _ID_RE,
+    _MEMBER_ID_RE,
 )
 from teamext import TeamTokenStore
 from utils import _iso_now, _log
@@ -651,7 +651,7 @@ class TeamMixin:
         if s and not re.match(r"^[a-z]", s):
             s = "m-" + s
             s = s[:32].strip("-")
-        return s if _ID_RE.match(s or "") else (s or "")
+        return s if _MEMBER_ID_RE.match(s or "") else (s or "")
 
     def _free_slug(self, base: str) -> str:
         for n in range(2, 100):

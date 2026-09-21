@@ -338,12 +338,68 @@ def bundle() -> Path:
     )
     parts.append(_strip_sibling_imports(_strip_shebang(src_text)))
     OUT.write_text("".join(parts))
+    _refuse_on_symbol_collisions(OUT)
     OUT.chmod(0o755)
     tls_link = DIST / "tls"
     if not tls_link.exists():
         tls_link.symlink_to(ROOT / "tls", target_is_directory=True)
     _sign_bundle(OUT)
     return OUT
+
+
+def _refuse_on_symbol_collisions(out_path: Path) -> None:
+    """Fail the build when two inlined modules define the same top-level name.
+
+    REL2, and the reason this exists is worth keeping: the bundle is ONE flat
+    namespace. `jobs.py` (shipped py-1.35.26) defines a tiny YAML helper
+    `def _q(v)`, which landed AFTER `crypto_ed25519.py`'s `_q = 2**255 - 19`
+    and silently rebound the Ed25519 field prime to a function. Every
+    signature check from that release on raised TypeError inside
+    `ed25519_verify`, which catches everything and returns False — so every
+    key-pinned daemon refused every future release with "signature does not
+    verify", and the auto-update channel was dead across the fleet while each
+    individual file looked perfect in review.
+
+    A collision is never intentional here, so this is a hard stop: the two
+    files must be reconciled (rename the local helper), not allowlisted."""
+    import ast as _ast
+    from collections import defaultdict
+
+    tree = _ast.parse(out_path.read_text())
+    seen: "dict[str, list[int]]" = defaultdict(list)
+    for node in tree.body:
+        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+            seen[node.name].append(node.lineno)
+        elif isinstance(node, _ast.Assign):
+            for t in node.targets:
+                if isinstance(t, _ast.Name):
+                    seen[t.id].append(node.lineno)
+        elif isinstance(node, _ast.AnnAssign) and isinstance(node.target, _ast.Name):
+            seen[node.target.id].append(node.lineno)
+    clashes = {
+        name: lines
+        for name, lines in seen.items()
+        if len(lines) > 1 and name not in _COLLISION_ALLOWLIST
+    }
+    if clashes:
+        detail = "; ".join(
+            f"{name} @ lines {', '.join(str(n) for n in lines)}"
+            for name, lines in sorted(clashes.items())
+        )
+        raise SystemExit(
+            "bundle.py: REFUSING TO BUILD — top-level symbol defined more than "
+            f"once in the flat bundle namespace: {detail}. "
+            "Rename the later one in its source module (see "
+            "_refuse_on_symbol_collisions for the outage this prevents)."
+        )
+
+
+# Names that are legitimately re-bound while assembling the bundle. Keep this
+# as close to empty as possible — every entry is a chance to hide the next
+# `_q`.
+_COLLISION_ALLOWLIST = {
+    "DAEMON_VERSION",  # early 8 KB marker + the canonical inlined definition
+}
 
 
 def _sign_bundle(out_path: Path) -> None:

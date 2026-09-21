@@ -51,6 +51,10 @@ import re
 from pathlib import Path
 from typing import Optional
 
+# REL2 — the END markers are identical in both modules and there is now
+# exactly one definition of each (render.py).
+from render import _OPERATOR_END_LINE, _PREAMBLE_END_LINE
+
 from constants import PORT_RANGE
 from nethttp import FetchError, fetch_text
 from paths import Paths
@@ -76,12 +80,15 @@ _CLI_TARGETS = (
     (".clinerules", "Cline (VSCode extension)."),
 )
 
-_PREAMBLE_BEGIN = (
+# REL2 — the full marker LINES this module WRITES (render.py holds the
+# prefixes it matches on). Four shared names, one flat namespace: see
+# render.py.
+_PREAMBLE_BEGIN_LINE = (
     "<!-- MESHKORE_PREAMBLE_BEGIN — managed by the daemon, do not hand-edit -->"
 )
-_PREAMBLE_END = "<!-- MESHKORE_PREAMBLE_END -->"
-_OPERATOR_BEGIN = "<!-- OPERATOR_CONTENT_BEGIN — this is your project. Edit freely. -->"
-_OPERATOR_END = "<!-- OPERATOR_CONTENT_END -->"
+_OPERATOR_BEGIN_LINE = (
+    "<!-- OPERATOR_CONTENT_BEGIN — this is your project. Edit freely. -->"
+)
 
 
 class ScaffoldError(Exception):
@@ -296,15 +303,15 @@ def scaffold_cluster(
     # ── public/AGENT_INSTRUCTIONS.md + per-CLI render ───────────────────
     preamble = _fetch(_PREAMBLE_URL) or _fallback_preamble()
     instructions = (
-        f"{_PREAMBLE_BEGIN}\n\n"
+        f"{_PREAMBLE_BEGIN_LINE}\n\n"
         f"{preamble.strip(chr(10))}\n\n"
-        f"{_PREAMBLE_END}\n\n"
-        f"{_OPERATOR_BEGIN}\n\n"
+        f"{_PREAMBLE_END_LINE}\n\n"
+        f"{_OPERATOR_BEGIN_LINE}\n\n"
         f"# {name} — operator instructions\n\n"
         f"{desc}\n\n"
         f"Project-specific rules go here. This block is yours — the daemon "
         f"never touches it; it only manages the preamble above.\n\n"
-        f"{_OPERATOR_END}\n"
+        f"{_OPERATOR_END_LINE}\n"
     )
     src = paths.public / "AGENT_INSTRUCTIONS.md"
     _w(src, instructions)

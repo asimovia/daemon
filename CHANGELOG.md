@@ -1,3 +1,8 @@
+## py-1.35.28 — 2026-09-21
+
+- **REL2 — auto-update was dead across the fleet and nothing said so.** The bundle is one flat namespace: `jobs.py` (shipped in py-1.35.26) defines a YAML helper `def _q(v)` that landed after `crypto_ed25519.py`'s `_q = 2**255 - 19` and rebound the Ed25519 field prime to a function. `ed25519_verify` raised TypeError, caught it, returned False — so every key-pinned daemon from py-1.35.26 on refused every release with "signature does not verify against the pinned release key", while each source file looked perfect. Helper renamed to `_yaml_quote`. **A daemon already on py-1.35.26/.27 cannot self-update to this fix — it must be replaced manually (copy `daemon.py` + `daemon.py.sig` into `.meshkore/scripts/` and restart).**
+- REL2 — `bundle.py` now REFUSES to build when two inlined modules define the same top-level name. It found five more live collisions, each one module silently imposing its value on another: `_ID_RE` (`providersvc` `{0,31}` vs `team` `{1,31}` — different id rules), `_PREAMBLE_BEGIN`/`_OPERATOR_BEGIN` (`render` holds match PREFIXES, `scaffold` the full marker LINES it writes), and a byte-identical `_iso_now` duplicated in `hub` and `timeutil`. All renamed to their intent; the END markers now have exactly one definition.
+
 ## py-1.35.27 — 2026-09-21
 
 - REL1 (reliability): a turn that dies now SAYS SO in the chat. The session reaper emits `chat.error` {conv, reason, text} — persisted to the timeline, returned by `GET /chat/conv/<id>/messages`, broadcast on the WS — for both reap paths (subprocess exited without a final, 30-minute hard timeout). Before this a dead turn was a daemon log line and a `conv.activity` live=false; the operator just saw an agent that never answered.

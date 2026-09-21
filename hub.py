@@ -23,20 +23,17 @@ import json
 import socket
 import struct
 import threading
-from datetime import datetime, timezone
 from typing import Any, Dict
+
+# REL2 — the one _iso_now lives in timeutil; a byte-identical copy here
+# defined the same top-level name twice in the flat bundle namespace, which
+# is how `_q` broke release-signature verification fleet-wide.
+from timeutil import _iso_now
 
 from wsframe import encode_text
 
 HEARTBEAT_SEC = 20.0
 SEND_TIMEOUT_SEC = 5.0  # py-1.16.0 (D-WS-02) — bound a send so a stalled client can't wedge a broadcaster
-
-
-def _iso_now() -> str:
-    return (
-        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.")
-        + f"{datetime.now(timezone.utc).microsecond // 1000:03d}Z"
-    )
 
 
 class WSClient:

@@ -53,7 +53,8 @@ from fsatomic import atomic_write_text
 from providers import known_provider_ids
 from yamlparse import parse_frontmatter
 
-_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
+# REL2 — was `_MEMBER_ID_RE` (see providersvc.py): same name, different rule.
+_MEMBER_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 _KINDS = ("singleton", "profile")
 # TEG-1 (team-external-gateway) — who may consume this member. `internal`
 # (default when absent) = operator/cockpit only; `external` = the member
@@ -220,7 +221,7 @@ def serialise_member(fm: Dict[str, Any], body: str) -> str:
 def validate_member(fm: Dict[str, Any]) -> None:
     """Enforce the schema invariants. Raises TeamValidationError."""
     mid = str(fm.get("id") or "").strip()
-    if not _ID_RE.match(mid):
+    if not _MEMBER_ID_RE.match(mid):
         raise TeamValidationError(
             "id must match ^[a-z][a-z0-9-]{1,31}$ (lowercase slug)"
         )
@@ -286,7 +287,7 @@ def validate_member(fm: Dict[str, Any]) -> None:
         if not isinstance(dt, list):
             raise TeamValidationError("delegates_to must be a list of member ids")
         for mid_ref in dt:
-            if not _ID_RE.match(str(mid_ref or "").strip()):
+            if not _MEMBER_ID_RE.match(str(mid_ref or "").strip()):
                 raise TeamValidationError(
                     f"delegates_to entry {mid_ref!r} is not a valid member id"
                 )

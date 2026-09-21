@@ -45,12 +45,17 @@ from utils import _log
 CANONICAL_PREAMBLE_URL = "https://api.meshkore.com/v1/standard/agent-instructions.md"
 STANDARD_VERSION_URL = "https://api.meshkore.com/v1/standard/version"
 
-_PREAMBLE_BEGIN = (
+# REL2 — these are marker PREFIXES used to FIND the blocks; scaffold.py
+# holds the full marker LINES it WRITES. They shared four names in the flat
+# bundle namespace, so whichever module was inlined last redefined the
+# other's markers — a prefix matcher holding a full line, or a writer
+# emitting a truncated marker.
+_PREAMBLE_BEGIN_PREFIX = (
     "<!-- MESHKORE_PREAMBLE_BEGIN"  # marker PREFIX (line carries an em-dash note)
 )
-_PREAMBLE_END = "<!-- MESHKORE_PREAMBLE_END -->"
-_OPERATOR_BEGIN = "<!-- OPERATOR_CONTENT_BEGIN"
-_OPERATOR_END = "<!-- OPERATOR_CONTENT_END -->"
+_PREAMBLE_END_LINE = "<!-- MESHKORE_PREAMBLE_END -->"
+_OPERATOR_BEGIN_PREFIX = "<!-- OPERATOR_CONTENT_BEGIN"
+_OPERATOR_END_LINE = "<!-- OPERATOR_CONTENT_END -->"
 
 # (filename, audience label, min STANDARD_VERSION that mandates it).
 # Standard §17.2 render-targets table. Paths are repo-root-relative.
@@ -197,13 +202,13 @@ class AgentInstructionsRenderer:
                         body = body[end + 3 :]
                 # Drop a previously rendered preamble, keeping only what the
                 # operator wrote below it.
-                e = body.find(_PREAMBLE_END)
+                e = body.find(_PREAMBLE_END_LINE)
                 if e >= 0:
-                    body = body[e + len(_PREAMBLE_END) :]
-                b = body.find(_OPERATOR_BEGIN)
+                    body = body[e + len(_PREAMBLE_END_LINE) :]
+                b = body.find(_OPERATOR_BEGIN_PREFIX)
                 if b >= 0:
                     body = body[body.find("\n", b) + 1 :]
-                    x = body.find(_OPERATOR_END)
+                    x = body.find(_OPERATOR_END_LINE)
                     if x >= 0:
                         body = body[:x]
                 operator = body.strip()
@@ -218,12 +223,12 @@ class AgentInstructionsRenderer:
                 "daemon never rewrites it.\n"
             )
         text = (
-            f"{_PREAMBLE_BEGIN} — managed by the daemon, do not hand-edit -->\n\n"
+            f"{_PREAMBLE_BEGIN_PREFIX} — managed by the daemon, do not hand-edit -->\n\n"
             f"{remote.strip()}\n\n"
-            f"{_PREAMBLE_END}\n\n"
-            f"{_OPERATOR_BEGIN} — this is your project. Edit freely. -->\n\n"
+            f"{_PREAMBLE_END_LINE}\n\n"
+            f"{_OPERATOR_BEGIN_PREFIX} — this is your project. Edit freely. -->\n\n"
             f"{operator}\n\n"
-            f"{_OPERATOR_END}\n"
+            f"{_OPERATOR_END_LINE}\n"
         )
         try:
             self._source.parent.mkdir(parents=True, exist_ok=True)
@@ -261,8 +266,8 @@ class AgentInstructionsRenderer:
             if self._bootstrap_source(remote) is None:
                 return False
             return True
-        b = text.find(_PREAMBLE_BEGIN)
-        e = text.find(_PREAMBLE_END)
+        b = text.find(_PREAMBLE_BEGIN_PREFIX)
+        e = text.find(_PREAMBLE_END_LINE)
         if b < 0 or e < 0 or e < b:
             _log(
                 "instructions-renderer: AGENT_INSTRUCTIONS.md missing preamble markers — skip"
@@ -280,7 +285,9 @@ class AgentInstructionsRenderer:
         suffix = text[
             end_line_end:
         ]  # from END marker's newline onward (operator block)
-        new_block = f"{begin_marker_line}\n\n{remote.strip(chr(10))}\n\n{_PREAMBLE_END}"
+        new_block = (
+            f"{begin_marker_line}\n\n{remote.strip(chr(10))}\n\n{_PREAMBLE_END_LINE}"
+        )
         new_text = text[:b] + new_block + suffix
         if new_text == text:
             return False
