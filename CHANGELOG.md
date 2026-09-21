@@ -1,3 +1,7 @@
+## py-1.35.29 — 2026-09-21
+
+- REL1 — an EMPTY reply now explains itself in the thread. The reaper case (py-1.35.27) turned out not to be the one operators hit: when the CLI is killed, crashes or runs out of quota, the runner finalises the turn NORMALLY with empty text, so the chat showed a blank bubble and nothing else. The turn still emits its `chat.assistant.final` (the delegation rail and external asks wait on it) and now also a `chat.error` carrying the exit code and the last stderr lines. Verified by killing a live `claude -p` mid-turn.
+
 ## py-1.35.28 — 2026-09-21
 
 - **REL2 — auto-update was dead across the fleet and nothing said so.** The bundle is one flat namespace: `jobs.py` (shipped in py-1.35.26) defines a YAML helper `def _q(v)` that landed after `crypto_ed25519.py`'s `_q = 2**255 - 19` and rebound the Ed25519 field prime to a function. `ed25519_verify` raised TypeError, caught it, returned False — so every key-pinned daemon from py-1.35.26 on refused every release with "signature does not verify against the pinned release key", while each source file looked perfect. Helper renamed to `_yaml_quote`. **A daemon already on py-1.35.26/.27 cannot self-update to this fix — it must be replaced manually (copy `daemon.py` + `daemon.py.sig` into `.meshkore/scripts/` and restart).**

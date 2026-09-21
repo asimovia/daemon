@@ -360,6 +360,39 @@ class RunnerLoopMixin:
                     )
                 except Exception as e:
                     _log(f"auto-archive of {self.conv} failed: {e}")
+        # REL1 — an EMPTY reply is the failure the operator actually hits:
+        # the CLI was killed, ran out of quota, crashed after the last tool
+        # call. The turn still finalises (consumers — the delegation rail,
+        # external asks — wait on that final), but an empty bubble tells the
+        # person waiting nothing at all. Say what happened, in the thread,
+        # with the exit code and whatever the process put on stderr.
+        if not (cleaned_text or "").strip():
+            why = "the process produced no output"
+            if exit_code not in (None, 0):
+                why = f"the process exited with code {exit_code}"
+            tail = [t for t in (getattr(self, "_stderr_tail", None) or []) if t][-2:]
+            detail = (" · " + " / ".join(tail)[:300]) if tail else ""
+            try:
+                self.hub.broadcast(
+                    _append_timeline(
+                        self.paths,
+                        {
+                            "type": "chat.error",
+                            "conv": self.conv,
+                            "author": self.identity,
+                            "reason": "empty-reply",
+                            "stream_id": self.stream_id,
+                            "text": (
+                                f"The turn ended with no reply — {why}{detail}."
+                                " Resend to try again; if it keeps happening,"
+                                " check the client/model on this agent."
+                            ),
+                        },
+                    )
+                )
+            except Exception as e:  # noqa: BLE001 — never fail a turn over this
+                _log(f"chat.error emit failed for {self.conv}: {e}")
+
         # REL1 — one structured line per finished turn, so turn health is
         # measurable instead of anecdotal: `.meshkore/.runtime/debug.jsonl`
         # (and the cockpit's debug stream) now carry every turn's client,

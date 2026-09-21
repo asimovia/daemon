@@ -271,6 +271,17 @@ class RunnerSpawnMixin:
             except Exception:
                 continue
             if line:
+                # REL1 — keep the tail so an empty/failed turn can say WHY in
+                # the chat instead of leaving the operator with a blank reply
+                # and a log line they will never read.
+                try:
+                    tail = getattr(self, "_stderr_tail", None)
+                    if tail is None:
+                        tail = self._stderr_tail = []
+                    tail.append(line)
+                    del tail[:-5]
+                except Exception:  # noqa: BLE001
+                    pass
                 _log(
                     f"{getattr(self, '_driver_id', 'claude-code')}({self.conv}) stderr: {line}"
                 )
