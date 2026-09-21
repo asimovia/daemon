@@ -1,3 +1,7 @@
+## py-1.36.1 — 2026-09-21
+
+- ATM20 — system agents renamed to Architect and Orchestrator (`team.py` + `agent_prompts/_roadmap_architect.py`, renames only; briefing goldens refreshed). ORC0 — the reaper stops crying wolf on a turn that already answered.
+
 ## py-1.36.0 — 2026-09-21
 
 - **TMR1 — creating a team member from the cockpit was impossible.** `POST /team` derived the member id from a `id` field the New-member dialog never sends, so EVERY create the form ever made answered `400 {"error": "id must match ^[a-z][a-z0-9-]{1,31}$"}`. The daemon now mints the id from the member's NAME (`"SEO writer"` → `seo-writer`, accents folded) and uniquifies it (`developer-2`), so a second member with the same name is a legitimate thing to ask for instead of a 409. `_normalise_payload` also stopped dropping `owns`/`never`/`delegates_to` — a member created through the API used to be born outside the delegation contract, invisible in every other member's catalog.
