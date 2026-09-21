@@ -56,26 +56,32 @@ import daemon as d  # type: ignore[import-not-found]  # noqa: E402
 # Regenerated 2026-06-28 after the FC-2 centralized-daemon routing block was
 # added to the universal briefing (X-MeshKore-Project header + no per-project
 # daemon) and the architect SOP's dispatch step.
+# Regenerated 2026-09-21 for py-1.35.27 (REL1): the briefing gained a
+# short "long-running processes → jobs" block (agents had no idea the jobs
+# control plane existed) and the integrity section is now capped at 6 items
+# / 2.4k chars — it was rendering 228k chars (~57k tokens, 70% of every
+# turn's prompt) on this cluster, because each broken-initiative hint
+# embedded the whole initiative-id list.
 BRIEFING_GOLDEN_EMPTY = {
-    "audit": "1a806a89422b5bc794b28597e9c5755febb062756398e1788b73bf3d5d564419",
-    "custom": "840174b551c077424026c621049a32a2d5b53caf78aa8bd41262753a3de020d3",
-    "db": "ea3a4d6bc57ed0f21953ecf2fae4293bdc9f4689741e9a4e676e424bd254842b",
-    "deploy": "c84070110f371dc25fbe5c4ecbfeded43ad47562ebd43a6e82c8a13c42fcfe0d",
-    "docs": "78d26aace287dffb76930091f8463b468e3456760a8da8c7b162648a05fb0add",
-    "review": "823386f266aafc4261c95276f007d2ad5ecc4a3af39d90c7c731b314a8c3cece",
-    "roadmap-architect": "83e953000fde396e2cc9a577ad98b2202c1f2632ed8d945a46b7b7ab9d1952ae",
-    "testing": "86fe77b3e6311319f07cf2449c1f7e64ca5a6986e53747d3a6457a46ad9216f5",
+    "audit": "d65c3ac5fa7390b12e61ff4c6068be9cd3e6e611a78be31c3ea28b58f54f79ca",
+    "custom": "551ecb8c1f9a11c4d818bad6bb026cd306d348c40f3886553121d9f7f51dbf22",
+    "db": "c3a9c594feb455b6526b41f611689042883a475820d3c94d085849f7891422ca",
+    "deploy": "bef22043268f1a011dc56088c5e465bb9d119c12efaaef04410b4c494cbce658",
+    "docs": "35e66a80c0252abe6693af2cee19cfd0875ac5e0ab67f30321e6e1343be39d0e",
+    "review": "1091b16007b56706cf576d8ae0d0fe06c4678cf504a2867c9f7f7f4eed52f4d7",
+    "roadmap-architect": "9ab8b54c7ff9b042c5cec64552a2030f982ac011f426c76f467164fef241763d",
+    "testing": "fad601d6ec779b881239a40912550dc940837e51c2e350490a7b181ed95a5790",
 }
 
 BRIEFING_GOLDEN_POPULATED = {
-    "audit": "97411171aa27447587f5f12c203690a3d3864b42f731512e0bb474232f8d2102",
-    "custom": "db1c46f5143853efadd64498012311a60779cdc4b693dba6bc420145f7ac5369",
-    "db": "a8b7831f385e7f36f80ed6446c416834fe6788ca2c75f55ab5c52f38952758a1",
-    "deploy": "9ddf67330493f4c4ace56e4a40d9a4530885cda38e9b083e343ae67a6625d57f",
-    "docs": "b35dd97702d4add0b4f2171b99b9d036117dfee28a8e9bea00bc11e74d98730e",
-    "review": "bdcb1246925158dc563814e277c56c699f88da7ebb75a78c1a25efdb392180a1",
-    "roadmap-architect": "e964593b9cedb0bc86a29c6eeab0166a2690b61ec51cc0605346b1821f125544",
-    "testing": "91aec26d02a946793ea9737580dc2f042541c45bff546bf3f79f51fc9d2b98fa",
+    "audit": "2eac4e1d92d8507d8989aa516b46b6ca80a9c183a15be6de33036fb8211286f1",
+    "custom": "b1e7fcd0bbefffbef61d37b4b38b51a83a7898d03f7c5ec991a8f3cbe991ff0b",
+    "db": "7f1c6e22a794a299fa388f41e24799cd9211866772e62cc16642dde6ab752a7f",
+    "deploy": "6671b08aecc1d57a57fc9e065c2a0dfc8449655396380693ace76d4debc757f5",
+    "docs": "939cf391cde0812d4bb7749bf644e070953eb8b057909e1d9e1e365d3bff006d",
+    "review": "6d8ace925cd7641828bd59eeb71ed2db60f12b19114d13878c97b7c015f5d346",
+    "roadmap-architect": "ddf7dadbf756af9115782964214bb79b8c3c716de8a455ef50f67261fc9389a1",
+    "testing": "ed8ce74d1412188a1655dfa5fccec166d889429a95b04d5cbcf06f309a481baa",
 }
 
 AGENT_KEYS_GOLDEN = [

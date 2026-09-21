@@ -277,6 +277,11 @@ class ChatReadMixin:
             "chat.assistant",
             "chat.assistant.final",
             "chat.cancelled",
+            # REL1 — a turn that died is part of the conversation the
+            # operator needs to read back. Without it here the notice
+            # vanished on the next reload and the thread looked, once
+            # again, like the agent had simply ignored the message.
+            "chat.error",
         )
         # Gather candidates across files in arbitrary order, then sort.
         all_events: List[Dict[str, Any]] = []

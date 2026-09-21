@@ -360,6 +360,35 @@ class RunnerLoopMixin:
                     )
                 except Exception as e:
                     _log(f"auto-archive of {self.conv} failed: {e}")
+        # REL1 — one structured line per finished turn, so turn health is
+        # measurable instead of anecdotal: `.meshkore/.runtime/debug.jsonl`
+        # (and the cockpit's debug stream) now carry every turn's client,
+        # duration, output size and whether it produced anything at all.
+        # "A veces no contesta" was impossible to quantify before this.
+        try:
+            started = getattr(self, "_started_at", None)
+            secs = int(time.time() - started) if started else None
+            _debug_emit(
+                "chat-turn.done",
+                msg=(
+                    f"turn {self.conv} · {getattr(self, 'client', None) or 'claude-code'}"
+                    f" · {secs if secs is not None else '?'}s"
+                    f" · {len(final_text or '')}ch"
+                ),
+                lvl="info" if (final_text or "").strip() else "warn",
+                conv=self.conv,
+                data={
+                    "client": getattr(self, "client", None) or "claude-code",
+                    "provider": getattr(self, "provider", None) or "anthropic",
+                    "model": getattr(self, "model", None),
+                    "secs": secs,
+                    "chars": len(final_text or ""),
+                    "empty": not (final_text or "").strip(),
+                    "stream_id": self.stream_id,
+                },
+            )
+        except Exception:  # noqa: BLE001 — observability never fails a turn
+            pass
         self.done.set()
 
     # TR1 (py-1.21.1) — re-spawn budget for transport-class API errors.

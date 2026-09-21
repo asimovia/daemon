@@ -1,3 +1,10 @@
+## py-1.35.27 — 2026-09-21
+
+- REL1 (reliability): a turn that dies now SAYS SO in the chat. The session reaper emits `chat.error` {conv, reason, text} — persisted to the timeline, returned by `GET /chat/conv/<id>/messages`, broadcast on the WS — for both reap paths (subprocess exited without a final, 30-minute hard timeout). Before this a dead turn was a daemon log line and a `conv.activity` live=false; the operator just saw an agent that never answered.
+- REL1 (prompt diet): the per-turn briefing dropped from ~313-331k chars to ~87-105k on this cluster (~57k tokens saved per turn, every agent). `_section_integrity` is capped at 6 items / 2.4k chars with a per-kind tally, and `integritycheck` no longer embeds the full initiative-id list in EVERY broken-reference hint (61 violations × ~3.7k chars = 228k chars of duplicated text in every prompt).
+- REL1 (jobs are discoverable by agents): new `## Long-running processes → jobs` briefing section — the jobs control plane (JL-1) shipped with no mention anywhere in the prompt, so agents had no way to know a long-running process could outlive their turn. Names the endpoints and lists what is running right now.
+- REL1 (observability): one `chat-turn.done` debug event per finished turn with client/provider/model, duration, output chars and an `empty` flag, so turn health is measurable instead of anecdotal.
+
 ## py-1.35.26 — 2026-09-20
 
 - JL-6: jobs registry + bookmarks section (JL-1/JL-4) — persistent jobs with start/stop/restart/delete exposed over the daemon API, plus the bookmarks section backing the cockpit's Links/Bookmarks tabs.

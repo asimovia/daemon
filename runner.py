@@ -219,6 +219,8 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
             # briefing must state it, not a per-project file that adopted
             # projects never get (which fell back to a dead 5570).
             daemon_port=getattr(self.daemon, "port", None) if self.daemon else None,
+            # REL1 — lets the briefing name the jobs that are running now.
+            daemon=self.daemon,
         ).build()
 
     def cancel(self) -> None:

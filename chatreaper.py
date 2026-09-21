@@ -10,13 +10,24 @@ import time
 from typing import TYPE_CHECKING
 
 from sweeper import ProjectSweeper
-from utils import _debug_emit, _log
+from utils import _append_timeline, _debug_emit, _log
 
 if TYPE_CHECKING:
     pass
 
 
 class ChatSessionReaper(ProjectSweeper):
+    """Sweeps sessions whose turn died, and — REL1 — SAYS SO IN THE CHAT.
+
+    Operator report 2026-09-21: "le he dicho arranca y no contesta, no
+    tenemos fiabilidad". A reaped turn used to be invisible to the person
+    who was waiting for it: a line in the daemon log, a `conv.activity`
+    with live=false, and a thread that simply never answered. Every
+    reason we reap for is now also a `chat.error` event — persisted to
+    the timeline like any other chat event (so it survives a reload) and
+    broadcast, so the cockpit prints it in the thread where the operator
+    is actually looking."""
+
     NAME = "chat-reaper"
     TICK_SECS = 30
     # Grace before we declare a session stuck even if the subprocess
@@ -43,11 +54,43 @@ class ChatSessionReaper(ProjectSweeper):
         # never idle-flushed, so the conv looks dead forever).
         self._sweep("tick")
 
+    def _emit_chat_error(self, conv: str, *, reason: str, text: str) -> None:
+        """One `chat.error` into the conv, persisted + broadcast.
+
+        Deliberately its own event type, not a `chat.assistant.final`:
+        the briefing's history section only reads user/assistant events,
+        so a failure notice never becomes something the next turn has to
+        read as if the agent had said it."""
+        try:
+            self.daemon.hub.broadcast(
+                _append_timeline(
+                    self.daemon.paths,
+                    {
+                        "type": "chat.error",
+                        "conv": conv,
+                        "author": getattr(self.daemon, "identity", "daemon"),
+                        "reason": reason,
+                        "text": text,
+                    },
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — never break the sweep
+            _log(f"chat-reaper: chat.error emit failed for {conv}: {e}")
+
     def _sweep(self, source: str) -> None:
         # Phase 1: subprocess-died-without-done sweep.
         reaped = self.daemon.chat_sessions.reap_dead()
         for conv, reason in reaped:
             _log(f"chat-reaper: reaped conv={conv} reason={reason} source={source}")
+            self._emit_chat_error(
+                conv,
+                reason=reason,
+                text=(
+                    "The turn ended without a reply — the CLI process"
+                    f" exited before answering ({reason}). Nothing was lost"
+                    " on the daemon side: resend the message to try again."
+                ),
+            )
             _debug_emit(
                 "chat-session.reaped",
                 msg=f"reaped {conv} ({reason})",
@@ -92,6 +135,16 @@ class ChatSessionReaper(ProjectSweeper):
                     "source": source,
                     "runtime_secs": int(now - started_at),
                 },
+            )
+            self._emit_chat_error(
+                conv,
+                reason="hard-timeout",
+                text=(
+                    "The turn was cancelled after"
+                    f" {int(now - started_at) // 60} minutes without"
+                    " finishing — the process was alive but going nowhere."
+                    " Resend, or split the work into smaller turns."
+                ),
             )
             try:
                 self.daemon.chat_sessions.cancel(conv)

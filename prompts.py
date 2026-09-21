@@ -187,6 +187,7 @@ class BriefingPipeline:
         agent_id: Optional[str] = None,
         member_body: Optional[str] = None,
         daemon_port: Optional[int] = None,
+        daemon: Any = None,
     ):
         self.paths = paths
         self.cluster = cluster
@@ -197,6 +198,10 @@ class BriefingPipeline:
         # one written, so the read fell back to a hardcoded 5570 and every agent
         # probed a dead port ("daemon down" false alarm, field 2026-07-09).
         self.daemon_port = daemon_port
+        # REL1 — optional back-ref, used only to report which jobs are
+        # running right now. Never required: every non-dispatch caller
+        # (tests, tooling) constructs the pipeline without it.
+        self.daemon = daemon
         self.identity = identity
         self.conv = conv
         self.user_text = user_text
@@ -245,6 +250,7 @@ class BriefingPipeline:
             self._section_member(),
             self._section_team(),
             self._section_core_rules(),
+            self._section_jobs(),
             self._section_agent_focus(),
             self._section_agent_redirect(),
             self._section_agent_memory(),
@@ -1158,19 +1164,93 @@ class BriefingPipeline:
         # Source 3: this turn's user_text.
         return len(self.user_text or "")
 
+    def _section_jobs(self) -> str:
+        """REL1 — tell every agent that background jobs exist.
+
+        The operator's report (2026-09-21): an agent was asked to start a
+        long-running process, the process was not running, and nothing in
+        the cockpit said so. Part of that is this: the jobs control plane
+        (JL-1) shipped with no mention anywhere in the briefing, so an
+        agent's only option was to run the thing inside its own turn —
+        where it dies with the turn. Short on purpose: the full contract
+        is discoverable from `GET /jobs`."""
+        base = self._base_url()
+        running = []
+        try:
+            reg = getattr(self.daemon, "jobs_registry", None)
+            if reg is not None:
+                for j in reg.list():
+                    if str(j.get("status") or "") == "running":
+                        running.append(str(j.get("id") or "?"))
+        except Exception:
+            running = []
+        lines = [
+            "## Long-running processes → jobs (never your own turn)",
+            "",
+            "A dev server, a watcher, a training loop, a tunnel: start it as"
+            " a JOB and the daemon owns it as its own child, so it survives"
+            " your turn, the browser and you. Anything you start inside your"
+            " turn dies with the turn — that is the bug, not the fallback.",
+            "",
+            f"- start:   `POST {base}/jobs` "
+            '`{"id":"gen-loop","name":"Generator","command":"make run",'
+            '"cwd":"<abs path>","port":8791}`',
+            f"- list:    `GET {base}/jobs` · stop / start / restart:"
+            f" `POST {base}/jobs/<id>/{{stop,start,restart}}`",
+            "- The operator sees every job (and its log) in the cockpit's"
+            " Jobs tab, per project. Say the job id in your reply.",
+        ]
+        if running:
+            lines.append(f"- running right now: {', '.join(running[:8])}")
+        return "\n".join(lines)
+
+    def _base_url(self) -> str:
+        """The daemon base URL as the briefing must state it. Same
+        resolution the other sections do inline (live port → per-project
+        port file → 5570), in one place."""
+        port = self.daemon_port
+        if not port:
+            try:
+                port = int(self.paths.port_file.read_text().strip())
+            except (OSError, ValueError):
+                port = 5570
+        return _daemon_base_url(port)
+
+    # REL1 — how many integrity items may reach a briefing, and how much
+    # room they get. Measured 2026-09-21 on this cluster: 67 violations
+    # rendered 228,800 chars — ~57k tokens, 70% of EVERY turn's prompt, on
+    # every agent, forever (it grows with the roadmap). The hints are a
+    # nice-to-have nudge; they were crowding out the actual work. The
+    # agent is told the full count and where to get the rest.
+    INTEGRITY_MAX_ITEMS = 6
+    INTEGRITY_MAX_CHARS = 2400
+
     def _section_integrity(self) -> str:
         violations = self.integrity.check()
         if not violations:
             return ""
+        by_kind: Dict[str, int] = {}
+        for v in violations:
+            by_kind[str(v.get("kind", "unknown"))] = (
+                by_kind.get(str(v.get("kind", "unknown")), 0) + 1
+            )
+        tally = ", ".join(f"{k}×{n}" for k, n in sorted(by_kind.items()))
+        shown = violations[: self.INTEGRITY_MAX_ITEMS]
         lines = [
             "## Integrity hints (please fix as part of this turn)",
             "",
-            f"State-integrity check found {len(violations)} issue(s) you",
-            "can resolve quickly. They are NOT blocking — proceed with the",
-            "user's request first, then fix as you go.",
+            f"State-integrity check found {len(violations)} issue(s) ({tally}).",
+            "They are NOT blocking — proceed with the user's request first,"
+            " then fix as you go.",
+            (
+                f"Showing the first {len(shown)};"
+                " the rest are the same kinds — the tally above is the whole picture."
+                if len(shown) < len(violations)
+                else ""
+            ),
             "",
         ]
-        for v in violations:
+        for v in shown:
             kind = v.get("kind", "unknown")
             fix = v.get("fix", "(no fix suggested)")
             if kind == "module_not_declared":
@@ -1206,7 +1286,10 @@ class BriefingPipeline:
                 lines.append(f"- **Coverage matrix has {n} unresolved row(s)** — {fix}")
             else:
                 lines.append(f"- **{kind}** — {fix}")
-        return "\n".join(lines)
+        out = "\n".join(line for line in lines if line != "")
+        if len(out) > self.INTEGRITY_MAX_CHARS:
+            out = out[: self.INTEGRITY_MAX_CHARS] + "\n- … (truncated)"
+        return out
 
     def _section_cockpit_context(self) -> str:
         if not self.context_docs:

@@ -176,7 +176,7 @@ class StateIntegrityChecker:
                             " `.meshkore/roadmap/initiatives/`. Either create"
                             " the initiative file or update the task's"
                             " `initiative:` frontmatter to an existing id"
-                            f" (current: {sorted(initiative_ids)})."
+                            " (the ids live in that folder)."
                         ),
                     }
                 )
