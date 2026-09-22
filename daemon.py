@@ -86,6 +86,7 @@ from registry import ProjectRegistry  # noqa: E402 — DC-2: project registry
 from globalledger import GlobalLedger  # noqa: E402 — DC-3: machine-global ledger
 from projectsapi import ProjectsMixin  # noqa: E402 — DC-5: /projects API
 from remotectl import RemoteControlMixin  # noqa: E402 — CPL-2: machine remote-control token
+from roadmapqueue import RoadmapQueueMixin  # noqa: E402 — ORC2: the execution queue
 from bootstrap import (  # noqa: E402,F401 — re-exported for main()/Daemon + tests
     _detect_identity,
     _ensure_token,
@@ -261,6 +262,7 @@ class Daemon(
     WallsMixin,
     ProjectsMixin,
     RemoteControlMixin,
+    RoadmapQueueMixin,
 ):
     def __init__(
         self, paths: Paths, identity: Optional[str], requested_port: Optional[int]

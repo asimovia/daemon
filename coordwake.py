@@ -279,10 +279,15 @@ class WakeMixin:
             )
         else:
             continuation = (
-                "Continue the roadmap pass: apply the verdict, mark "
-                "the originating task done/blocked accordingly, then dispatch "
-                "the next wave (or emit the end-of-pass summary if everything "
-                "actionable is shipped or blocked)."
+                "Continue the roadmap pass: apply the verdict and mark the "
+                "originating task done/blocked. **Then re-read the "
+                "`## Execution queue` section of your briefing before "
+                "choosing what to dispatch** — it is rebuilt from live state "
+                "for this turn, and the task you just finished may have made "
+                "an EARLIER queue position ready. Dispatch the first "
+                "`READY NOW` entry from the top of that list, whichever "
+                "initiative it belongs to (or emit the end-of-pass summary "
+                "if nothing anywhere is ready)."
             )
         report_block = self._format_report_block(child_report)
         wake_text = (

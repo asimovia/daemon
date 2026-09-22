@@ -328,6 +328,11 @@ def route_post(self, daemon):  # noqa: N802
     if p == "/agents":
         return self._json(*daemon.agent_create(self._read_json_body()))
 
+    # ORC2 — replace the execution queue (the operator's staged order).
+    # Body: {"initiatives": ["<id>", …]}. Authed like every other write.
+    if p == "/roadmap/queue":
+        return self._json(*daemon.roadmap_queue_set_http(self._read_json_body()))
+
     # Initiative `agent-team` — ATM5: free text → structured member draft
     # (read-only, LLM-backed). Checked BEFORE /team create so the more
     # specific path wins.

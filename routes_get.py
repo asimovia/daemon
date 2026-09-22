@@ -42,6 +42,7 @@ PUBLIC_GET_EXACT = frozenset(
         # project state + roadmap — painted before the operator has a token
         "/state",
         "/roadmap/live",
+        "/roadmap/queue",  # ORC2 — ordered initiative ids, same class as /state
         "/agents",
         "/clients",
         "/projects",
@@ -175,6 +176,11 @@ def route_get(self, daemon):  # noqa: N802
     # working RIGHT NOW — independent of the conv.* WS path (which can be missed
     # after a reconnect / project switch). Authoritative: derived from the live
     # ChatSessions + conv_meta for THIS project (routed by X-MeshKore-Project).
+    # ORC2 (orchestrator-that-plans) — the execution queue as SERVER state.
+    # Anonymous read like /state and /roadmap/live: it is roadmap-shaped
+    # intent, carries no secret, and the cockpit paints it before unlock.
+    if p == "/roadmap/queue":
+        return self._json(*daemon.roadmap_queue_get_http())
     if p == "/roadmap/live":
         tasks = []
         try:

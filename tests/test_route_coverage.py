@@ -229,6 +229,11 @@ EXERCISE = [
     ("GET", "/remote/token", True, {("==", "/remote/token")}),
     ("POST", "/remote/token/rotate", True, {("==", "/remote/token/rotate")}),
     ("DELETE", "/remote/token", True, {("==", "/remote/token")}),
+    # ── ORC2 (orchestrator-that-plans) — the execution queue ──
+    # GET is public (same class as /state); POST {} → 400 (initiatives must
+    # be a list). Both prove wired.
+    ("GET", "/roadmap/queue", False, {("==", "/roadmap/queue")}),
+    ("POST", "/roadmap/queue", True, {("==", "/roadmap/queue")}),
     # ── agent-team (ATM9/ATM5) — /team surface ──
     # GET no-auth (read-only, like /agents); GET /team/<id> unknown → 404
     # resource (not the no-handler fall-through). POST /team {} → 400 (model

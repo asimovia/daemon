@@ -65,6 +65,12 @@ import daemon as d  # type: ignore[import-not-found]  # noqa: E402
 # Regenerated 2026-09-21 for ATM20: the roadmap-architect prompt's visible
 # label/role is now "Orchestrator" (ids unchanged), so ONLY that agent
 # type's hash shifts, on BOTH fixtures.
+# Regenerated 2026-09-22 for ORC1/ORC3 (orchestrator-that-plans): the
+# Orchestrator's briefing gained `## Execution queue` (server-side queue +
+# per-task readiness) and `## Your team` (the roster it dispatches into),
+# and its SOP now orders by readiness instead of a remembered scope list.
+# Both sections are roadmap-architect-only — every other agent type's hash
+# is unchanged, which is exactly what this golden is for.
 BRIEFING_GOLDEN_EMPTY = {
     "audit": "d65c3ac5fa7390b12e61ff4c6068be9cd3e6e611a78be31c3ea28b58f54f79ca",
     "custom": "551ecb8c1f9a11c4d818bad6bb026cd306d348c40f3886553121d9f7f51dbf22",
@@ -72,7 +78,7 @@ BRIEFING_GOLDEN_EMPTY = {
     "deploy": "bef22043268f1a011dc56088c5e465bb9d119c12efaaef04410b4c494cbce658",
     "docs": "35e66a80c0252abe6693af2cee19cfd0875ac5e0ab67f30321e6e1343be39d0e",
     "review": "1091b16007b56706cf576d8ae0d0fe06c4678cf504a2867c9f7f7f4eed52f4d7",
-    "roadmap-architect": "fc3ddc763becd0d3f396526cd7cbfc9794c2f63382df2d7056d648a5f07c788a",
+    "roadmap-architect": "9b37e3f68a0b32753bb62d53a82c9f1b110669165f06b927cf88eaacfc301edc",
     "testing": "fad601d6ec779b881239a40912550dc940837e51c2e350490a7b181ed95a5790",
 }
 
@@ -83,7 +89,7 @@ BRIEFING_GOLDEN_POPULATED = {
     "deploy": "6671b08aecc1d57a57fc9e065c2a0dfc8449655396380693ace76d4debc757f5",
     "docs": "939cf391cde0812d4bb7749bf644e070953eb8b057909e1d9e1e365d3bff006d",
     "review": "6d8ace925cd7641828bd59eeb71ed2db60f12b19114d13878c97b7c015f5d346",
-    "roadmap-architect": "13f2dfffffd65316ab08bd893c64073f90372d3fa4710c948e967c569a77dea5",
+    "roadmap-architect": "1e9560427d907e4422d7c7be7ee62f03da3a26fcd8d24803285ef2ae7b4d616c",
     "testing": "ed8ce74d1412188a1655dfa5fccec166d889429a95b04d5cbcf06f309a481baa",
 }
 

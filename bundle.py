@@ -82,6 +82,7 @@ MODULES = [
     "cron.py",
     "cronsched.py",
     "jobs.py",  # jobs-and-links (JL-1) — JobsRegistry; deps: registries (_PollingRegistry/_emit_scalar), cron (_curated_path_entries), fsatomic, paths, utils
+    "roadmapqueue.py",  # ORC2 (orchestrator-that-plans) — server-side execution queue; deps: fsatomic, utils, paths
     "agent_prompts",  # package folder — see _expand_module()
     "agent_types.py",
     "integrity.py",

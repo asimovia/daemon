@@ -249,11 +249,24 @@ class BriefingPipeline:
             # no .meshkore/context/ tree yet.
             self._section_project_context(),
             self._section_role(),
+            # ORC3 — the two SYSTEM agents have a boundary the operator must
+            # be able to rely on whatever their member card says (cards are
+            # operator prose and we never rewrite them). Injected by the
+            # daemon so it reaches clusters seeded long before this rule.
+            self._section_system_role(),
             self._section_member(),
             self._section_team(),
             self._section_core_rules(),
             self._section_jobs(),
             self._section_agent_focus(),
+            # ORC1/ORC3 (orchestrator-that-plans) — the Orchestrator's SOP
+            # is above; these two are the STATE it executes against, rebuilt
+            # every turn: the operator's queue with per-task readiness, and
+            # the roster it may dispatch to. Before this the roadmap reached
+            # it as three count lines and the team as nothing at all, so its
+            # only model of both was its own past narration.
+            self._section_execution_queue(),
+            self._section_orchestrator_team(),
             self._section_agent_redirect(),
             self._section_agent_memory(),
             self._section_cluster_snapshot(),
@@ -815,6 +828,270 @@ class BriefingPipeline:
             parts.append(boundary)
         parts += [when, how, child_duties if pos["parent"] else root_duties]
         return "\n\n".join(parts)
+
+    def _section_system_role(self) -> str:
+        """ORC3 — the Architect's boundary, stated by the daemon.
+
+        The cluster has exactly two system agents. The Orchestrator gets
+        its boundary from its own SOP (`agent_type: roadmap-architect`);
+        the Architect is an ordinary `custom` agent bound to the
+        `architect-master` member, so without this its only boundary is
+        whatever its member card happens to say — and cards are operator
+        prose that the daemon must never rewrite.
+
+        Shown ONLY on the coordinator conv. A worker that happens to be
+        bound to the same member (there is none by construction — it is a
+        singleton) would still be a worker."""
+        from teamsvc import COORDINATOR_CONV
+
+        if self.conv != COORDINATOR_CONV:
+            return ""
+        return (
+            "## You are a SYSTEM agent — the Architect\n\n"
+            "This cluster has two system agents and you are one of them. "
+            "Your half is **the project**: its context, its roadmap, its "
+            "priorities and what the plan means. The other half — running "
+            "the plan — belongs to the **Orchestrator**.\n\n"
+            "- You own `.meshkore/context/` and `.meshkore/roadmap/`: "
+            "initiatives, tasks, their order and their dependencies. "
+            "Writing and re-ordering them IS your work.\n"
+            "- **You do not write product code.** Not a fix, not a "
+            "one-liner. Code changes are tasks, and tasks are executed by "
+            "team members through the Orchestrator, so that every change "
+            "arrives with a task, an owner, a commit and a trail. You may "
+            "read anything in the repository — reading is how you keep the "
+            "plan honest.\n"
+            "- You do not dispatch workers yourself when a queue exists: "
+            "you stage the work and let the Orchestrator run it. Hand-offs "
+            "for one-off investigations are fine.\n\n"
+            "When the operator asks you for code, the answer is a task on "
+            "the roadmap plus (if they want it now) a hand-off — never a "
+            "patch typed by you."
+        )
+
+    # ── ORC1/ORC3: what the Orchestrator executes against ─────────────
+    #
+    # Both sections are roadmap-architect-only. Every other agent type gets
+    # "" — a coder has no business being handed the queue, and the sections
+    # are not free (they are rebuilt per turn from live state).
+
+    #: Caps. The queue section must stay a glance, not a document: past
+    #: this the agent starts skimming, which is the failure we are fixing.
+    QUEUE_MAX_INITIATIVES = 12
+    QUEUE_MAX_TASKS_PER_LINE = 8
+
+    def _roadmap_snapshot(self) -> Dict[str, Any]:
+        """Initiatives + tasks as the daemon already computes them for the
+        cockpit. Empty dict when this pipeline has no daemon back-ref (tests,
+        tooling) — every caller degrades to an empty section."""
+        daemon = getattr(self, "daemon", None)
+        if daemon is None:
+            return {}
+        try:
+            return daemon.state_manager.state() or {}
+        except Exception:  # noqa: BLE001 — a briefing must never fail on state
+            return {}
+
+    @staticmethod
+    def _task_readiness(
+        task: Dict[str, Any], status_by_id: Dict[str, str]
+    ) -> Tuple[str, List[str]]:
+        """(state, blockers) for one task.
+
+        `resolved`  — done/cancelled, nothing to dispatch.
+        `waiting`   — its `depends_on` upstreams are not all done.
+        `blocked`   — an agent marked it blocked; needs a decision, not a slot.
+        `ready`     — dispatchable right now.
+
+        This is the whole point of ORC1: readiness is a FUNCTION of current
+        state, so a wake that finishes an upstream flips a task from waiting
+        to ready without anybody having to remember it did."""
+        status = str(task.get("status") or "").strip().lower()
+        if status in ("done", "cancelled"):
+            return "resolved", []
+        waiting = [
+            str(dep)
+            for dep in (task.get("depends_on") or [])
+            if str(status_by_id.get(str(dep), "")).lower() != "done"
+        ]
+        if waiting:
+            return "waiting", waiting
+        if status == "blocked":
+            return "blocked", []
+        return "ready", []
+
+    def _section_execution_queue(self) -> str:
+        if self.agent_type != "roadmap-architect":
+            return ""
+        daemon = getattr(self, "daemon", None)
+        if daemon is None:
+            return ""
+        try:
+            queued = list(daemon.roadmap_queue_ids() or [])
+        except Exception:  # noqa: BLE001
+            queued = []
+        snap = self._roadmap_snapshot()
+        inits = {str(i.get("id")): i for i in (snap.get("initiatives") or [])}
+        tasks = (snap.get("roadmap") or {}).get("tasks") or []
+        status_by_id = {str(t.get("id")): str(t.get("status") or "") for t in tasks}
+        by_init: Dict[str, List[Dict[str, Any]]] = {}
+        for t in tasks:
+            iid = str(t.get("initiative") or "")
+            if iid:
+                by_init.setdefault(iid, []).append(t)
+
+        head = (
+            "## Execution queue — server state, not your memory\n\n"
+            "This is the operator's staged order, read fresh from the daemon "
+            "on EVERY turn (`GET /roadmap/queue`). The cockpit's **Run queue** "
+            'button and the operator typing *"run the queue"* mean exactly '
+            "this list — there is no other queue and nothing here comes from "
+            "what you remember saying earlier."
+        )
+        if not queued:
+            return (
+                head + "\n\n**The queue is empty.** Nothing is staged. Do not invent "
+                "a scope from the roadmap: say the queue is empty, name the "
+                "active initiatives you can see, and ask the operator which to "
+                "stage (or to press Run queue). Then end your turn."
+            )
+
+        lines: List[str] = []
+        ready_total = 0
+        for pos, iid in enumerate(queued[: self.QUEUE_MAX_INITIATIVES], start=1):
+            it = inits.get(iid) or {}
+            kids = by_init.get(iid, [])
+            buckets: Dict[str, List[str]] = {
+                "ready": [],
+                "waiting": [],
+                "blocked": [],
+            }
+            waits: Dict[str, List[str]] = {}
+            done = 0
+            for t in kids:
+                state, blockers = self._task_readiness(t, status_by_id)
+                tid = str(t.get("id"))
+                if state == "resolved":
+                    done += 1
+                    continue
+                buckets[state].append(tid)
+                if blockers:
+                    waits[tid] = blockers
+            ready_total += len(buckets["ready"])
+            title = str(it.get("title") or iid)
+            status = str(it.get("status") or "unknown")
+            lines.append(
+                f"{pos}. `{iid}` — {title} · {status} · {len(kids)} task(s): "
+                f"{done} done · {len(buckets['ready'])} ready · "
+                f"{len(buckets['waiting'])} waiting · {len(buckets['blocked'])} blocked"
+            )
+            if buckets["ready"]:
+                shown = buckets["ready"][: self.QUEUE_MAX_TASKS_PER_LINE]
+                more = len(buckets["ready"]) - len(shown)
+                lines.append(
+                    "   READY NOW → "
+                    + ", ".join(f"`{t}`" for t in shown)
+                    + (f" (+{more} more)" if more > 0 else "")
+                )
+            if buckets["waiting"]:
+                shown = buckets["waiting"][: self.QUEUE_MAX_TASKS_PER_LINE]
+                lines.append(
+                    "   WAITING   → "
+                    + ", ".join(
+                        f"`{t}` (needs "
+                        + ", ".join(f"`{d}`" for d in waits.get(t, []))
+                        + ")"
+                        for t in shown
+                    )
+                )
+            if buckets["blocked"]:
+                shown = buckets["blocked"][: self.QUEUE_MAX_TASKS_PER_LINE]
+                lines.append(
+                    "   BLOCKED   → "
+                    + ", ".join(f"`{t}`" for t in shown)
+                    + " — marked blocked by an agent: these need a DECISION "
+                    "(unblock, re-scope, or hand to the operator), not a slot."
+                )
+        if len(queued) > self.QUEUE_MAX_INITIATIVES:
+            lines.append(
+                f"…and {len(queued) - self.QUEUE_MAX_INITIATIVES} more queued "
+                "initiative(s) below these."
+            )
+
+        rule = (
+            "### How to read this\n\n"
+            "- **The next task you dispatch is the first `READY NOW` entry, "
+            "reading this list from the top.** Not the next one in the "
+            "initiative you happen to be inside.\n"
+            "- A finished turn can make an EARLIER position ready again — that "
+            "is the normal case, not an exception. Re-read this section on "
+            "every wake and go back. **A blocked initiative is not a closed "
+            "one**: it is waiting for exactly the upstream your last subagent "
+            "may have just finished.\n"
+            "- `WAITING` tasks are not yours to dispatch: the daemon refuses "
+            "them (409 `task-dependencies-not-done`). Do not retry them.\n"
+            "- Never reorder the queue silently. If the order is wrong — "
+            "shipping before the thing being shipped works, a gate that says "
+            "NO-GO — say so in ONE line, name the swap you would make, and "
+            "keep going with what is ready. The operator owns the order.\n"
+            "- You do not add, split or rewrite roadmap items. If work is "
+            "missing, name it and let the Architect put it on the roadmap.\n"
+            f"- Right now: **{ready_total} task(s) are dispatchable** across "
+            f"{len(queued)} queued initiative(s)."
+        )
+        return head + "\n\n" + "\n".join(lines) + "\n\n" + rule
+
+    def _section_orchestrator_team(self) -> str:
+        """ORC3 — the roster the Orchestrator dispatches INTO.
+
+        It used to dispatch by `agent_type` alone, which names a prompt
+        baseline, not a person: the member cards (their CLI, model, effort
+        and standing instructions) never applied, and every `work-*` conv on
+        2026-09-21 ran daemon defaults. The operator curating a six-member
+        team had no effect on anything."""
+        if self.agent_type != "roadmap-architect":
+            return ""
+        try:
+            from team import TeamStore
+
+            roster = TeamStore(self.paths).team_list()
+        except Exception:  # noqa: BLE001 — no roster, no section
+            return ""
+        rows = []
+        for m in roster:
+            mid = str(m.get("id") or "")
+            if not mid or str(m.get("kind") or "") == "singleton":
+                # Singletons are the system agents (you are one of them).
+                continue
+            engine = str(m.get("client") or "claude-code")
+            model = str(m.get("model") or "").strip() or "CLI default"
+            owns = str(m.get("owns") or "").strip()
+            rows.append(
+                f"- `{mid}` · {m.get('name') or mid} — {owns} [{engine} · {model}]"
+            )
+        if not rows:
+            return (
+                "## Your team\n\n"
+                "**This project has no delegable members** — only system "
+                "agents. Dispatch with `agent_type` alone; every subagent "
+                "will run the daemon defaults. Tell the operator once: a "
+                "member card is what gives a worker its CLI, model and "
+                "standing instructions."
+            )
+        return (
+            "## Your team — who you dispatch INTO\n\n"
+            + "\n".join(rows)
+            + "\n\nPut the member id on the dispatch body: "
+            '`{"conv": "work-<init>-<task>-<stamp>", "member": "<id>", '
+            '"text": "…", "initiative_id": "…", "task_id": "…", '
+            '"parent_conv": "<your conv>"}`. The daemon then runs that turn '
+            "with the member's CLI, model, effort and init prompt, and the "
+            "cockpit shows the work under that member's name. Omit it and you "
+            "get an anonymous agent on daemon defaults — which is what the "
+            "operator curated the roster to stop.\n\n"
+            "Choose by the `owns` line, not by the name. One member can hold "
+            "several of your dispatches; they are separate conversations."
+        )
 
     def _section_core_rules(self) -> str:
         # SINGLE source of truth: the live daemon port the runner injected.

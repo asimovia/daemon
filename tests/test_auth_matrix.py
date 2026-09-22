@@ -76,6 +76,11 @@ ANONYMOUS_OK = {
     ("GET", "/state"),
     ("GET", "/state/cluster"),
     ("GET", "/roadmap/live"),
+    # ORC2 — the execution queue: ordered initiative ids, the same class of
+    # content as /state (which already publishes every initiative and task).
+    # It carries no secret and the cockpit paints the queue wall before the
+    # operator pastes a token. WRITING it is gated (POST is not listed here).
+    ("GET", "/roadmap/queue"),
     ("GET", "/agents"),
     ("GET", "/clients"),
     ("GET", "/storage/usage"),
