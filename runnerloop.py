@@ -51,6 +51,11 @@ class RunnerLoopMixin:
             if not line:
                 continue
             for ev in driver.parse_stream_line(line):
+                # LT-1 — every parsed event is proof of life. Stamped
+                # before any of the per-kind handling so even an event we
+                # end up dropping (an empty delta, a buffered anchor head)
+                # still counts as the process moving.
+                self._last_progress_at = time.monotonic()
                 if isinstance(ev, TextDelta):
                     delta = ev.text
                     if not delta:
@@ -86,6 +91,11 @@ class RunnerLoopMixin:
                         )
                 elif isinstance(ev, ToolUse):
                     self.tool_calls_count += 1
+                    # LT-2 — remember what we are blocked in and since
+                    # when. This is the only place that knows; the reaper
+                    # and the cockpit both read it from here.
+                    self._open_tool = ev.name or "tool"
+                    self._open_tool_at = time.monotonic()
                     # py-1.5.0 — Persist tool.use to timeline so the
                     # cockpit can replay full turn detail after a reload
                     # or a daemon restart. Previously broadcast-only,
@@ -105,6 +115,8 @@ class RunnerLoopMixin:
                         )
                     )
                 elif isinstance(ev, ToolResult):
+                    self._open_tool = None
+                    self._open_tool_at = None
                     # py-1.5.0 — Persist tool.result too (was
                     # broadcast-only). Pair-matched to a tool.use
                     # via stream_id in the cockpit.
@@ -366,7 +378,15 @@ class RunnerLoopMixin:
         # external asks — wait on that final), but an empty bubble tells the
         # person waiting nothing at all. Say what happened, in the thread,
         # with the exit code and whatever the process put on stderr.
-        if not (cleaned_text or "").strip():
+        # LT-1 — unless the reaper already killed it and SAID SO. A
+        # hard-timeout cancel is SIGTERM to the process group, so the
+        # child exits 143 and lands here 0.35 s after the reaper's own
+        # notice: the operator got two alarming, unrelated-looking
+        # errors for one event. The reaper's message is the accurate
+        # one (it knows WHY), so this one stands down.
+        if not (cleaned_text or "").strip() and not getattr(
+            self, "_reaped_reason", None
+        ):
             why = "the process produced no output"
             if exit_code not in (None, 0):
                 why = f"the process exited with code {exit_code}"

@@ -27,6 +27,7 @@ shadowed in ``dist/daemon.py`` by daemon.py's real definitions
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import _log  # DM7 — real helpers, no more shadow stubs
@@ -157,6 +158,30 @@ class ChatSessions:
                 "tool_calls_count": int(getattr(runner, "tool_calls_count", 0) or 0),
                 "deltas_seen": int(getattr(runner, "deltas_seen", 0) or 0),
             }
+            # LT-2 — the same live numbers the reaper broadcasts as
+            # `conv.progress`, so a cockpit that just connected (or came
+            # back from a reload) can say what the turn is doing without
+            # waiting up to 30 s for the next tick.
+            mono = time.monotonic()
+            last_progress = getattr(runner, "_last_progress_at", None)
+            open_tool = getattr(runner, "_open_tool", None)
+            open_tool_at = getattr(runner, "_open_tool_at", None)
+            # `_started_at` is WALL clock (time.time, set at spawn);
+            # `_last_progress_at` is MONOTONIC. Different bases on purpose
+            # — elapsed is a fact about the world, idle is a measurement
+            # that must not move when the clock does — so never subtract
+            # one from the other.
+            started_wall = getattr(runner, "_started_at", None)
+            current_turn["idle_secs"] = (
+                int(mono - last_progress) if last_progress else None
+            )
+            current_turn["elapsed_secs"] = (
+                int(time.time() - started_wall) if started_wall else None
+            )
+            current_turn["tool"] = open_tool
+            current_turn["tool_secs"] = (
+                int(mono - open_tool_at) if open_tool and open_tool_at else None
+            )
         queue: List[Dict[str, Any]] = [
             {"text": t, "id": f"q_{i}", "queued_at": queued_at}
             for i, t in enumerate(pending)

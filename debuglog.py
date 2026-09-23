@@ -34,7 +34,13 @@ class DebugLog:
     even if the log disk is full or read-only."""
 
     MAX_BYTES = 5 * 1024 * 1024  # 5 MB
-    RETAIN_SECS = 30 * 60  # 30 min
+    # LT-4 — 30 minutes was too short to diagnose anything that happened
+    # while nobody was watching. A turn was killed at 02:00 and the
+    # operator asked about it at 09:47: by then every debug event behind
+    # it had been trimmed, and the only surviving evidence was the raw
+    # daemon stdout. The byte cap still dominates on a busy day, so this
+    # costs nothing there and buys a night's history on a quiet one.
+    RETAIN_SECS = 12 * 60 * 60  # 12 h
     TRIM_CHECK_EVERY = 50  # check size every N appends, not every time
 
     def __init__(self, path: "Path") -> None:

@@ -147,6 +147,26 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         self.started_at = _iso_now()
         self.deltas_seen = 0
         self.tool_calls_count = 0
+        # LT-1 (long-turns) — PROGRESS, not duration, is what decides
+        # whether a turn is alive. `_last_progress_at` is bumped by the
+        # reader loop on every delta / tool.use / tool.result; the reaper
+        # reads it instead of `_started_at`, which used to kill any turn
+        # at 30 minutes flat no matter how hard it was working.
+        # Monotonic: a clock change must not make a turn look stuck.
+        self._last_progress_at = time.monotonic()
+        # The tool the turn is blocked in right now, if any: (name, since).
+        # A `Bash` that runs a 4-hour training script emits tool.use and
+        # then NOTHING until it returns, so "no stream events" alone can
+        # never mean "stuck" — this is how the reaper tells a long tool
+        # apart from a dead process, and how the cockpit can say what the
+        # agent is actually doing instead of rotating fake verbs.
+        self._open_tool: Optional[str] = None
+        self._open_tool_at: Optional[float] = None
+        # Set by ChatSessionReaper before it cancels, so the reader loop
+        # does not ALSO post its "exited with code 143" notice: one kill
+        # must produce one message, not two (observed 2026-09-23, jev-
+        # clone, 0.35 s apart).
+        self._reaped_reason: Optional[str] = None
         # LAL2 (py-1.12.32) — anchor protocol head buffering. The
         # subprocess's first delta is held in `_head_buffer` until we
         # either see a newline (decide if it's an anchor marker line)
