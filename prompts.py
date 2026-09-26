@@ -346,19 +346,43 @@ class BriefingPipeline:
         map_lines: List[str] = []
         pinned: List[str] = []
 
+        # GA-4 — the branches this conv's MEMBER asked for. A declared
+        # branch pins itself and everything under it, so `context: [deploy]`
+        # on the deployer card gives that agent the whole deploy subtree in
+        # full while every other agent still sees it as one line in the map.
+        #
+        # It ADDS to the project's default pinned set rather than replacing
+        # it: those 8-ish nodes are what the project decided EVERY agent must
+        # know (what this thing is, what it is not), and an agent that has to
+        # deploy but does not know what it is deploying is worse off, not
+        # more focused.
+        declared = set(self.member_context())
+        want: set = set()
+        if declared:
+
+            def mark(nid: str) -> None:
+                want.add(nid)
+                for c in children.get(nid, []):
+                    mark(c)
+
+            for nid in declared:
+                if nid in by_id:
+                    mark(nid)
+
         def walk(nid: str, depth: int) -> None:
             n = by_id[nid]
             title = str(n["title"]).strip()
             desc = str(n.get("desc") or "").strip()
             load = str(n.get("load") or "skeleton").strip()
+            is_pinned = load == "pinned" or nid in want
             indent = "  " * depth
-            line = f"{indent}{'★ ' if load == 'pinned' else ''}{title}"
+            line = f"{indent}{'★ ' if is_pinned else ''}{title}"
             if desc:
                 line += f" — {desc}"
-            if load != "pinned" and isinstance(n.get("src"), str) and n["src"].strip():
+            if not is_pinned and isinstance(n.get("src"), str) and n["src"].strip():
                 line += f"  → GET /knowledge/{nid}"
             map_lines.append(line)
-            if load == "pinned":
+            if is_pinned:
                 b = read_body(n.get("src"))
                 if b:
                     pinned.append(f"[{title}]\n{b}")
@@ -603,22 +627,31 @@ class BriefingPipeline:
         return 3
 
     def _section_team(self) -> str:
-        """HD-3/HD-9/HD-11 (hierarchical-delegation) — `## Your team`.
+        """GA-3 (`generic-agents`) — `## Your team`: the roster as a catalog
+        of things this agent can DO, with exactly two verbs.
 
-        Four things an agent needs and could not previously know: WHO is in
-        the catalog and what each is for (`owns`), WHEN handing off is right
-        (the three triggers + this member's own `never` line), HOW to do it
-        (one call, then end the turn), and what a child owes its parent (the
-        anchor it inherits, the report, the commit trailers, who writes the
-        diary entry).
+        What this replaces: a 200-line section that quoted an authored
+        delegation contract (`owns` / `never` / `delegates_to`) and spent
+        most of its length on rules about when handing off was permitted.
+        It read like a permissions system, it needed three hand-maintained
+        fields per member to say anything at all, and it offered exactly
+        one move — spawn another session — for every situation.
 
-        Skipped for the roadmap-architect (its SOP already dispatches waves
-        and reads `[architect-wake]`; two delegation doctrines would
-        contradict each other) and for service agents that are leaves by
-        design. A conv at max depth keeps the reporting half and loses the
-        delegating half."""
-        if self.agent_type not in ("custom", None):
-            return ""
+        The two verbs now:
+
+          * **become** — adopt a teammate's profile for the next turn. No
+            new session, no new row in the operator's rail, no report to
+            wait for. This is the right move most of the time and it did
+            not exist before, which is why the old section had to argue so
+            hard about when NOT to delegate.
+          * **delegate** — the existing rail (HD-3): the member's own
+            session does the work, appears in the rail, reports back, and
+            the daemon wakes this agent when it does. For work that should
+            run in parallel, or that belongs to somebody else's judgement.
+
+        The catalog line is DERIVED (title + the first real sentence of the
+        member's prompt), so adding a teammate is writing a card and
+        nothing else."""
         try:
             from team import TeamStore
 
@@ -640,211 +673,207 @@ class BriefingPipeline:
         me = pos.get("member") or ""
 
         def _one_line(m: Dict[str, Any]) -> str:
-            """`owns` is authored for exactly this purpose. Fall back to the
-            first prose line only for a member the operator wrote before the
-            field existed (the daemon backfills the canonical ones on boot)."""
-            owns = str(m.get("owns") or "").strip()
-            if owns:
-                return owns
+            """The member's own first sentence. GA-1 removed the authored
+            `owns` field: a prompt that opens "You own releases and
+            deploys" already says what the member is for, and deriving it
+            means the catalog can never drift from the card."""
             try:
                 body = (store.team_get(str(m.get("id"))).get("body") or "").strip()
             except Exception:  # noqa: BLE001
                 return ""
             for para in body.split("\n\n"):
                 line = " ".join(para.split())
-                if line and not line.startswith("#"):
-                    return (line[:140] + "…") if len(line) > 140 else line
+                if not line or line.startswith("#"):
+                    continue
+                # First SENTENCE, not the first paragraph: cards open with
+                # one-line missions and this is quoted into every spawn.
+                for stop in (". ", "; "):
+                    if stop in line:
+                        line = line.split(stop)[0] + "."
+                        break
+                return (line[:160] + "…") if len(line) > 160 else line
             return ""
 
-        rows, mine = [], None
+        rows = []
         for m in roster:
             mid = str(m.get("id") or "")
-            if not mid:
+            if not mid or mid == me:
                 continue
-            if mid == me:
-                mine = m
-                continue
-            # Singletons are system roles with one instance each — the
-            # architect-master and the orchestrator are never delegation
-            # targets, they are who delegates.
-            if str(m.get("kind") or "") == "singleton":
-                continue
-            rows.append(f"- `{mid}` · {m.get('name') or mid} — {_one_line(m)}")
-
-        anchor_rule = (
-            "1. **Anchor**: you inherit your parent's `(initiative, task)` — it is stated in your brief. "
-            'Emit `⟦anchor⟧ {"i":"<init>","t":"<task>"}` with THOSE ids. Do NOT invent a new initiative or task '
-            "for a step someone delegated to you; that splits one piece of work across two roadmap entries."
-        )
-        report_rule = (
-            "2. **Report**: the LAST line of your final reply MUST be one JSON object on one line:\n\n"
-            '   `⟦report⟧ {"outcome":"success|partial|failed|blocked|no-recipe","commit":"<sha or null>",'
-            '"files":["<path>",…],"tests":"green|red|none","next":"<one line: what remains or why blocked>",'
-            '"for":["rq-…"]}`\n\n'
-            "   `for` lists the request ids this report answers — one, or several when you did them as one piece "
-            "of work. Omit it and the daemon assumes you answered EVERY open request you were holding. The daemon "
-            "strips the line from the chat and posts it to whoever asked. No report = outcome `no-report` = "
-            "counted as a failure. Never claim `success` without a real commit sha."
-        )
-        commit_rule_child = (
-            "3. **Commits**: your trailers are `Agent: <your member id>`, `Model:`, `MeshKore:` — and, because this "
-            "work was delegated, `Parent: <parent member id>@<parent conv>` (Standard §9.1). Name the task id in the "
-            "commit body too, not only in the anchor."
-        )
-        diary_rule_child = (
-            "4. **Diary**: do NOT write a `.meshkore/log/<date>.md` entry for the step you were delegated. Your parent "
-            "writes ONE entry covering the whole unit of work, from your report — otherwise a single feature leaves "
-            "five interleaved fragments. The ONE exception is a durable operation that must be findable by date on its "
-            "own (a release, a deploy, a standard bump): that writes its own entry AND reports."
-        )
-        child_duties = "### What you owe your parent\n\n" + "\n".join(
-            [anchor_rule, report_rule, commit_rule_child, diary_rule_child]
-        )
-        root_duties = (
-            "### What you owe the operator (you are a root — nobody delegated to you)\n\n"
-            "1. **Anchor** this conv to its `(initiative, task)` the usual way (Standard §24); every child you delegate "
-            "inherits it, so the whole unit of work stays on ONE roadmap entry.\n"
-            "2. **No report needed** — you answer the operator directly. Your children owe reports to YOU.\n"
-            "3. **Commits**: `Agent: <your member id>`, `Model:`, `MeshKore:` (no `Parent:` — you have none).\n"
-            "4. **Diary**: YOU write the `.meshkore/log/<date>.md` entry, and it covers the whole unit of work — "
-            "yours AND what your children did, summarised from their reports, naming the members involved and the "
-            "`#<initiative>` / `#<task>`. One entry per unit, not one per agent."
-        )
+            ctx = [str(c) for c in (m.get("context") or [])]
+            ctx_s = f" · knows {', '.join(ctx)}" if ctx else ""
+            rows.append(f"- `{mid}` · {m.get('title') or mid} — {_one_line(m)}{ctx_s}")
+        if not rows:
+            # A one-member team is a legitimate setup, and telling that
+            # agent to look for teammates it does not have is how it ends
+            # up inventing one.
+            return (
+                "## Your team\n\n"
+                "You are the only member of this team. Everything is yours to "
+                "do directly — there is nobody to hand work to, and that is a "
+                "working configuration, not a gap to route around."
+            )
 
         head = (
-            f"## Your team — delegation (you are `{self.conv}`"
-            + (f", member `{me}`" if me else "")
-            + f", depth {pos['depth']} of {pos['max_depth']})"
+            "## Your team\n\n"
+            "These are the other agent profiles defined for this project. Treat "
+            "them as tools you can pick up, not as colleagues you must ask "
+            "permission from."
         )
-        reqs = pos.get("requests") or []
-        if reqs:
-            # HD-12 — the batch is the whole point of a shared session: an
-            # agent that cannot see the other briefs cannot merge them.
-            lines = "\n".join(
-                f"- `{r.get('id')}` from `{r.get('parent_label') or r.get('parent_conv')}`"
-                + (f" · task `{r.get('task_id')}`" if r.get("task_id") else "")
-                + f" — {str(r.get('brief') or '')[:160]}"
-                for r in reqs
-            )
-            head += (
-                f"\n\n### Open requests you are holding ({len(reqs)})\n\n{lines}\n\n"
-                "These came from different agents and are all waiting on you. Read them together before you act: "
-                "where several collapse into ONE piece of work, do it once and name every id in `for`. Where they "
-                "genuinely differ, answer them in the order that wastes least work — you decide, nobody is queueing "
-                "for you. Every id must eventually appear in some report, or the agent that asked waits forever."
-            )
-        elif pos["parent"]:
-            head += (
-                f"\n\nYou were delegated by `{pos['parent']}`. Do the brief you were given and nothing wider; "
-                "report to it, never to the operator."
-            )
-        if pos["depth"] >= pos["max_depth"]:
-            return (
-                head
-                + "\n\n**You are at the maximum delegation depth: you may NOT delegate.** Do the work yourself; "
-                "if part of it needs a role you are not, say so in `next` and report `partial`.\n\n"
-                + child_duties
-            )
+        catalog = "### Catalog\n\n" + "\n".join(rows)
 
-        # TMR2 — the roster is EDITABLE: the operator deletes members. Every
-        # line below that names somebody is filtered through who actually
-        # exists right now, because an agent told to "hand deploys to
-        # `deployer`" on a team with no deployer either stalls or invents a
-        # member id and gets a 400 back.
-        live_ids = {str(m.get("id") or "") for m in roster if m.get("id")}
-        if rows:
-            catalog = "### Catalog — who to hand what to\n\n" + "\n".join(rows)
-        else:
-            catalog = (
-                "### Catalog — who to hand what to\n\n"
-                "**Nobody.** This team has no other member you can delegate to: "
-                "every step of this work is yours, including the ones another "
-                "team would hand to a specialist. Follow the matching runbook in "
-                "`.meshkore/workflows/` and do it yourself."
-            )
-        never = str((mine or {}).get("never") or "").strip()
-        prefers = [
-            str(x)
-            for x in ((mine or {}).get("delegates_to") or [])
-            if str(x) in live_ids and str(x) != me
-        ]
-        boundary = ""
-        if never or prefers:
-            bits = []
-            if never:
-                bits.append(
-                    f"**You must NOT** {never[0].lower() + never[1:]} Hand it to the member that owns it."
-                )
-            if prefers:
-                bits.append(
-                    "You normally hand off to: "
-                    + ", ".join(f"`{x}`" for x in prefers)
-                    + "."
-                )
-            boundary = "### Your own boundary\n\n" + " ".join(bits)
-        # Who owns releases on THIS team, if anyone: the canonical `deployer`,
-        # else whatever member carries the deploy baseline.
-        deployer_id = ""
-        for m in roster:
-            mid_ = str(m.get("id") or "")
-            if not mid_ or mid_ == me:
-                continue
-            if mid_ == "deployer" or str(m.get("agent_type") or "") == "deploy":
-                deployer_id = mid_
-                break
-        rule_two = (
-            f"2. The step needs a PRIVILEGED role: deploys, releases and publishing go to `{deployer_id}` — even if you know how.\n"
-            if deployer_id
-            else "2. There is NO deploy/release member on this team: deploys, releases and publishing are YOURS. Do not delegate them to a member that does not exist — follow the W-runbook (`.meshkore/workflows/`) and run it yourself.\n"
+        become = (
+            "### `become` — take on a profile yourself\n\n"
+            "When the next thing you do is squarely one of theirs and you are "
+            "going to do it now, adopt that profile instead of spawning "
+            "anybody. Say it on its own line:\n\n"
+            "`⟦become⟧ <member id>`\n\n"
+            "Your NEXT turn is briefed as that member: its prompt replaces "
+            "your standing instructions and its context slice is pinned in. "
+            "Nothing else changes — same conv, same thread, same history, no "
+            "new row in the operator's rail, nothing to wait for. Say in one "
+            "line why you are switching, then end the turn.\n\n"
+            "This is the DEFAULT move. Reach for it whenever the work is "
+            "sequential — you are about to deploy, or about to write the "
+            "roadmap, and then carry on."
         )
-        when = (
-            "### Delegate ONLY when one of these holds\n\n"
-            "1. The work crosses into ANOTHER module (a frontend task needs an API change): delegate that half, keep yours.\n"
-            + rule_two
-            + "3. The step is LONG and OPAQUE (a full test run, a deploy pipeline): delegate it so your turn can end instead of blocking.\n\n"
-            "Otherwise do it yourself — a small fix, its test and its commit are ONE agent's job. Never delegate to spread a task "
-            "thin, never delegate a step that is already running, and never delegate just to avoid reading code."
-        )
-        how = (
-            "### How\n\n"
-            f"`POST {base}/chat/delegate` with BOTH headers `Authorization: Bearer <token from .meshkore/credentials/portal-token>` "
+
+        delegate = (
+            "### `delegate` — hand it to their own session\n\n"
+            "Use this when the work should run **beside** yours rather than "
+            "instead of it: it is long and opaque (a full test run, a deploy "
+            "pipeline) and you want your turn to end, it should proceed in "
+            "parallel with something else, or it genuinely needs a second "
+            "pair of eyes on your own work.\n\n"
+            f"`POST {base}/chat/delegate` with BOTH headers "
+            "`Authorization: Bearer <token from .meshkore/credentials/portal-token>` "
             f"and `X-MeshKore-Project: {cluster_id}`. Body:\n\n"
             '```json\n{"parent_conv":"'
             + self.conv
             + '","member":"<id from the catalog>",'
             '"brief":"<what to do, its acceptance, where the relevant code is>"}\n```\n\n'
-            "The brief INHERITS your initiative and task automatically — pass `initiative_id`/`task_id` only to override them. "
-            "It answers `202 {conv, request_id, open_requests, reused}`. **Then END YOUR TURN.** Do not poll, do not sleep. "
-            "When that member reports, the daemon posts a `[delegate-wake]` turn to you naming your request id.\n\n"
-            "**A member is ONE session, not one per errand.** Your brief goes to the session that member ALREADY has — the same "
-            "one every other agent is handing that role to. That is deliberate: it is how three frontend changes become one deploy "
-            "instead of three agents racing in the same working tree. If that member is mid-turn your brief is merged into its "
-            "next turn, so it sees the whole batch at once. You will NOT get a private copy of it, and `reused: true` in the "
-            "response tells you it was already busy with somebody.\n\n"
-            f"Fan-out is capped per requester and depth at {pos['max_depth']}: a 409/429 tells you why — do that part yourself."
+            "The brief INHERITS your initiative and task — pass "
+            "`initiative_id`/`task_id` only to override. It answers "
+            "`202 {conv, request_id, open_requests, reused}`. **Then END YOUR "
+            "TURN.** Do not poll, do not sleep: when that member reports, the "
+            "daemon posts a `[delegate-wake]` turn to you naming your request "
+            "id, and you pick up from there.\n\n"
+            "**A member is ONE session, not one per errand.** Your brief goes "
+            "to the session that member already has — the same one every other "
+            "agent hands that role to. That is deliberate: it is how three "
+            "frontend changes become one deploy instead of three agents racing "
+            "in the same working tree. If it is mid-turn your brief merges "
+            "into its next one, so it sees the whole batch; `reused: true` "
+            "says it was already busy.\n\n"
+            f"Fan-out is capped per requester and at depth {pos['max_depth']}: "
+            "a 409/429 tells you why — do that part yourself."
         )
-        parts = [head, catalog]
-        if boundary:
-            parts.append(boundary)
-        parts += [when, how, child_duties if pos["parent"] else root_duties]
+
+        neither = (
+            "### Or neither\n\n"
+            "Most work is just work. A small fix, its test and its commit are "
+            "ONE agent's job — do them. Never `become` to look thorough and "
+            "never `delegate` to spread a task thin, to avoid reading code, or "
+            "to re-start something already running."
+        )
+
+        parts = [head, catalog, become, delegate, neither]
+        parts.append(self._child_duties() if pos["parent"] else self._root_duties())
         return "\n\n".join(parts)
 
+    def _child_duties(self) -> str:
+        """HD-11 — what an agent that was DELEGATED to owes its parent."""
+        return "### What you owe your parent\n\n" + "\n".join(
+            [
+                "1. **Anchor**: you inherit your parent's `(initiative, task)` — it is stated in your brief. "
+                'Emit `⟦anchor⟧ {"i":"<init>","t":"<task>"}` with THOSE ids. Do NOT invent a new initiative or task '
+                "for a step someone delegated to you; that splits one piece of work across two roadmap entries.",
+                "2. **Report**: the LAST line of your final reply MUST be one JSON object on one line:\n\n"
+                '   `⟦report⟧ {"outcome":"success|partial|failed|blocked|no-recipe","commit":"<sha or null>",'
+                '"files":["<path>",…],"tests":"green|red|none","next":"<one line: what remains or why blocked>",'
+                '"for":["rq-…"]}`\n\n'
+                "   `for` lists the request ids this report answers — one, or several when you did them as one piece "
+                "of work. Omit it and the daemon assumes you answered EVERY open request you were holding. The daemon "
+                "strips the line from the chat and posts it to whoever asked. No report = outcome `no-report` = "
+                "counted as a failure. Never claim `success` without a real commit sha.",
+                "3. **Commits**: your trailers are `Agent: <your member id>`, `Model:`, `MeshKore:` — and, because this "
+                "work was delegated, `Parent: <parent member id>@<parent conv>` (Standard §9.1). Name the task id in the "
+                "commit body too, not only in the anchor.",
+                "4. **Diary**: do NOT write a `.meshkore/log/<date>.md` entry for the step you were delegated. Your parent "
+                "writes ONE entry covering the whole unit of work, from your report — otherwise a single feature leaves "
+                "five interleaved fragments. The ONE exception is a durable operation that must be findable by date on its "
+                "own (a release, a deploy, a standard bump): that writes its own entry AND reports.",
+            ]
+        )
+
+    def _root_duties(self) -> str:
+        """The operator asked YOU, so the whole unit of work is yours to
+        account for — including the parts you handed to someone else."""
+        return (
+            "### You are the root of this work\n\n"
+            "Nobody delegated this to you, so you write the ONE diary entry "
+            "for the whole unit of work in `.meshkore/log/<date>.md` — "
+            "including what teammates did, from their reports. Your commit "
+            "trailers are `Agent:`, `Model:`, `MeshKore:` with no `Parent:`."
+        )
+
+    def bound_member(self) -> str:
+        """GA-2 — the member id this conv is an instance of, or "".
+
+        The axis every system behaviour keys on now. It used to be
+        `agent_type`, an invisible tag nothing in the cockpit could set;
+        the member IS the thing the operator picks, renames and deletes,
+        so anything that treats an agent specially must key on it."""
+        try:
+            return str(self._delegation_position().get("member") or "")
+        except Exception:  # noqa: BLE001 — never break a briefing
+            return ""
+
+    def member_context(self) -> List[str]:
+        """GA-4 — the knowledge branches this conv's member declared.
+
+        Empty for an unbound conv, for a member with no `context:` line,
+        and for any project whose roster predates the field — all of which
+        mean "just the project default", which is what every agent got
+        before this existed."""
+        mid = self.bound_member()
+        if not mid:
+            return []
+        try:
+            from team import TeamStore
+
+            fm = TeamStore(self.paths).team_get(mid).get("frontmatter") or {}
+        except Exception:  # noqa: BLE001 — never break a briefing
+            return []
+        ctx = fm.get("context")
+        if not isinstance(ctx, list):
+            return []
+        return [str(c).strip() for c in ctx if str(c or "").strip()]
+
+    def _is_orchestrator(self) -> bool:
+        """GA-2 — does this conv run the queue?
+
+        `roadmap-orchestrator` is the legacy member id (pre-GA-1 rosters
+        still carry it) and `roadmap-architect` the legacy agent_type, kept
+        so a project that has not been migrated keeps its Orchestrator
+        working through the upgrade."""
+        if self.bound_member() in ("orchestrator", "roadmap-orchestrator"):
+            return True
+        return self.agent_type == "roadmap-architect"
+
     def _section_system_role(self) -> str:
-        """ORC3 — the Architect's boundary, stated by the daemon.
+        """ORC3/GA-2 — the Architect's boundary, stated by the daemon.
 
-        The cluster has exactly two system agents. The Orchestrator gets
-        its boundary from its own SOP (`agent_type: roadmap-architect`);
-        the Architect is an ordinary `custom` agent bound to the
-        `architect-master` member, so without this its only boundary is
-        whatever its member card happens to say — and cards are operator
-        prose that the daemon must never rewrite.
+        Member cards are operator prose and the daemon must never rewrite
+        them, so the one rule the product depends on — the Architect plans
+        and does not write product code — is injected rather than authored.
+        That way it holds on clusters seeded long before the rule, and on a
+        card the operator has rephrased.
 
-        Shown ONLY on the coordinator conv. A worker that happens to be
-        bound to the same member (there is none by construction — it is a
-        singleton) would still be a worker."""
-        from teamsvc import COORDINATOR_CONV
-
-        if self.conv != COORDINATOR_CONV:
+        GA-2 — keyed on the bound MEMBER (`architect`), not on the
+        coordinator conv id and not on an agent_type. The operator can open
+        a second Architect session, rename the member, or delete it
+        entirely; all three used to give different answers."""
+        if self.bound_member() not in ("architect", "architect-master"):
             return ""
         return (
             "## You are a SYSTEM agent — the Architect\n\n"
@@ -871,9 +900,13 @@ class BriefingPipeline:
 
     # ── ORC1/ORC3: what the Orchestrator executes against ─────────────
     #
-    # Both sections are roadmap-architect-only. Every other agent type gets
-    # "" — a coder has no business being handed the queue, and the sections
-    # are not free (they are rebuilt per turn from live state).
+    # Both sections are for the member `orchestrator` only. Every other
+    # agent gets "" — a coder has no business being handed the queue, and
+    # the sections are not free (rebuilt per turn from live state).
+    #
+    # GA-2 — the gate used to be `agent_type == "roadmap-architect"`, a tag
+    # set at dispatch and invisible everywhere else. Now it is the member,
+    # which is what the operator actually sees in the roster.
 
     #: Caps. The queue section must stay a glance, not a document: past
     #: this the agent starts skimming, which is the failure we are fixing.
@@ -921,7 +954,7 @@ class BriefingPipeline:
         return "ready", []
 
     def _section_execution_queue(self) -> str:
-        if self.agent_type != "roadmap-architect":
+        if not self._is_orchestrator():
             return ""
         daemon = getattr(self, "daemon", None)
         if daemon is None:
@@ -1049,7 +1082,7 @@ class BriefingPipeline:
         and standing instructions) never applied, and every `work-*` conv on
         2026-09-21 ran daemon defaults. The operator curating a six-member
         team had no effect on anything."""
-        if self.agent_type != "roadmap-architect":
+        if not self._is_orchestrator():
             return ""
         try:
             from team import TeamStore

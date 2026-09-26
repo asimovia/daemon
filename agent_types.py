@@ -1,7 +1,25 @@
 """agent_types.py — agent-type resolution: manifest + normalise + slug-implied.
 
-Extracted from prompts.py (daemon-architecture-v2 Phase 3d). Verbatim move;
-imported back where used."""
+Extracted from prompts.py (daemon-architecture-v2 Phase 3d).
+
+GA-2 (`generic-agents`) — `agent_type` is no longer a specialisation axis:
+every agent runs the one generic role and what makes it a deployer is its
+team card. What survives here is a TAG, and only two values mean anything:
+
+  * `custom`           — an agent. The default and the fallback.
+  * `roadmap-architect`— the Orchestrator's conv shape. Not a prompt any
+                         more (its SOP lives on its member card), but still
+                         load-bearing plumbing: `coordwake` reads it to
+                         decide that this parent gets the `[architect-wake]`
+                         continuation instead of the generic delegate-wake.
+
+The known set is declared HERE rather than derived from `AGENT_PROMPTS`.
+It used to be `t in AGENT_PROMPTS`, which was fine while the registry had
+eight entries and became a silent bug the moment it had one: collapsing
+the prompts made `roadmap-architect` "unknown", so the Orchestrator
+stopped receiving its own wake shape and nothing failed loudly. The tag
+vocabulary and the prompt registry are different things and are now
+written down as different things."""
 
 from __future__ import annotations
 
@@ -34,12 +52,19 @@ def _agent_manifest(agent_type: str) -> Dict[str, str]:
     }
 
 
+#: The tag vocabulary. See the module docstring for why this is not
+#: `AGENT_PROMPTS.keys()`. A sidecar written by an older daemon can still
+#: say `deploy` or `testing`; those normalise to `custom`, which is what
+#: they now are.
+KNOWN_AGENT_TYPES = frozenset({"custom", "roadmap-architect"})
+
+
 def _agent_type_normalised(t: Optional[str]) -> str:
     """Return a known agent_type, defaulting to 'custom' if missing/unknown."""
     if not t:
         return "custom"
     t = str(t).strip().lower()
-    return t if t in AGENT_PROMPTS else "custom"
+    return t if t in KNOWN_AGENT_TYPES else "custom"
 
 
 def _agent_type_from_conv_slug(conv: str) -> Optional[str]:
@@ -62,15 +87,9 @@ def _agent_type_from_conv_slug(conv: str) -> Optional[str]:
     Returns None for slugs with no implied type."""
     if not conv:
         return None
-    for prefix, implied in (
-        ("roadmap-architect-", "roadmap-architect"),
-        ("deploy-", "deploy"),
-        ("db-", "db"),
-        ("testing-", "testing"),
-        ("audit-", "audit"),
-        ("docs-", "docs"),
-        ("review-", "review"),
-    ):
-        if conv.startswith(prefix) and implied in AGENT_PROMPTS:
-            return implied
+    # GA-2 — one prefix left. The six service prefixes (`deploy-`, `db-`,
+    # `testing-`, `audit-`, `docs-`, `review-`) implied agent types that no
+    # longer exist; a conv named `deploy-fix` is just an agent.
+    if conv.startswith("roadmap-architect-"):
+        return "roadmap-architect"
     return None

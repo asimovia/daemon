@@ -190,6 +190,15 @@ class RunnerLoopMixin:
             except Exception as e:
                 _log(f"role memory append failed: {e}")
         self._emit_final(cleaned_text)
+        # GA-3 — apply `⟦become⟧` AFTER the final lands. Rebinding before
+        # would change the profile out from under the turn that asked for
+        # it, and the operator would see the new identity on a message the
+        # old one wrote.
+        if self.become and self.daemon is not None:
+            try:
+                self.daemon._apply_become(self.conv, self.become)
+            except Exception as e:  # noqa: BLE001 — never fail a turn over this
+                _log(f"become: applying {self.become!r} on {self.conv} failed: {e}")
         # CU1 (py-1.13.3) — Broadcast token usage + cost AFTER the
         # final lands. Cockpit ingests via `chat.usage` and updates
         # `chatStore.state.convs[conv].usage` so the operator sees

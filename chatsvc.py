@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from prompts import _agent_type_normalised
+from team import ARCHITECT_IDS, resolve_system_member
 from teamsvc import COORDINATOR_CONV
 from utils import _debug_emit, _iso_now, _log
 
@@ -126,8 +127,12 @@ class ChatMixin:
         # whole first session while its member card said something else.
         if not member and conv == COORDINATOR_CONV:
             try:
-                if self.team_store.exists("architect-master"):
-                    member = "architect-master"
+                # GA-1 — whichever Architect id this roster actually has
+                # (`architect` on a team seeded now, `architect-master` on
+                # one seeded before the rename), or "" if the operator
+                # deleted the card — which is allowed: the master chat then
+                # runs unbound, like any agent opened by hand.
+                member = resolve_system_member(self.team_store, ARCHITECT_IDS) or None
             except Exception:  # noqa: BLE001 — never block a turn on the roster
                 member = None
         # DM-CLI-18 — general singleton auto-bind. A dispatch carrying only

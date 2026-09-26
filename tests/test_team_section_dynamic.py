@@ -1,16 +1,16 @@
-"""test_team_section_dynamic.py — TMR2: the delegation briefing follows the
-roster the operator actually has.
+"""test_team_section_dynamic.py — the team catalog follows the live roster.
 
-The `## Your team` section is what an agent reads to decide who to hand a
-step to. The operator deletes members ("por simplificar me gustaría poder
-borrarlos"), so every name in that section has to come from the live roster:
+TMR2 asked for this because the operator deletes members ("por simplificar
+me gustaría poder borrarlos") and the briefing kept quoting the ones that
+were gone. GA-3 made it structural: the catalog is DERIVED from the roster
+on every spawn — the title, and the first sentence of the member's own
+prompt — so there is no authored `owns` / `delegates_to` graph left to go
+stale. Deleting a member removes it from everyone's catalog by
+construction, which is the property these tests pin.
 
-- a `delegates_to` entry pointing at a deleted member must not be quoted
-  back as "you normally hand off to …",
-- the privileged-role rule must not send deploys to a `deployer` that does
-  not exist — on a team without one, the agent IS the deployer,
-- a roster with nobody else must say so plainly instead of printing an
-  empty catalog.
+Also pinned here: the two verbs (`become` / `delegate`) are both offered,
+and a one-member team is told it is one rather than shown an empty list to
+route around.
 """
 
 from __future__ import annotations
@@ -31,9 +31,11 @@ def _roster(root: Path, **members: dict) -> None:
 
     store = TeamStore(_P())
     for mid, fm in members.items():
-        payload = {"id": mid, "model": "opus", "body": f"{mid} profile\n"}
+        # GA-3 — the catalog line is the first SENTENCE of the prompt, so
+        # the body is what a test controls, not an `owns` field.
+        payload = {"id": mid, "model": "opus", "body": f"{mid} profile.\n"}
         payload.update(fm)
-        store.team_create(payload, today="2026-09-21")
+        store.team_create(payload, today="2026-09-26")
 
 
 def _section(root: Path, conv: str) -> str:
@@ -49,52 +51,79 @@ def _section(root: Path, conv: str) -> str:
     return bp._section_team()
 
 
-def test_deleted_member_is_not_quoted_as_a_handoff(
+def test_only_live_members_are_in_the_catalog(
     cluster: Callable[[str], Path],
 ) -> None:
+    """The regression TMR2 was opened for, now impossible by construction:
+    there is no authored list of teammates to fall out of date."""
     root = cluster("empty")
-    # `developer` still lists a deployer that the operator deleted.
     _roster(
         root,
-        developer={
-            "delegates_to": ["deployer", "tester"],
-            "owns": "Any coding task.",
-        },
-        tester={"owns": "Verification against a running system."},
+        developer={"body": "Implements things.\n"},
+        tester={"body": "Verification against a running system.\n"},
     )
     out = _section(root, "developer-1")
     assert "`tester`" in out
     assert "`deployer`" not in out
 
 
-def test_without_a_deployer_the_agent_owns_the_release(
+def test_the_catalog_line_comes_from_the_members_own_prompt(
     cluster: Callable[[str], Path],
 ) -> None:
-    root = cluster("empty")
-    _roster(root, developer={"owns": "Any coding task."})
-    out = _section(root, "developer-1")
-    assert "NO deploy/release member" in out
-    assert "deploys, releases and publishing go to" not in out
-
-
-def test_with_a_deployer_the_rule_names_it(cluster: Callable[[str], Path]) -> None:
+    """GA-1 removed `owns`. A card that opens with one sentence saying what
+    it is for already carries that line — deriving it means the catalog
+    cannot describe a member differently from the member itself."""
     root = cluster("empty")
     _roster(
         root,
-        developer={"owns": "Any coding task."},
-        shipper={"agent_type": "deploy", "owns": "Releases."},
+        deployer={"body": "You own releases and deploys. Nobody else runs them.\n"},
     )
     out = _section(root, "developer-1")
-    assert "publishing go to `shipper`" in out
+    assert "You own releases and deploys." in out
+    # The FIRST sentence only — the rest of the card is not every other
+    # agent's business and this text is quoted into every spawn.
+    assert "Nobody else runs them" not in out
+
+
+def test_context_slice_is_advertised_so_routing_can_use_it(
+    cluster: Callable[[str], Path],
+) -> None:
+    """GA-4 — "who knows about deploys" is the question an agent is
+    actually asking when it reads this list."""
+    root = cluster("empty")
+    _roster(root, deployer={"context": ["deploy", "workflows"]})
+    out = _section(root, "developer-1")
+    assert "knows deploy, workflows" in out
+
+
+def test_both_verbs_are_offered(cluster: Callable[[str], Path]) -> None:
+    """GA-3 — `become` is the half that did not exist. Without it the only
+    way to act on the catalog was to spawn another session, which is why
+    the old section spent most of its length arguing against doing that."""
+    root = cluster("empty")
+    _roster(root, deployer={"body": "You own releases.\n"})
+    out = _section(root, "developer-1")
+    assert "⟦become⟧" in out
+    assert "/chat/delegate" in out
+    # And doing it yourself stays a legitimate answer.
+    assert "Most work is just work." in out
 
 
 def test_a_team_of_one_says_so(cluster: Callable[[str], Path]) -> None:
+    """An agent told to look for teammates it does not have is how it ends
+    up inventing one."""
     root = cluster("empty")
-    _roster(root, developer={"owns": "Any coding task."})
-    # The conv is bound to nobody, so `developer` is still a catalog row;
-    # a roster whose only member is the caller is the empty case.
-    out = _section(root, "solo-1")
-    assert "`developer`" in out
+    _roster(root, developer={"body": "Implements things.\n"})
+    import json
+
+    paths = d.Paths(root)
+    paths.runtime.mkdir(parents=True, exist_ok=True)
+    (paths.runtime / "conv_meta.json").write_text(
+        json.dumps({"developer-1": {"member": "developer"}})
+    )
+    out = _section(root, "developer-1")
+    assert "only member of this team" in out
+    assert "### Catalog" not in out
 
 
 # ── TMR3 · an edited profile reaches a session that is already open ────

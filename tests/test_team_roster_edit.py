@@ -143,29 +143,28 @@ def test_duplicate_copies_the_card_but_not_the_dangerous_fields(
             "exposure": "external",
             "client": "muse",
             "model": "muse-spark-1.3-contributor",
-            "owns": "Holds the whole picture.",
-            "delegates_to": ["developer"],
-            "refs": [".meshkore/context/overview.md"],
+            "context": ["project", "architecture"],
             "body": "# Master\n\nStanding instructions.\n",
         },
-        today="2026-09-21",
+        today="2026-09-26",
     )
     code, copy = d.team_duplicate_http("architect-master")
     assert code == 201
     fm = copy["frontmatter"]
     assert fm["id"] == "architect-master-copy"
-    assert fm["name"] == "Architect Master (duplicate)"
-    # Copied verbatim.
+    assert fm["title"] == "Architect Master (duplicate)"
+    # Copied verbatim — engine, knowledge slice and the operator's prose.
     assert fm["client"] == "muse"
     assert fm["model"] == "muse-spark-1.3-contributor"
-    assert fm["delegates_to"] == ["developer"]
-    assert fm["refs"] == [".meshkore/context/overview.md"]
+    assert fm["context"] == ["project", "architecture"]
     assert copy["body"].strip().endswith("Standing instructions.")
-    # NOT copied: the twin would fight for the singleton slot, be
-    # undeletable, and inherit an external surface nobody asked for.
-    assert fm["kind"] == "profile"
-    assert fm["required"] is False
+    # NOT copied: minting an external token for a copy nobody has thought
+    # about widens the attack surface silently, so the twin is internal.
     assert fm["exposure"] == "internal"
+    # GA-1 — `kind` / `required` are accepted on input and dropped; the
+    # copy is an ordinary profile because every member is.
+    assert "kind" not in fm
+    assert "required" not in fm
     assert any(e["type"] == "team.created" for e in d.hub.events)
 
 
@@ -184,22 +183,22 @@ def test_duplicate_unknown_member_is_404(tmp_path: Path) -> None:
 # ── TMR2 · delete closes the circle ────────────────────────────────────
 
 
-def test_delete_strips_the_member_from_everyone_elses_delegates_to(
-    tmp_path: Path,
-) -> None:
+def test_delete_removes_the_member_from_every_catalog(tmp_path: Path) -> None:
+    """TMR2 wanted "deleting the deployer means nobody is told to call one".
+
+    GA-1 got there by deleting the mechanism instead of maintaining it: the
+    catalog is derived from the live roster at spawn, so there is no
+    `delegates_to` graph to rewire and nothing that can be left stale.
+    `rewired_members` stays in the response as a permanently empty list —
+    an older cockpit reads it, and an absent field renders its delete
+    notice as a failure."""
     d = _Daemon(tmp_path)
-    for mid, dt in (("deployer", []), ("developer", ["deployer", "tester"])):
-        d.team_store.team_create(
-            {"id": mid, "model": "opus", "delegates_to": dt}, today="2026-09-21"
-        )
+    for mid in ("deployer", "developer"):
+        d.team_store.team_create({"id": mid, "model": "opus"}, today="2026-09-26")
     code, body = d.team_delete_http("deployer")
     assert code == 200
-    assert body["rewired_members"] == ["developer"]
-    left = d.team_store.team_get("developer")["frontmatter"]["delegates_to"]
-    assert left == ["tester"]
-    assert any(
-        e["type"] == "team.updated" and e["id"] == "developer" for e in d.hub.events
-    )
+    assert body["rewired_members"] == []
+    assert d.team_store.ids() == ["developer"]
 
 
 def test_delete_unbinds_its_live_convs_but_keeps_their_engine(
@@ -221,13 +220,18 @@ def test_delete_unbinds_its_live_convs_but_keeps_their_engine(
     assert meta["c2"]["member"] == "other"
 
 
-def test_required_member_is_still_undeletable(tmp_path: Path) -> None:
+def test_no_member_is_undeletable(tmp_path: Path) -> None:
+    """GA-1 — `required: true` protected the two system singletons. A member
+    is a profile now: deleting the Architect card removes a profile, not a
+    capability, and an operator who wants a team of three is not doing
+    anything wrong. The field is accepted on input and ignored."""
     d = _Daemon(tmp_path)
     d.team_store.team_create(
         {"id": "boss", "kind": "singleton", "required": True, "model": "opus"},
-        today="2026-09-21",
+        today="2026-09-26",
     )
-    assert d.team_delete_http("boss")[0] == 409
+    assert d.team_delete_http("boss")[0] == 200
+    assert d.team_store.ids() == []
 
 
 # ── TMR3 · a save says where it landed ─────────────────────────────────

@@ -9,7 +9,7 @@ That is only visible through the real registry + the X-MeshKore-Project route,
 which is why it survived four cockpit-side fixes.
 
 Covered end-to-end over HTTP:
-  1. the coordinator conv of a non-boot project resolves architect-master,
+  1. the coordinator conv of a non-boot project resolves the architect member,
   2. /chat/snapshot reports its engine (what the chat header reads),
   3. saving the member's engine moves that conv, permanently and for everyone.
 """
@@ -53,10 +53,10 @@ def test_second_project_master_chat_follows_its_member_card(
     b_id = r.json()["id"]
     hb = _headers(daemon, b_id)
 
-    # The scaffold seeds the default roster, architect-master included.
+    # The scaffold seeds the default roster, the architect included.
     r = _patch(
         daemon,
-        "/team/architect-master",
+        "/team/architect",
         hb,
         {"client": "muse", "model": "muse-spark-1.3-contributor"},
     )
@@ -75,13 +75,13 @@ def test_second_project_master_chat_follows_its_member_card(
     # 1 + 2 — bound AND engine-stamped, so the header has something true to
     # show without waiting for a turn to finish.
     snap = _conv(daemon, b_id, "_onboarding_v1")
-    assert snap.get("member") == "architect-master"
+    assert snap.get("member") == "architect"
     assert snap.get("client") == "muse"
     assert snap.get("model") == "muse-spark-1.3-contributor"
 
     # 3 — change the card's engine; the open conv moves with it.
     r = _patch(
-        daemon, "/team/architect-master", hb, {"client": "claude-code", "model": "opus"}
+        daemon, "/team/architect", hb, {"client": "claude-code", "model": "opus"}
     )
     assert r.status_code == 200, r.text
     snap = _conv(daemon, b_id, "_onboarding_v1")

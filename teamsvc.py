@@ -34,7 +34,7 @@ from team import (
     _MEMBER_ID_RE,
 )
 from teamext import TeamTokenStore
-from utils import _iso_now, _log
+from utils import _append_timeline, _iso_now, _log
 
 # The concrete Anthropic model id used for the /team/draft normaliser call.
 # The DRAFT the operator gets back always carries the strongest ALIAS
@@ -198,34 +198,32 @@ class TeamMixin:
         except TeamError as e:
             return self._team_err(e)
         # TMR2 — deleting a member is a change to the TEAM, not just one
-        # file. Two things have to follow it or the cluster is left lying
-        # to itself: nobody may still be told to delegate to the member
-        # that is gone, and the chats that were running under it must keep
-        # working (an unbound conv keeps its engine dials and behaves like
-        # any agent the operator opened by hand — a dispatch naming a
-        # member that no longer exists is a 400 on every turn).
-        rewired = []
+        # file: the chats running under it must keep working (an unbound
+        # conv keeps its engine dials and behaves like any agent the
+        # operator opened by hand — a dispatch naming a member that no
+        # longer exists is a 400 on every turn).
+        #
+        # GA-1 — the other half of TMR2 is gone because the problem is:
+        # the delegation graph used to be AUTHORED (`delegates_to` on every
+        # card), so deleting a member left stale references that had to be
+        # rewritten across the roster. The catalog is now DERIVED from the
+        # live roster on every spawn, so a deleted member simply stops
+        # existing for everyone, with nothing to rewire. `rewired_members`
+        # stays in the response as a permanently empty list: an older
+        # cockpit reads it, and reporting the field as absent would show
+        # its delete notice as a failure.
         unbound = []
         try:
-            rewired = self.team_store.forget_member(mid)
-        except Exception as e:  # noqa: BLE001 — the delete already happened
-            _log(f"team: delegates_to cleanup after deleting {mid} failed: {e}")
-        for other in rewired:
-            self._team_broadcast("team.updated", other)
-        try:
             unbound = self._team_unbind_convs(mid)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — the delete already happened
             _log(f"team: unbinding convs of deleted member {mid} failed: {e}")
-        if rewired or unbound:
-            _log(
-                f"team: deleted {mid} — rewired {len(rewired)} member(s), "
-                f"unbound {len(unbound)} conv(s)"
-            )
+        if unbound:
+            _log(f"team: deleted {mid} — unbound {len(unbound)} conv(s)")
         self._team_broadcast("team.deleted", mid)
         return 200, {
             "ok": True,
             "deleted": mid,
-            "rewired_members": rewired,
+            "rewired_members": [],
             "unbound_convs": unbound,
         }
 
@@ -263,6 +261,81 @@ class TeamMixin:
                 continue
             touched.append(conv)
         return touched
+
+    def _apply_become(self, conv: str, member: str) -> bool:
+        """GA-3 — the agent asked to BE somebody else from its next turn.
+
+        Rebinds the conv to `member`, which is all it takes: the next
+        briefing reads the bound member for its prompt (`_section_member`),
+        its knowledge slice (`member_context`) and its system boundary, so
+        one sidecar field changes who this session is.
+
+        What it deliberately does NOT change is the CLIENT. Switching CLI
+        mid-conversation throws away the session the turn has been building
+        — that is why changing a member's client has always meant starting
+        a fresh chat (TMR1) — and an agent saying "I'll handle the deploy
+        now" is not asking to lose its context. The model dial is left
+        alone for the same reason: the operator set it on this session.
+
+        Returns True when the binding actually moved. Never raises: a
+        `⟦become⟧` naming a member that does not exist is the agent's
+        mistake, and it costs a log line, not the turn."""
+        member = (member or "").strip()
+        if not member:
+            return False
+        if not self.team_store.exists(member):
+            _log(f"become: conv {conv} named unknown member {member!r} — ignored")
+            self._become_notice(
+                conv,
+                f"Tried to become `{member}`, which is not on this team. "
+                "Staying as is — check `## Your team` for the ids that exist.",
+            )
+            return False
+        try:
+            current = str(
+                (self._conv_meta_load() or {}).get(conv, {}).get("member") or ""
+            )
+        except Exception:  # noqa: BLE001
+            current = ""
+        if current == member:
+            return False
+        agent_type, agent_id = self._conv_meta_get(conv)
+        self._conv_meta_set(conv, agent_type, agent_id, member=member)
+        try:
+            title = str(
+                (self.team_store.team_get(member).get("frontmatter") or {}).get("title")
+                or member
+            )
+        except Exception:  # noqa: BLE001
+            title = member
+        _log(f"become: conv {conv} is now {member!r}")
+        self._become_notice(
+            conv,
+            f"Now working as **{title}** (`{member}`) — its instructions and "
+            "context apply from the next message. Same session, same history; "
+            "the code client is unchanged.",
+        )
+        return True
+
+    def _become_notice(self, conv: str, text: str) -> None:
+        """Say it in the thread. A session that silently changes identity is
+        the kind of thing the operator finds out about three turns later,
+        from behaviour they cannot explain."""
+        try:
+            self.hub.broadcast(
+                _append_timeline(
+                    self.paths,
+                    {
+                        "type": "chat.error",
+                        "conv": conv,
+                        "author": getattr(self, "identity", "daemon"),
+                        "reason": "become",
+                        "text": text,
+                    },
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — a notice must never break a turn
+            _log(f"become: notice failed for {conv}: {e}")
 
     def _team_applied_report(
         self, mid: str, before: Dict[str, Any], after: Dict[str, Any]
@@ -587,15 +660,20 @@ class TeamMixin:
         return touched
 
     def _team_upgrade_for_project(self) -> None:
-        """HD-10 — bring THIS project's roster up to the current standard
-        without touching the operator's prose: backfill the delegation
-        fields on members that predate them, then offer any canonical
-        member added to the standard since this cluster was seeded. Both
-        are idempotent and both run on the current project's TeamStore."""
+        """HD-10/GA-1 — bring THIS project's roster up to the current
+        standard without touching the operator's prose: migrate the cards
+        to the minimal schema, then offer any canonical member added since
+        this cluster was seeded. Both are idempotent and both run on the
+        current project's TeamStore.
+
+        GA-1 — this hook is how every project on the machine gets migrated:
+        it fires the first time the daemon resolves each one, so there is
+        no migration script to run and no project that silently stays on
+        the old eighteen-key shape."""
         try:
-            touched = self.team_store.upgrade_delegation_fields()
+            touched = self.team_store.migrate_to_minimal_schema()
             if touched:
-                _log(f"team: backfilled delegation fields on {', '.join(touched)}")
+                _log(f"team: migrated {', '.join(touched)} to the minimal schema")
             added = self.team_store.ensure_canonical_members()
             if added:
                 _log(f"team: added canonical member(s) {', '.join(added)}")
@@ -778,17 +856,27 @@ class TeamMixin:
     ) -> Dict[str, Any]:
         """Single short Messages-API call → parsed member draft dict.
         Raises _LlmError on any transport/parse failure."""
+        # GA-1/GA-4 — the draft returns THREE things now. It used to also
+        # produce `emoji`, `credentials_hint` and a list of `refs` scraped
+        # out of the operator's prose; the first two are no longer fields,
+        # and file paths were never the right unit for "what should this
+        # agent know" — `context` names branches of the project's own
+        # knowledge tree instead, so a suggestion is checkable.
+        branches = ", ".join(self._knowledge_branch_ids()) or "(none defined)"
         system = (
             "You normalise an operator's free-text description of an AI team "
             "member into a structured JSON draft. Reply with ONE json object and "
-            "NOTHING else. Keys: name (string), emoji (one glyph), refs (array of "
-            "path-like strings you find VERBATIM in the text — .meshkore/..., "
-            "apps/..., webapp/..., file paths/urls; never invent), "
-            "credentials_hint (string; '(none — read-only role)' if the text says "
-            "no credentials), prompt (a markdown system prompt for the member: "
-            "mission, responsibilities, attributions & limits, reference docs — "
-            "match the language the operator wrote in). Do NOT include id, model, "
-            "effort or kind — those are set by policy."
+            "NOTHING else. Keys: name (string), context (array), prompt (string).\n\n"
+            "`context` MUST be a subset of these knowledge-branch ids, chosen for "
+            f"what this member needs to know: [{branches}]. Pick only what the "
+            "role genuinely needs — an agent given everything is not specialised. "
+            "Never invent an id that is not in that list; return [] if unsure.\n\n"
+            "`prompt` is the member's system prompt in markdown: its mission, what "
+            "it owns, and its limits. Open with ONE sentence saying what it is for "
+            "— that sentence is quoted verbatim into every other agent's catalog. "
+            "Match the language the operator wrote in.\n\n"
+            "Do NOT include id, model, effort, emoji or kind — those are policy or "
+            "derived."
         )
         user = raw_text
         if name:
@@ -840,17 +928,40 @@ class TeamMixin:
         out: Dict[str, Any] = {}
         if draft.get("name"):
             out["name"] = str(draft["name"]).strip()
-        if draft.get("emoji"):
-            out["emoji"] = str(draft["emoji"]).strip()
-        refs = draft.get("refs")
-        out["refs"] = (
-            [str(r).strip() for r in refs if str(r).strip()]
-            if isinstance(refs, list)
+        # GA-4 — keep only branches this project actually has. A model that
+        # invents `blockchain` would otherwise produce a member whose card
+        # names a slice that pins nothing, which looks like a working
+        # specialisation and is not one.
+        known = set(self._knowledge_branch_ids())
+        ctx = draft.get("context")
+        out["context"] = (
+            [str(c).strip() for c in ctx if str(c).strip() in known]
+            if isinstance(ctx, list)
             else []
         )
-        if draft.get("credentials_hint"):
-            out["credentials_hint"] = str(draft["credentials_hint"]).strip()
         out["prompt"] = str(draft.get("prompt") or "").strip()
+        return out
+
+    def _knowledge_branch_ids(self) -> list:
+        """GA-4 — the top-level branch ids of this project's knowledge tree.
+
+        Read straight from `context/_index.yaml` rather than through the
+        /knowledge endpoint: this runs inside a request that already has
+        the project bound, and the draft only needs the ids."""
+        try:
+            from yamlparse import parse_simple_yaml
+
+            data = parse_simple_yaml(
+                (self.paths.meshkore / "context" / "_index.yaml").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            )
+        except Exception:  # noqa: BLE001 — no tree, no suggestions
+            return []
+        out = []
+        for n in data.get("nodes") or []:
+            if isinstance(n, dict) and n.get("id") and not n.get("parent"):
+                out.append(str(n["id"]).strip())
         return out
 
     @staticmethod

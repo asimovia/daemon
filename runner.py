@@ -131,6 +131,10 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         # HD-2 — the parsed ⟦report⟧ of the CURRENT turn (None until the
         # child emits one). Read by runnerloop when the turn finalises.
         self.report: Optional[Dict[str, Any]] = None
+        # GA-3 — the member id this turn asked to become, if any. Applied
+        # by the finalize path once the turn is over: rebinding mid-stream
+        # would change the profile out from under the turn that asked.
+        self.become: Optional[str] = None
         self.stream_id = f"s_{int(time.time() * 1000):x}_{secrets.token_hex(2)}"
         self.pid: Optional[int] = None
         self.proc: Any = None  # subprocess.Popen
@@ -221,6 +225,18 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
     # visible text like the other markers.
     _REPORT_RE = re.compile(
         _ANCHOR_OPEN + r"report" + _ANCHOR_CLOSE + r"\s*(\{[^\n]*\})\s*(?:\n|$)",
+    )
+    # GA-3 (generic-agents) — `⟦become⟧ <member id>`: the agent adopts a
+    # teammate's profile for its NEXT turn, in this same conv. Same
+    # bracket-agnostic family as the others, but the payload is a bare
+    # member id rather than JSON — the agent is naming one thing, and
+    # making it type `{"member":"deployer"}` for that is how markers stop
+    # being used.
+    _BECOME_RE = re.compile(
+        _ANCHOR_OPEN
+        + r"become"
+        + _ANCHOR_CLOSE
+        + r"\s*`?([a-z][a-z0-9-]{1,31})`?\s*(?:\n|$)",
     )
 
     def _briefing(self) -> str:

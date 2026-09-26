@@ -81,6 +81,7 @@ class RunnerAnchorMixin:
         chat thread."""
         # py-1.14.10 — bracket-agnostic fast-path guard (see _ANCHOR_RE).
         text = self._take_report(text)
+        text = self._take_become(text)
         if "anchor-progress" not in text:
             return text
         out_parts: List[str] = []
@@ -125,6 +126,22 @@ class RunnerAnchorMixin:
 
         return self._REPORT_RE.sub(_grab, text)
 
+    def _take_become(self, text: str) -> str:
+        """GA-3 — pull `⟦become⟧ <member id>` out of `text`.
+
+        Recorded on the runner and applied when the turn finalises; the
+        marker itself never reaches the chat bubble, like every other
+        marker in this family. Last one wins: an agent that changes its
+        mind twice in one turn ends up as the profile it named last."""
+        if "become" not in text:
+            return text
+
+        def _grab(m: "re.Match[str]") -> str:
+            self.become = m.group(1).strip()
+            return ""
+
+        return self._BECOME_RE.sub(_grab, text)
+
     def _strip_all_anchor_markers(self, text: str) -> str:
         """py-1.13.2 (anchor-strip-final fix, 2026-06-12). Belt-and-
         suspenders strip for the FINAL assistant message. The Claude SDK
@@ -146,6 +163,7 @@ class RunnerAnchorMixin:
         # HD-2 — the report marker rides the same sweep (and the delta path
         # below), so the final text is clean whichever path produced it.
         text = self._take_report(text)
+        text = self._take_become(text)
         if "anchor" not in text:
             return text
         cleaned = self._ANCHOR_RE.sub("", text, count=1)

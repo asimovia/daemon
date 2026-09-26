@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fsatomic import atomic_write_json, atomic_write_text
-from team import TeamError
+from team import TeamError, is_architect_id
 from utils import (
     _debug_emit,
     _iso_now,
@@ -424,7 +424,7 @@ class TeamExtMixin:
 
         CPL-2 (master-copilot): when `remote` is set the caller presented the
         machine remote-control token (the operator's hand). That path is
-        MASTER-ONLY — asks to any member other than `architect-master` → 403 —
+        MASTER-ONLY — asks to any member other than the Architect → 403 —
         and it BYPASSES the exposure check + the per-member token match (the
         remote token IS the operator; `exposure: external` + member tokens stay
         the third-party TEG surface, untouched)."""
@@ -433,13 +433,19 @@ class TeamExtMixin:
                 "error": "unauthorized",
                 "hint": "Authorization: Bearer <member-token> required",
             }
-        if remote and mid != "architect-master":
+        # GA-1 — `is_architect_id` accepts BOTH spellings of the Architect
+        # (`architect` and the pre-rename `architect-master`) and nothing
+        # else. Kept as an explicit allow-list rather than "the member the
+        # roster calls the architect": this is an auth gate, and resolving
+        # it through mutable roster state would let a renamed card widen
+        # what the remote token reaches.
+        if remote and not is_architect_id(mid):
             # The remote token authorizes ONLY the operator's master, per
             # project. Any other member id is the TEG member-token surface.
             return 403, {
                 "error": "remote_token_master_only",
                 "member": mid,
-                "hint": "the remote-control token can only ask architect-master; "
+                "hint": "the remote-control token can only ask the architect; "
                 "use a member token for other members",
             }
         try:
@@ -635,9 +641,7 @@ class TeamExtMixin:
             return 404, {"error": f"unknown request {rid!r}"}
         mid = str(entry.get("member") or "")
         tokens = TeamTokenStore(self.paths)
-        authorized = tokens.matches(mid, bearer) or (
-            remote and mid == "architect-master"
-        )
+        authorized = tokens.matches(mid, bearer) or (remote and is_architect_id(mid))
         if not authorized:
             # Wrong member's token, revoked member, or a stale token after a
             # rotate — in every case the presented bearer no longer names the

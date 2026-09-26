@@ -71,41 +71,26 @@ import daemon as d  # type: ignore[import-not-found]  # noqa: E402
 # and its SOP now orders by readiness instead of a remembered scope list.
 # Both sections are roadmap-architect-only — every other agent type's hash
 # is unchanged, which is exactly what this golden is for.
+# GA-2 (generic-agents, 2026-09-26) — ONE role. These dicts used to carry
+# eight entries each, one per `agent_type`; the seven service prompts were
+# deleted along with the axis itself, so the goldens collapse to `custom`.
+# The `roadmap-architect` briefing did not disappear — the Orchestrator's
+# SOP moved onto its member card, where the operator can read and edit it,
+# so it is no longer a daemon constant to pin.
 BRIEFING_GOLDEN_EMPTY = {
-    "audit": "d65c3ac5fa7390b12e61ff4c6068be9cd3e6e611a78be31c3ea28b58f54f79ca",
-    "custom": "551ecb8c1f9a11c4d818bad6bb026cd306d348c40f3886553121d9f7f51dbf22",
-    "db": "c3a9c594feb455b6526b41f611689042883a475820d3c94d085849f7891422ca",
-    "deploy": "bef22043268f1a011dc56088c5e465bb9d119c12efaaef04410b4c494cbce658",
-    "docs": "35e66a80c0252abe6693af2cee19cfd0875ac5e0ab67f30321e6e1343be39d0e",
-    "review": "1091b16007b56706cf576d8ae0d0fe06c4678cf504a2867c9f7f7f4eed52f4d7",
-    "roadmap-architect": "9b37e3f68a0b32753bb62d53a82c9f1b110669165f06b927cf88eaacfc301edc",
-    "testing": "fad601d6ec779b881239a40912550dc940837e51c2e350490a7b181ed95a5790",
+    "custom": "df6bdecdbcb97c619350708e929f486590eeff6de138e6eda07e25eadbd55348",
 }
 
 BRIEFING_GOLDEN_POPULATED = {
-    "audit": "2eac4e1d92d8507d8989aa516b46b6ca80a9c183a15be6de33036fb8211286f1",
-    "custom": "b1e7fcd0bbefffbef61d37b4b38b51a83a7898d03f7c5ec991a8f3cbe991ff0b",
-    "db": "7f1c6e22a794a299fa388f41e24799cd9211866772e62cc16642dde6ab752a7f",
-    "deploy": "6671b08aecc1d57a57fc9e065c2a0dfc8449655396380693ace76d4debc757f5",
-    "docs": "939cf391cde0812d4bb7749bf644e070953eb8b057909e1d9e1e365d3bff006d",
-    "review": "6d8ace925cd7641828bd59eeb71ed2db60f12b19114d13878c97b7c015f5d346",
-    "roadmap-architect": "1e9560427d907e4422d7c7be7ee62f03da3a26fcd8d24803285ef2ae7b4d616c",
-    "testing": "ed8ce74d1412188a1655dfa5fccec166d889429a95b04d5cbcf06f309a481baa",
+    "custom": "9eea93d05f46a0374967911bb777129964174ed39cfcaa62fda3a50fe8dfe829",
 }
 
 AGENT_KEYS_GOLDEN = [
-    "audit",
     "custom",
-    "db",
-    "deploy",
-    "docs",
-    "review",
-    "roadmap-architect",
-    "testing",
 ]
 
 MANIFEST_HASH_GOLDEN = (
-    "cfc649bd959544874d44a289aa774aab09e615911c7a6babcf0142c3a807a745"
+    "bdadd3a8a2bfc482791819b02590b504c79cc616abc2c2b3c6789646272e354a"
 )
 
 SESSION_ID_ABC_GOLDEN = "1c0ba2b4-0f92-5065-bd75-b116f72cdec6"

@@ -54,4 +54,4 @@ FS_POLL_SEC = 1.5
 #     "py-X.Y.Z"  # …\n)`, and all three regexes are anchored to the
 # single-line form. bundle.py refuses to build (loud, good) — but keep the
 # comment short enough that the formatter never wants to wrap it.
-DAEMON_VERSION = "py-1.36.3"  # LT-1/LT-2 long turns + live progress; see CHANGELOG.md
+DAEMON_VERSION = "py-1.37.0"  # GA-1..GA-4 generic agents, std v36; see CHANGELOG.md

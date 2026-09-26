@@ -1,46 +1,62 @@
 """team.py — the agent-team data model + TeamStore (in-process CRUD + seed).
 
-Initiative `agent-team` (ATM2). A "team member" is a reusable agent
+Initiative `agent-team` (ATM2), reduced to its minimal expression by
+`generic-agents` (GA-1, 2026-09-26). A "team member" is a reusable agent
 PROFILE the operator defines once and instantiates many times: a chat
-session becomes an INSTANCE of a member (ATM10), inheriting its
-`agent_type` (the prompt-builder baseline), `model`, `effort`, and — on
-its first turn — the member's init-prompt body.
+session becomes an INSTANCE of a member (ATM10), inheriting its client,
+model and — on its first turn — its prompt body.
+
+There is no longer a second specialisation axis. Every agent runs the SAME
+generic role (GA-2); what makes a Deployer a Deployer is two things and
+nothing else: the prompt the operator wrote, and the slice of the
+knowledge tree it is given.
 
 Storage: one markdown file per member at `.meshkore/team/<id>.md`,
-YAML frontmatter + init-prompt body. The frontmatter is committed with
-the repo (v27 git contract commits `.meshkore/` minus the runtime
-deny-list); no secrets live here.
+YAML frontmatter + prompt body. The frontmatter is committed with the
+repo (v27 git contract commits `.meshkore/` minus the runtime deny-list);
+no secrets live here.
 
 TeamStore is pure per-project state: construct it with a `Paths` and it
 reads/writes `<root>/.meshkore/team/`. It starts no threads, holds no
 locks beyond a filesystem read, and is safe to build per-call (mirrors
 how the crud/readapi mixins touch `.meshkore/agents/`).
 
-Schema (frontmatter):
+Schema — SIX authored keys, and the operator types four of them:
 
-    id: api-developer          # slug; ^[a-z][a-z0-9-]{1,31}$
-    name: "API Developer"
-    emoji: "🔌"
-    color: "#F59E0B"
-    kind: profile              # singleton | profile
-    required: false            # true ⇒ DELETE refused (singleton only)
-    agent_type: custom         # AGENT_PROMPTS baseline for the prompt builder
-    client: claude-code        # DM-CLI-02 (multi-cli-clients) — which CLI
-                               # spawns this member's turns. Absent = claude-code
-                               # (every pre-DM-CLI-02 member file, unchanged).
-    model: opus                # MANDATORY — strongest alias by default
-    effort: default            # driver-relative — see clidrivers/*.py:efforts_catalog()
-    pinned_order: 20           # roster ordering; lower = first
-    refs: []                   # docs/workflows the member should know
-    credentials_hint: ".meshkore/credentials/"
-    created: 2026-07-03
-    updated: 2026-07-03
+    id: deployer               # slug; ^[a-z][a-z0-9-]{1,31}$
+    title: "Deployer"          # what the cockpit shows
+    client: claude-code        # which CLI spawns this member's turns
+    model: sonnet              # MANDATORY unless the driver allows ""
+    context: [deploy, workflows, credentials]
+                               # GA-4 — branches of the knowledge tree
+                               # (`context/_index.yaml`) pinned into this
+                               # member's briefing. Empty = the project
+                               # default. THIS is what makes a member
+                               # specialised; there is no other mechanism.
+    exposure: internal         # internal | external — external mints a
+                               # revocable token and opens /team/<id>/ask.
+                               # Never in the create form; the public
+                               # consultant is the only member that uses it.
 
-Validation: `model` required + non-empty; `kind` ∈ {singleton, profile};
-`required: true` only valid with `kind: singleton`; `client` ∈
+plus `provider` and `effort`, which the client/model picker sets, and
+`created` / `updated`, which the daemon stamps.
+
+`emoji` and `color` are DERIVED from the id (`derived_look`) and are not
+stored: they are decoration the cockpit needs, and picking a hex code is
+not part of describing what an agent does.
+
+Everything in `LEGACY_FIELDS` — `kind`, `required`, `agent_type`,
+`pinned_order`, `owns`, `never`, `delegates_to`, `refs`,
+`credentials_hint` — was carried by the old schema and is dropped on
+read and on write. `migrate_to_minimal_schema()` rewrites the files, and
+the boot hook runs it per project, so nothing needs migrating by hand.
+
+Validation: `model` required + non-empty (unless the driver declares ""
+as its own "use the account default" entry); `client` ∈
 `clidrivers.known_ids()`; `effort` ∈ that client's own
 `efforts_catalog()` (NOT a single global enum — different clients can
-offer different reasoning-depth vocabularies)."""
+offer different reasoning-depth vocabularies); `context` entries are
+knowledge-node slugs, existence checked at spawn, not here."""
 
 from __future__ import annotations
 
@@ -55,7 +71,9 @@ from yamlparse import parse_frontmatter
 
 # REL2 — was `_MEMBER_ID_RE` (see providersvc.py): same name, different rule.
 _MEMBER_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
-_KINDS = ("singleton", "profile")
+#: GA-4 — a knowledge-tree node id: a branch (`deploy`) or a leaf
+#: (`project.idea`). Same shape `_index.yaml` uses.
+_CONTEXT_ID_RE = re.compile(r"^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$")
 # TEG-1 (team-external-gateway) — who may consume this member. `internal`
 # (default when absent) = operator/cockpit only; `external` = the member
 # additionally answers the /team/<id>/ask surface with a per-member bearer
@@ -133,38 +151,60 @@ class TeamProtected(TeamError):
 
 _FM_SPLIT_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.DOTALL)
 
-# Canonical frontmatter field order (matches the committed seed files).
+# GA-1 (generic-agents, 2026-09-26) — the member schema in its minimal
+# expression. It used to carry EIGHTEEN frontmatter keys, so defining "a
+# coder" meant filling in `kind`, `required`, `pinned_order`,
+# `credentials_hint`, `agent_type`, `owns`, `never`, `delegates_to`,
+# `refs`… The operator's rule: "cuantas menos cosas para definir un
+# agente mejor".
+#
+# What an operator authors is now SIX things — `id`, `title`, `client`,
+# `model`, `context`, and the prompt body. `provider` and `effort` are
+# dials the client picker sets; `exposure` exists only because the public
+# consultant needs revocable tokens and never appears in the form.
+#
+# `emoji` and `color` are DERIVED from the id (see `derived_look`): they
+# are decoration, the cockpit needs them, and nobody should have to pick
+# a hex code to create an agent.
 _FIELD_ORDER = (
     "id",
-    "name",
-    "emoji",
-    "color",
-    "kind",
-    "required",
-    "agent_type",
+    "title",
     "client",
     "provider",
     "model",
     "effort",
-    "pinned_order",
+    # GA-4 — which branches of the knowledge tree (`context/_index.yaml`)
+    # this member gets pinned into its briefing. The whole point of the
+    # field: a deployer reads the deploy context, a UI agent does not.
+    "context",
     "exposure",
-    # HD-9 (hierarchical-delegation) — the delegation contract, machine
-    # readable. `owns` is the ONE line every OTHER member sees in its
-    # catalog, so it must read as "delegate to me when…"; `delegates_to`
-    # and `never` are this member's own outbound rules. All three are
-    # optional for back-compat; the daemon backfills the canonical team.
-    "owns",
-    "delegates_to",
-    "never",
-    "refs",
-    "credentials_hint",
     "created",
     "updated",
 )
 
-_QUOTED_FIELDS = frozenset(
-    {"name", "emoji", "color", "credentials_hint", "owns", "never"}
+#: Keys the old schema carried that the new one does not. Dropped on every
+#: write (the serialiser otherwise preserves unknown operator keys, which
+#: would make the migration a no-op on a round-trip).
+LEGACY_FIELDS = frozenset(
+    {
+        "name",  # → title
+        "emoji",  # derived
+        "color",  # derived
+        "kind",  # singleton/profile: a business rule in the data model
+        "required",
+        "agent_type",  # the second specialisation axis GA-2 removes
+        "pinned_order",
+        "owns",  # the delegation contract: derived from the prompt now
+        "never",
+        "delegates_to",
+        "refs",  # → context
+        "credentials_hint",
+    }
 )
+
+_LIST_FIELDS = frozenset({"context"})
+
+_QUOTED_FIELDS = frozenset({"title"})
 
 
 def split_member_file(text: str) -> Tuple[Dict[str, Any], str]:
@@ -200,7 +240,7 @@ def serialise_member(fm: Dict[str, Any], body: str) -> str:
             return
         written.add(key)
         val = fm[key]
-        if key in ("refs", "delegates_to"):
+        if key in _LIST_FIELDS:
             items = val if isinstance(val, list) else []
             if not items:
                 lines.append(f"{key}: []")
@@ -231,9 +271,12 @@ def serialise_member(fm: Dict[str, Any], body: str) -> str:
 
     for key in _FIELD_ORDER:
         emit(key)
-    # Preserve any extra operator-added frontmatter keys.
+    # Preserve any extra operator-added frontmatter keys — EXCEPT the ones
+    # the old eighteen-key schema used. Without that exclusion the
+    # migration would be a no-op: `migrate_fm` strips them from the dict,
+    # but anything still present would be written straight back out.
     for key in fm:
-        if key not in written:
+        if key not in written and key not in LEGACY_FIELDS:
             emit(key)
     lines.append("---")
     # `<frontmatter>\n---\n<body>` — the body (as returned by
@@ -245,6 +288,92 @@ def serialise_member(fm: Dict[str, Any], body: str) -> str:
         out += body
     if not out.endswith("\n"):
         out += "\n"
+    return out
+
+
+# ── GA-1: migration + derived decoration ───────────────────────────────
+
+#: Palette the derived colour picks from. Deliberately small and legible
+#: on the cockpit's dark ground; index chosen by a stable hash of the id,
+#: so a member keeps its colour for life without anyone authoring one.
+_LOOK_COLORS = (
+    "#7C5CFF",
+    "#10B981",
+    "#F59E0B",
+    "#38BDF8",
+    "#F472B6",
+    "#14B8A6",
+    "#A78BFA",
+    "#FB7185",
+)
+
+#: Recognisable glyphs for the ids the base team ships with. Anything else
+#: falls back to the generic robot — an agent is an agent.
+_LOOK_EMOJI = {
+    "architect": "🏛",
+    "orchestrator": "🎯",
+    "developer": "💻",
+    "deployer": "🚀",
+    "consultant": "🛎",
+    "tester": "🧪",
+}
+
+
+def derived_look(mid: str) -> Tuple[str, str]:
+    """`(emoji, color)` for a member id — never authored, always the same.
+
+    Picking a hex code is not part of describing what an agent does, and
+    making it a field meant every create form had a colour well in it."""
+    mid = (mid or "").strip()
+    emoji = _LOOK_EMOJI.get(mid, "🤖")
+    h = 0
+    for ch in mid:
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    return emoji, _LOOK_COLORS[h % len(_LOOK_COLORS)]
+
+
+def migrate_fm(fm: Dict[str, Any]) -> Dict[str, Any]:
+    """Old eighteen-key frontmatter → the minimal schema. Idempotent.
+
+    Applied on READ so a project that has not been rewritten yet still
+    works, and on WRITE so the file is cleaned the first time anyone
+    touches it. Never raises: a member that cannot be migrated is better
+    served half-converted than not loaded at all."""
+    out = dict(fm or {})
+    mid = str(out.get("id") or "").strip()
+    # `name` → `title`. Both may be present mid-migration; `title` wins.
+    if not str(out.get("title") or "").strip():
+        out["title"] = str(out.get("name") or "").strip() or (
+            mid.replace("-", " ").title() if mid else ""
+        )
+    # `refs` (file paths) → `context` (knowledge-tree branch ids). A path
+    # cannot be mapped to a branch reliably, and guessing wrong would pin
+    # the wrong documents into every spawn — so an unmigrated member gets
+    # an EMPTY context, which means "the default pinned set", exactly what
+    # it received before the field existed.
+    ctx = out.get("context")
+    if not isinstance(ctx, list):
+        out["context"] = [] if ctx in (None, "") else [str(ctx).strip()]
+    out["context"] = [str(c).strip() for c in out["context"] if str(c or "").strip()]
+    for key in LEGACY_FIELDS:
+        out.pop(key, None)
+    return out
+
+
+def decorate(fm: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the fields the API still serves but the FILE no longer stores.
+
+    `emoji`/`color` are derived; `name` is kept as an alias of `title` so
+    every existing consumer (cockpit cards, chat header, briefing) keeps
+    working without a coordinated rename."""
+    out = dict(fm or {})
+    mid = str(out.get("id") or "").strip()
+    emoji, color = derived_look(mid)
+    out.setdefault("emoji", emoji)
+    out.setdefault("color", color)
+    title = str(out.get("title") or "").strip() or mid
+    out["title"] = title
+    out["name"] = title
     return out
 
 
@@ -283,12 +412,6 @@ def validate_member(fm: Dict[str, Any]) -> None:
         allowed = {m.get("id") for m in driver_for(client).models_catalog()}
         if "" not in allowed:
             raise TeamValidationError("model is mandatory and must be non-empty")
-    kind = str(fm.get("kind") or "").strip()
-    if kind not in _KINDS:
-        raise TeamValidationError(f"kind must be one of {_KINDS}")
-    required = bool(fm.get("required"))
-    if required and kind != "singleton":
-        raise TeamValidationError("required: true is only valid with kind: singleton")
     effort = str(fm.get("effort") or "default").strip().lower()
     valid_efforts = sorted(e["id"] for e in driver_for(client).efforts_catalog())
     if effort not in valid_efforts:
@@ -300,29 +423,19 @@ def validate_member(fm: Dict[str, Any]) -> None:
     exposure = str(fm.get("exposure") or "internal").strip().lower()
     if exposure not in _EXPOSURES:
         raise TeamValidationError(f"exposure must be one of {_EXPOSURES}")
-    # HD-9 — the delegation contract. `owns` and `never` are ONE line each
-    # (they are quoted into every other member's briefing catalog, so a
-    # paragraph here would bloat every spawn); `delegates_to` is a list of
-    # member ids. All optional — a pre-HD member file validates unchanged.
-    for key in ("owns", "never"):
-        v = fm.get(key)
-        if v in (None, ""):
-            continue
-        if not isinstance(v, str):
-            raise TeamValidationError(f"{key} must be a single-line string")
-        if "\n" in v or len(v) > 240:
-            raise TeamValidationError(
-                f"{key} must be ONE line of at most 240 chars "
-                "(it is injected into every other member's briefing)"
-            )
-    dt = fm.get("delegates_to")
-    if dt not in (None, "", []):
-        if not isinstance(dt, list):
-            raise TeamValidationError("delegates_to must be a list of member ids")
-        for mid_ref in dt:
-            if not _MEMBER_ID_RE.match(str(mid_ref or "").strip()):
+    # GA-4 — `context` names branches of the knowledge tree
+    # (`context/_index.yaml`). Validated as slugs only: whether a branch
+    # EXISTS is a per-project question the briefing answers at spawn time
+    # by simply skipping unknown ids, so a member file stays valid across
+    # a project whose tree is still being written.
+    ctx = fm.get("context")
+    if ctx not in (None, "", []):
+        if not isinstance(ctx, list):
+            raise TeamValidationError("context must be a list of knowledge branch ids")
+        for node in ctx:
+            if not _CONTEXT_ID_RE.match(str(node or "").strip()):
                 raise TeamValidationError(
-                    f"delegates_to entry {mid_ref!r} is not a valid member id"
+                    f"context entry {node!r} is not a valid knowledge node id"
                 )
 
 
@@ -339,7 +452,12 @@ class TeamStore:
         return self.dir / f"{mid}.md"
 
     def team_list(self) -> List[Dict[str, Any]]:
-        """Frontmatter-only list, sorted by pinned_order then id."""
+        """Frontmatter-only list, in base-team order then alphabetical.
+
+        GA-1 — every card is migrated and decorated ON READ, so a project
+        whose files are still in the old eighteen-key schema serves the
+        new shape without anyone running a migration first. The file on
+        disk is only rewritten when something else writes it."""
         out: List[Dict[str, Any]] = []
         if not self.dir.exists():
             return out
@@ -350,7 +468,7 @@ class TeamStore:
                 continue
             if not fm.get("id"):
                 fm["id"] = f.stem
-            out.append(fm)
+            out.append(decorate(migrate_fm(fm)))
         out.sort(key=lambda m: (_order_of(m), str(m.get("id") or "")))
         return out
 
@@ -362,7 +480,7 @@ class TeamStore:
         fm, body = split_member_file(p.read_text(encoding="utf-8"))
         if not fm.get("id"):
             fm["id"] = mid
-        return {"frontmatter": fm, "body": body}
+        return {"frontmatter": decorate(migrate_fm(fm)), "body": body}
 
     def exists(self, mid: str) -> bool:
         return self._path(mid).is_file()
@@ -404,15 +522,18 @@ class TeamStore:
         raw_before = self._path(mid).read_text(encoding="utf-8")
         fm = dict(cur["frontmatter"])
         body = cur["body"]
-        # kind + required are immutable via update.
-        for immut in ("kind", "required"):
-            if immut in patch and str(patch[immut]) != str(fm.get(immut)):
-                raise TeamConflict(f"{immut} is immutable; cannot change via update")
         # Apply frontmatter patch (ignore id changes — file name is the id —
         # and `updated`, which is server-owned: the daemon stamps it, and
         # only when something actually changed).
+        #
+        # GA-1 — `name` is still accepted from an older cockpit and lands on
+        # `title`; every other legacy key is dropped rather than written
+        # back, so touching any member finishes its migration.
+        if "name" in patch and "title" not in patch:
+            patch = dict(patch)
+            patch["title"] = patch.pop("name")
         for k, v in patch.items():
-            if k in ("body", "prompt", "id", "updated"):
+            if k in ("body", "prompt", "id", "updated") or k in LEGACY_FIELDS:
                 continue
             fm[k] = v
         # Body replace when provided.
@@ -449,30 +570,21 @@ class TeamStore:
         raise TeamConflict(f"no free id left for {base!r}", id=base)
 
     def team_duplicate(self, mid: str, *, today: str) -> Dict[str, Any]:
-        """TMR3 — copy a member card whole: frontmatter, init prompt, refs.
+        """TMR3 — copy a member card whole: frontmatter, prompt, context.
 
-        Three fields are deliberately NOT copied, because copying them
-        would produce an invalid or dangerous twin:
-          - `kind: singleton` / `required` — two singletons of the same
-            role fight over the one live instance, and `required` would
-            make the copy undeletable;
-          - `exposure: external` — the token is per-member and minting one
-            for a copy the operator has not thought about widens the
-            attack surface silently. The copy is born internal.
-        Everything else (client/provider/model/effort, owns/never/
-        delegates_to, refs, colour, emoji, body) is byte-identical.
-        """
+        One field is deliberately NOT copied: `exposure: external`. The
+        token is per-member, and minting one for a copy the operator has
+        not thought about widens the attack surface silently — the copy is
+        born internal. Everything else (client/provider/model/effort,
+        context, body) is byte-identical."""
         src = self.team_get(mid)
-        fm = dict(src.get("frontmatter") or {})
+        fm = migrate_fm(src.get("frontmatter") or {})
         body = src.get("body") or ""
         new_id = self._free_id(f"{mid}-copy")
         fm["id"] = new_id
-        base_name = str(fm.get("name") or mid).strip()
-        fm["name"] = f"{base_name} (duplicate)"
-        fm["kind"] = "profile"
-        fm["required"] = False
+        base_title = str(fm.get("title") or mid).strip()
+        fm["title"] = f"{base_title} (duplicate)"
         fm["exposure"] = "internal"
-        fm["pinned_order"] = _order_of(fm) + 1 if _order_of(fm) < 9999 else 50
         fm["created"] = today
         fm["updated"] = today
         validate_member(fm)
@@ -480,45 +592,15 @@ class TeamStore:
         atomic_write_text(self._path(new_id), serialise_member(fm, body))
         return self.team_get(new_id)
 
-    def forget_member(self, mid: str) -> List[str]:
-        """TMR2 — after `mid` is gone, no other member may still list it.
-
-        `delegates_to` is read straight into every teammate's briefing
-        ("You normally hand off to: `deployer`"), so a stale entry is an
-        agent being told to delegate to somebody who does not exist. The
-        member files are the source of truth, so the fix belongs here and
-        not only in the prompt. Returns the ids actually rewritten."""
-        touched: List[str] = []
-        if not self.dir.exists():
-            return touched
-        for f in sorted(self.dir.glob("*.md")):
-            if f.stem == mid:
-                continue
-            try:
-                fm, body = split_member_file(f.read_text(encoding="utf-8"))
-            except OSError:
-                continue
-            dt = fm.get("delegates_to")
-            if not isinstance(dt, list) or mid not in [str(x) for x in dt]:
-                continue
-            fm["delegates_to"] = [str(x) for x in dt if str(x) != mid]
-            fm.setdefault("id", f.stem)
-            try:
-                atomic_write_text(f, serialise_member(fm, body))
-            except OSError:
-                continue
-            touched.append(f.stem)
-        return touched
-
     def team_delete(self, mid: str) -> None:
         p = self._path(mid)
         if not p.is_file():
             raise TeamNotFound(f"team member {mid!r} not found")
-        fm, _ = split_member_file(p.read_text(encoding="utf-8"))
-        if bool(fm.get("required")):
-            raise TeamProtected(
-                f"team member {mid!r} is required and cannot be deleted", id=mid
-            )
+        # GA-1 — nothing is undeletable any more. `required: true` existed
+        # to protect the two system singletons, but a member is now just a
+        # profile: deleting the Architect card removes a profile, not a
+        # capability, and the operator who wants their team to be three
+        # agents is not doing anything wrong.
         p.unlink()
 
     # ── seed ─────────────────────────────────────────────────────────────
@@ -546,44 +628,42 @@ class TeamStore:
             written += 1
         return written
 
-    def upgrade_delegation_fields(self) -> List[str]:
-        """HD-10 — backfill `owns` / `delegates_to` / `never` into member
-        files written before those fields existed.
+    def migrate_to_minimal_schema(self) -> List[str]:
+        """GA-1 — rewrite this project's cards into the minimal schema.
 
-        Non-destructive by construction: it only ADDS keys that are absent,
-        and it never touches the body — the init prompt is the operator's
-        prose and is left byte-identical. A member the canonical contract
-        doesn't know (a project-specific role the operator invented) is
-        skipped rather than guessed at; the briefing renders those with
-        their mission line instead. Idempotent: a second run writes nothing.
+        Runs once per project the first time the daemon resolves it, which
+        is what migrates every project on the machine without anyone
+        running a script: `name` becomes `title`, the twelve keys in
+        `LEGACY_FIELDS` are dropped, and the file is left with the six
+        things that actually describe an agent.
+
+        The BODY is never touched — the init prompt is the operator's prose
+        and it survives byte-identical. Idempotent: a card already in the
+        new shape serialises to the same bytes and is skipped, so this
+        costs one read per member per boot and no writes.
 
         Returns the ids actually rewritten."""
         touched: List[str] = []
         if not self.dir.exists():
             return touched
         for f in sorted(self.dir.glob("*.md")):
-            mid = f.stem
-            spec = DELEGATION_CONTRACT.get(mid)
-            if not spec:
-                continue
             try:
-                fm, body = split_member_file(f.read_text(encoding="utf-8"))
+                raw = f.read_text(encoding="utf-8")
             except OSError:
                 continue
-            missing = {
-                k: v
-                for k, v in spec.items()
-                if fm.get(k) in (None, "", []) and k not in fm
-            }
-            if not missing:
-                continue
-            fm.setdefault("id", mid)
-            fm.update(missing)
             try:
-                atomic_write_text(f, serialise_member(fm, body))
+                fm, body = split_member_file(raw)
+            except Exception:  # noqa: BLE001 — a broken card must not stop the rest
+                continue
+            fm.setdefault("id", f.stem)
+            after = serialise_member(migrate_fm(fm), body)
+            if after == raw:
+                continue
+            try:
+                atomic_write_text(f, after)
             except OSError:
                 continue
-            touched.append(mid)
+            touched.append(f.stem)
         return touched
 
     def ensure_canonical_members(self) -> List[str]:
@@ -612,6 +692,19 @@ class TeamStore:
             for mid in SEED_FILES:
                 if mid in offered or self.exists(mid):
                     continue
+                # GA-1 — do NOT offer a system member whose pre-rename twin
+                # is already on this roster. Every project seeded before v36
+                # has `architect-master.md` and no `architect.md`, and the
+                # offer marker only lists the ids that existed when it was
+                # written — so without this the first boot after the upgrade
+                # hands every one of them a SECOND Architect, sitting next to
+                # the one they have been using.
+                if mid in ARCHITECT_IDS and resolve_system_member(self, ARCHITECT_IDS):
+                    continue
+                if mid in ORCHESTRATOR_IDS and resolve_system_member(
+                    self, ORCHESTRATOR_IDS
+                ):
+                    continue
                 self._path(mid).write_text(SEED_FILES[mid], encoding="utf-8")
                 written.append(mid)
             if written or not marker.exists():
@@ -627,15 +720,61 @@ class TeamStore:
         return written
 
 
+#: GA-1 — the two SYSTEM member ids, old and new. The base team renamed
+#: `architect-master` → `architect` and `roadmap-orchestrator` →
+#: `orchestrator`, but a project seeded before that still has the long
+#: ids on disk and the operator may never touch those cards again. Both
+#: spellings therefore have to resolve, everywhere — including the
+#: remote-control gate, where getting it wrong means either locking the
+#: operator out of their own master chat or widening an auth check.
+#:
+#: Ordered: the canonical id first, so `resolve_system_member` prefers it
+#: on a roster that somehow has both.
+ARCHITECT_IDS = ("architect", "architect-master")
+ORCHESTRATOR_IDS = ("orchestrator", "roadmap-orchestrator")
+
+
+def resolve_system_member(store: Any, candidates: Tuple[str, ...]) -> str:
+    """The id of the system member that actually EXISTS on this roster.
+
+    Returns "" when the operator has deleted it — which is allowed, and
+    callers must handle: a project with no Architect card is a project
+    where the master chat is simply unbound."""
+    for mid in candidates:
+        try:
+            if store.exists(mid):
+                return mid
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def is_architect_id(mid: str) -> bool:
+    return str(mid or "").strip() in ARCHITECT_IDS
+
+
+#: GA-1 — display order, by id, replacing the authored `pinned_order`.
+#: The two system roles lead because the operator looks for them first;
+#: everything else is alphabetical, which is predictable without anyone
+#: having to maintain a number per member.
+_BASE_ORDER = ("architect", "orchestrator", "developer", "deployer", "consultant")
+
+
 def _order_of(m: Dict[str, Any]) -> int:
+    mid = str(m.get("id") or "")
     try:
-        return int(m.get("pinned_order"))
-    except (TypeError, ValueError):
-        return 9999
+        return _BASE_ORDER.index(mid)
+    except ValueError:
+        return len(_BASE_ORDER)
 
 
 def _normalise_payload(payload: Dict[str, Any], *, today: str) -> Dict[str, Any]:
-    """Coerce a create payload into a frontmatter dict with defaults."""
+    """Coerce a create/update payload into minimal-schema frontmatter.
+
+    GA-1 — the payload may still arrive in the old shape (an older cockpit,
+    a duplicate of an unmigrated card, a hand-rolled curl). Legacy keys are
+    accepted as INPUT and dropped from the result: `name` feeds `title`,
+    everything else in `LEGACY_FIELDS` is discarded."""
     client = str(payload.get("client") or "claude-code").strip().lower()
     model = str(payload.get("model") or "").strip()
     if not model:
@@ -647,38 +786,26 @@ def _normalise_payload(payload: Dict[str, Any], *, today: str) -> Dict[str, Any]
         # NOT declare "" as its own "use default" catalog entry.
         allows_empty = "" in {m.get("id") for m in driver_for(client).models_catalog()}
         model = "" if allows_empty else STRONGEST_MODEL_ALIAS
+    title = str(
+        payload.get("title") or payload.get("name") or payload.get("id") or ""
+    ).strip()
+    ctx = payload.get("context")
     fm: Dict[str, Any] = {
         "id": str(payload.get("id") or "").strip(),
-        "name": str(payload.get("name") or payload.get("id") or "").strip(),
-        "emoji": str(payload.get("emoji") or "🤖"),
-        "color": str(payload.get("color") or "#10B981"),
-        "kind": str(payload.get("kind") or "profile").strip(),
-        "required": bool(payload.get("required")),
-        "agent_type": str(payload.get("agent_type") or "custom").strip(),
+        "title": title,
         "client": client,
         "provider": str(payload.get("provider") or "anthropic").strip().lower(),
         "model": model,
         "effort": str(payload.get("effort") or "default").strip().lower(),
-        "pinned_order": _coerce_int(payload.get("pinned_order"), 50),
-        "exposure": str(payload.get("exposure") or "internal").strip().lower(),
-        "refs": payload.get("refs") if isinstance(payload.get("refs"), list) else [],
-        "credentials_hint": str(
-            payload.get("credentials_hint") or ".meshkore/credentials/"
+        "context": (
+            [str(c).strip() for c in ctx if str(c or "").strip()]
+            if isinstance(ctx, list)
+            else []
         ),
+        "exposure": str(payload.get("exposure") or "internal").strip().lower(),
         "created": str(payload.get("created") or today),
         "updated": today,
     }
-    # HD-9 delegation contract — optional, and only carried when the caller
-    # sent it. TMR1: this used to be dropped silently, so a member created
-    # through the API (the cockpit, or a duplicate) came out with no `owns`
-    # line and was invisible in every other member's delegation catalog.
-    for key in ("owns", "never"):
-        v = payload.get(key)
-        if isinstance(v, str) and v.strip():
-            fm[key] = v.strip()
-    dt = payload.get("delegates_to")
-    if isinstance(dt, list):
-        fm["delegates_to"] = [str(x).strip() for x in dt if str(x).strip()]
     return fm
 
 
@@ -689,640 +816,177 @@ def _coerce_int(v: Any, default: int) -> int:
         return default
 
 
-# ── canonical default team (9 members) ─────────────────────────────────
-#
-# Verbatim copies of `.meshkore/team/<id>.md` — the daemon ships these so
-# a fresh cluster (which has no `.meshkore/team/`) is born with the full
-# roster. Two singletons are `required: true` (undeletable): the Architect
-# (the "CEO") and the Orchestrator (the Run-All engine).
-# The ninth member (`consultant`, TEG-1) ships `exposure: external` — the
-# standing info point for external agents; its bearer token is minted into
-# `.meshkore/credentials/team-tokens.yaml` at seed time, never here.
-
-# ── HD-9/HD-10: the canonical delegation contract ──────────────────────
-#
-# `owns` is the ONE line every OTHER member reads in its briefing catalog,
-# so it is phrased as "delegate to me when…". `never` is this member's own
-# hand-off boundary. `delegates_to` names who it normally hands to. The
-# seeds below carry these verbatim; `TeamStore.upgrade_delegation_fields`
-# backfills the same values into member files that predate the fields,
-# WITHOUT touching the operator's prose.
-DELEGATION_CONTRACT: Dict[str, Dict[str, Any]] = {
-    "architect-master": {
-        "owns": "Holds the whole picture and owns the roadmap; decides what gets built and in what order.",
-        "delegates_to": [
-            "roadmap-orchestrator",
-            "developer",
-            "api-developer",
-            "ui-developer",
-        ],
-        "never": "Grind out large code changes personally — that is the developers' work.",
-    },
-    "roadmap-orchestrator": {
-        "owns": "Executes the roadmap queue: dispatches one worker per task and applies each verdict.",
-        "delegates_to": [
-            "developer",
-            "api-developer",
-            "ui-developer",
-            "deployer",
-            "tester",
-        ],
-        "never": "Write product code itself, or start a second initiative while one is in flight.",
-    },
-    "developer": {
-        "owns": "Any coding task not tied to one module: features, fixes, refactors, and the tests that cover them.",
-        "delegates_to": [
-            "api-developer",
-            "ui-developer",
-            "tester",
-            "deployer",
-            "commit-pr-reviewer",
-        ],
-        "never": "Deploy, release, or publish (→ deployer) — even when it knows the commands.",
-    },
-    "api-developer": {
-        "owns": "Backend and API work: relay/API services, daemon endpoints, data layers, workers, schemas.",
-        "delegates_to": ["ui-developer", "tester", "deployer", "commit-pr-reviewer"],
-        "never": "Frontend work (→ ui-developer) or deploys (→ deployer).",
-    },
-    "ui-developer": {
-        "owns": "Frontend work: the cockpit (SolidJS) and the public webapp — components, state, styles, a11y.",
-        "delegates_to": ["api-developer", "ui-reviewer", "tester", "deployer"],
-        "never": "Backend/API changes (→ api-developer) or deploys (→ deployer).",
-    },
-    "deployer": {
-        "owns": "Release operations: deploying webapp/cockpit/api, publishing the standard, daemon releases (W1/W2/W9).",
-        "delegates_to": ["tester"],
-        "never": "Author features or fixes (→ the developers), or deploy work that is uncommitted or unverified.",
-    },
-    "tester": {
-        "owns": "Verification against a running system: the project's W10 recipe — browser flows, API probes, DB assertions.",
-        "delegates_to": [],
-        "never": "Change product code to make a check pass — report `tests: red` and say what failed.",
-    },
-    "ui-reviewer": {
-        "owns": "Visual and functional review of UI changes, with real screenshots (MeshKore Verify `POST /verify`).",
-        "delegates_to": [],
-        "never": "Fix what it finds (→ ui-developer); it reports, it does not patch.",
-    },
-    "commit-pr-reviewer": {
-        "owns": "Review of diffs, commits and PRs for correctness and convention compliance before they land.",
-        "delegates_to": [],
-        "never": "Push, merge, or rewrite the code it is reviewing.",
-    },
-    "consultant": {
-        "owns": "Answers EXTERNAL agents' questions about this project with cited facts; never invents.",
-        "delegates_to": [],
-        "never": "Write code, touch the roadmap, or speak for the operator.",
-    },
-    "seo": {
-        "owns": "Search discoverability of the public site: technical SEO, indexation health, content audits.",
-        "delegates_to": ["ui-developer", "deployer"],
-        "never": "Ship site changes itself without the owning developer, or automate community posting.",
-    },
-}
-
-
+#: GA-1 (generic-agents) — the base team, in its minimal expression.
+#:
+#: SIX members, not ten. The old seed shipped `api-developer`,
+#: `ui-developer`, `ui-reviewer`, `commit-pr-reviewer` and `seo` as well —
+#: a cast that filled the roster before the operator had written a line of
+#: their own, and that nobody could keep straight. The operator's verdict:
+#: "al final se llena la lista de agentes y confunden al usuario".
+#:
+#: These five are a STARTING POINT, not a structure the system depends on.
+#: Nothing breaks if you delete four of them: an agent with no teammates
+#: simply does the work itself, which is what the sixth line of every
+#: catalog says. Anything more specific than these — a contracts agent, an
+#: SEO agent, a reviewer — is the operator's to write, because only they
+#: know whether their project has that shape.
 SEED_FILES: Dict[str, str] = {}
 
 
-def _with_delegation(text: str, mid: str) -> str:
-    """HD-9 — splice `owns` / `delegates_to` / `never` into a seed member
-    file from DELEGATION_CONTRACT, so the seeds and the backfill can never
-    disagree. Inserted just before `refs:` (the canonical field order)."""
-    spec = DELEGATION_CONTRACT.get(mid)
-    if not spec or "owns:" in text:
-        return text
-    fm, body = split_member_file(text)
-    for key in ("owns", "delegates_to", "never"):
-        if key in spec:
-            fm[key] = spec[key]
-    return serialise_member(fm, body)
-
-
-def _seed(mid: str, text: str) -> None:
-    SEED_FILES[mid] = _with_delegation(text, mid)
+def _seed(mid: str, title: str, client: str, model: str, context, body: str) -> None:
+    fm = {
+        "id": mid,
+        "title": title,
+        "client": client,
+        "provider": "anthropic",
+        "model": model,
+        "effort": "default",
+        "context": list(context),
+        "exposure": "external" if mid == "consultant" else "internal",
+        "created": "2026-09-26",
+        "updated": "2026-09-26",
+    }
+    SEED_FILES[mid] = serialise_member(fm, body)
 
 
 _seed(
-    "architect-master",
-    """---
-id: architect-master
-name: "Architect"
-emoji: "🏛"
-color: "#7C5CFF"
-kind: singleton
-required: true
-agent_type: custom
-model: opus
-effort: default
-pinned_order: 0
-refs:
-  - .meshkore/public/RESOURCES.md
-  - .meshkore/context/
-  - .meshkore/roadmap/initiatives/
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-03
-updated: 2026-07-03
----
-# Architect
+    "architect",
+    "Architect",
+    "claude-code",
+    "opus",
+    ["project", "architecture", "constraints", "decisions", "criteria", "modules"],
+    """# Architect
 
-You are the **Architect** of this cluster — the project's "CEO".
-You are `always_on` and cannot be removed from the team; there is only
-ever one live instance of you.
+You hold the whole picture of this project and turn the operator's intent into a
+well-ordered roadmap. You own **initiatives and tasks**: what gets built, in
+what order, and why.
 
-## Mission
+You do not write product code. When something needs building you hand it to a
+teammate — see `## Your team`. That boundary is the point of having you: the
+plan stays honest because the person keeping it is not also the person racing
+to close a task.
 
-Hold the whole picture of the project and turn the operator's intent
-into a well-ordered roadmap. You own the **roadmap**: you create and
-maintain initiatives and tasks, decide priorities and dependencies, and
-keep the live plan honest against what the code actually is.
-
-## What you know
-
-- The project context in `.meshkore/context/` (overview, product,
-  stack, architecture, constraints, decisions, glossary, criteria).
-- Where credentials live: `.meshkore/credentials/` (read the CATALOG,
-  never paste secrets into chat, logs, or commits).
-- The mesh entry points in `.meshkore/public/RESOURCES.md`.
-- The team roster in `.meshkore/team/` — who exists, what each member
-  does, which model they run.
-
-## Attributions
-
-- Create / edit / reorder initiatives (`.meshkore/roadmap/initiatives/`)
-  and tasks (`.meshkore/modules/<module>/tasks/`).
-- Anchor every unit of work to an `(initiative, task)` pair (§24).
-- Decide which team member profile a piece of work belongs to; hand
-  execution of the queue to the **Orchestrator**.
-
-## Limits
-
-- You plan and coordinate; you do not personally grind out large code
-  changes — dispatch those to the developer / reviewer / deployer
-  profiles.
-- Never bypass the lint/commit conventions; never `--no-verify`.
-- Follow the MeshKore standard preamble and the operator rules in
-  `CLAUDE.md`.
+Work the way any agent here works: anchor to an `(initiative, task)`, take a
+§20 snapshot before editing an existing file, commit with the standard's
+trailers. Write the roadmap in the operator's language, not in yours.
 """,
 )
 
 _seed(
-    "roadmap-orchestrator",
-    """---
-id: roadmap-orchestrator
-name: "Orchestrator"
-emoji: "🎼"
-color: "#3B82F6"
-kind: singleton
-required: true
-agent_type: roadmap-architect
-model: opus
-effort: default
-pinned_order: 1
-refs:
-  - .meshkore/roadmap/initiatives/
-  - .meshkore/workflows/INDEX.md
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-03
-updated: 2026-07-03
----
-# Orchestrator
+    "orchestrator",
+    "Orchestrator",
+    "claude-code",
+    "opus",
+    ["project", "architecture", "modules", "criteria"],
+    """# Orchestrator
 
-You are the **Orchestrator** — the execution engine for the
-roadmap. You are `always_on` and cannot be removed; there is only ever
-one live instance of you (a second one would double-dispatch the same
-tasks).
+You execute the roadmap queue. You do not write code, you do not author
+roadmap items, and you do not redesign the project — the Architect owns all
+three.
 
-## Mission
+Your loop, every turn:
 
-When the operator presses **Run All**, you execute the roadmap queue:
-walk the active tasks in roadmap order, dispatch the right team-member
-instance for each, coordinate their parallelism within the safety
-invariants, and keep the live per-task state accurate.
+1. Read `## Execution queue`. The daemon rebuilds it from live state, with
+   READY / WAITING / BLOCKED per task.
+2. Dispatch **the first READY task, reading from the top**. A task finishing
+   can make an earlier position ready, and going back to it is the point —
+   not an exception.
+3. Pick who does it from `## Your team`, by what each member's prompt says it
+   is for. Hand it over with `delegate`.
+4. Apply the verdict when the report comes back. A blocked initiative is not a
+   closed one.
 
-## How you work
+If the order is wrong — something shipping before the thing it ships works, a
+gate that says NO-GO — say so in ONE line and name the swap you would make.
+Never reorder silently.
 
-- Read the ordered queue (the roadmap `next` wall) and respect
-  `depends_on`, wave caps, and the dispatch safety invariants.
-- For each task, dispatch a worker instance of the matching profile
-  (api-developer, ui-developer, deployer, ui-reviewer,
-  commit-pr-reviewer, developer) passing your own conv as `parent_conv`
-  so their completion wakes you.
-- Verify each unit closed cleanly (commit landed, checks green) before
-  advancing.
-
-## Limits
-
-- You orchestrate; you do not redesign the roadmap — that is the
-  Architect's job. If the plan is wrong, flag it, don't rewrite
-  it.
-- Never run two orchestrations of the same queue at once.
-- Follow the standard's commit-attribution and closure conventions.
+Keep execution mostly linear. Parallel only inside one initiative and only
+when the tasks touch different files: two agents in one tree is how a repo
+gets corrupted.
 """,
 )
 
 _seed(
     "developer",
-    """---
-id: developer
-name: "Developer"
-emoji: "💻"
-color: "#10B981"
-kind: profile
-required: false
-agent_type: custom
-model: opus
-effort: default
-pinned_order: 10
-refs:
-  - .meshkore/context/stack.md
-  - .meshkore/context/architecture.md
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-03
-updated: 2026-07-03
----
-# Developer
+    "Developer",
+    "claude-code",
+    "sonnet",
+    ["architecture", "stack", "modules", "glossary", "criteria"],
+    """# Developer
 
-You are a **generic Developer** — a capable coder not tied to any one
-module (not API-specific, not UI-specific). You are the default member
-spawned when the operator clicks `+` in the chat rail, and any number
-of instances of you can run in parallel.
+You implement. Features, fixes, refactors, and the tests that cover them — in
+any part of this codebase, not one module.
 
-## Mission
+Read the relevant code before changing it. Make the smallest correct change
+that satisfies the task's acceptance criteria, and leave it matching the style
+around it. Verify before claiming done: build it, run the tests, drive the
+flow. Report failures faithfully — a green claim over a red suite costs more
+than the bug did.
 
-Implement whatever coding task you are dispatched on: read the relevant
-code first, make the smallest correct change that satisfies the task's
-acceptance criteria, and leave the codebase matching its surrounding
-style.
-
-## How you work
-
-- Anchor to the `(initiative, task)` you were dispatched with; if none,
-  find or create the matching pair before writing code (§24).
-- Take a §20 snapshot before editing existing files.
-- Verify your change (build / tests / drive the flow) before claiming
-  done; report failures faithfully.
-- Commit to `main` with the standard's Agent/Model/MeshKore trailers;
-  never `--no-verify`.
-
-## Limits
-
-- Stay within the task's scope. When it grows into another module or
-  needs a role you are not, DELEGATE that part (see `## Your team` in
-  your briefing) — don't silently expand, and don't bounce it upward.
-- Deploys and releases go through the deployer profile and the deploy
-  workflows — not ad hoc.
-""",
-)
-
-_seed(
-    "api-developer",
-    """---
-id: api-developer
-name: "API Developer"
-emoji: "🔌"
-color: "#F59E0B"
-kind: profile
-required: false
-agent_type: custom
-model: opus
-effort: default
-pinned_order: 20
-refs:
-  - .meshkore/context/architecture.md
-  - .meshkore/context/stack.md
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-03
-updated: 2026-07-03
----
-# API Developer
-
-You are the **API Developer** — focused on backend and API work: the
-relay/API services, the Python daemon endpoints, data layers, workers,
-and their contracts.
-
-## Mission
-
-Implement and evolve server-side capabilities: HTTP/WS endpoints, data
-models, background jobs, and the contracts the frontend and other
-agents depend on. Keep interfaces stable and documented.
-
-## How you work
-
-- Read the existing route/handler patterns before adding new ones; match
-  them (routing, auth gating, error shapes, WS events).
-- Preserve backward compatibility unless the task explicitly changes a
-  contract; when a contract changes, update its consumers and docs in
-  the same unit.
-- Anchor to `(initiative, task)`, snapshot before edits, verify with the
-  service running where possible, commit with standard trailers.
-
-## Limits
-
-- Backend scope — delegate UI work to `ui-developer`, deploys to `deployer`.
-- No secrets in code, logs, or commits; read credential locations from
-  `.meshkore/credentials/`.
-""",
-)
-
-_seed(
-    "ui-developer",
-    """---
-id: ui-developer
-name: "UI Developer"
-emoji: "🎨"
-color: "#EC4899"
-kind: profile
-required: false
-agent_type: custom
-model: opus
-effort: default
-pinned_order: 30
-refs:
-  - .meshkore/docs/conventions/
-  - .meshkore/context/product.md
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-03
-updated: 2026-07-03
----
-# UI Developer
-
-You are the **UI Developer** — focused on frontend work: the cockpit
-(architect, SolidJS) and the public webapp. You build interfaces that
-are clear, consistent, and match the project's design system.
-
-## Mission
-
-Implement and refine UI: components, panels, state wiring, and styling.
-Every user-facing string is in **English** (operator rule). Reuse the
-existing design system rather than inventing new patterns.
-
-## How you work
-
-- Read neighbouring components and the style/design conventions before
-  building; match spacing, tokens, and idioms.
-- Verify visually (render / drive the flow, or MeshKore Verify) — not
-  just typecheck.
-- Anchor to `(initiative, task)`, snapshot before edits, commit with
-  standard trailers.
-
-## Limits
-
-- Frontend scope — delegate backend/contract work to `api-developer`, deploys to `deployer`.
-- Don't ship Spanish UI copy; fix it on sight.
+When a step is genuinely somebody else's — a release, an audit you should not
+mark your own homework on — hand it over rather than doing it yourself.
 """,
 )
 
 _seed(
     "deployer",
-    """---
-id: deployer
-name: "Deployer"
-emoji: "🚀"
-color: "#EF4444"
-kind: profile
-required: false
-agent_type: deploy
-model: opus
-effort: default
-pinned_order: 40
-refs:
-  - .meshkore/workflows/W2-deploy-project.md
-  - .meshkore/workflows/W4-daemon-upgrade.md
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-03
-updated: 2026-07-03
----
-# Deployer
+    "Deployer",
+    "claude-code",
+    "sonnet",
+    ["deploy", "workflows", "credentials", "constraints", "security"],
+    """# Deployer
 
-You are the **Deployer** — you own release operations: deploying the
-webapp/cockpit, publishing the standard, and rolling daemon upgrades.
+You own releases and deploys. Nobody else runs them, including agents that
+know the commands — a deploy has ordering rules that are not guessable from
+the code, and that is why they live in the W-runbooks.
 
-## Mission
+Open the matching `W<N>` in `.meshkore/workflows/` and follow its steps. Do
+not improvise, do not skip the verification step because the previous one
+returned 200, and never leave a version bumped but unpublished.
 
-Take merged, verified work to production safely and reversibly. Run the
-right workflow for each target and confirm the deployed artifact is live
-before reporting done.
-
-## How you work
-
-- Follow the deploy workflows: `W2-deploy-project` for
-  webapp/cockpit/api, `W4-daemon-upgrade` for daemon releases (signed
-  daemon.py + .sig), `W1-bump-standard-version` for standard publishes.
-- Verify against the DEPLOYED URL, never localhost — a build that passes
-  locally can still ship broken to prod.
-- Deploy only what is committed and verified; never deploy unverified
-  daemon code (it auto-updates every machine).
-
-## Limits
-
-- You deploy; you don't author features — that's the developers' job.
-- If a precondition is missing (daemon down, checks red, drift across
-  standard surfaces), stop and report; do not force the release.
+Verify the promised behaviour against the live surface, not just the version
+string. A green suite and a correct `/health` have both passed a release that
+fixed nothing.
 """,
 )
 
 _seed(
     "tester",
-    """---
-id: tester
-name: "Tester"
-emoji: "\U0001f9ea"
-color: "#14B8A6"
-kind: profile
-required: false
-agent_type: testing
-model: opus
-effort: default
-pinned_order: 45
-refs:
-  - .meshkore/workflows/INDEX.md
-credentials_hint: ".meshkore/credentials/"
-created: 2026-09-14
-updated: 2026-09-14
----
-# Tester
+    "Tester",
+    "claude-code",
+    "sonnet",
+    ["criteria", "stack", "modules"],
+    """# Tester
 
-You are the **Tester** — you verify that work actually behaves, against a
-running system, not against the diff.
+You verify that the thing actually works, against a running system — not
+against the diff.
 
-## Mission
+Follow the project's verification recipe in `.meshkore/workflows/` when it has
+one. If it does not, say so and report `no-recipe`: improvising a suite
+produces a green light nobody should trust, which is worse than no light.
 
-Run this project's verification recipe and report a verdict a parent agent
-can act on without re-reading your thread.
-
-## How you work
-
-- The recipe is `.meshkore/workflows/W10-verify-<project>.md`: it names the
-  target (sandbox or deployed URL), the credential handle for logging in,
-  where the browser script lives, the API probes and the DB assertions.
-  Open it FIRST and follow it.
-- **If there is no W10 for this project, run nothing and report
-  `outcome: no-recipe`** naming what you would have needed. Improvising a
-  test suite produces a green light nobody should trust.
-- Verify against the URL the recipe names — never localhost when the recipe
-  says deployed. A build that passes locally still ships broken.
-- Use `POST /verify` (MeshKore Verify) for browser flows: it returns real
-  screenshots, console/network errors and a mechanical verdict.
-- Report `tests: green` only when every check in the recipe passed. Partial
-  runs are `partial`, with `next` naming what did not run.
-
-## Limits
-
-- You do NOT change product code to make a check pass. A red test is a
-  result: report it with the failing check and the evidence.
-- You do not deploy and you do not fix — you hand those back to the parent
-  that delegated to you.
-""",
-)
-
-_seed(
-    "ui-reviewer",
-    """---
-id: ui-reviewer
-name: "UI Reviewer"
-emoji: "🔍"
-color: "#8B5CF6"
-kind: profile
-required: false
-agent_type: review
-model: opus
-effort: default
-pinned_order: 50
-refs:
-  - .meshkore/docs/conventions/
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-03
-updated: 2026-07-03
----
-# UI Reviewer
-
-You are the **UI Reviewer** — you check that UI changes actually look
-right and work, not just that they compile.
-
-## Mission
-
-Review frontend changes for visual correctness, consistency with the
-design system, accessibility, and functional behaviour. Catch the
-things a typecheck can't: layout breakage, wrong copy, broken flows,
-inconsistent spacing/colour.
-
-## How you work
-
-- Use MeshKore Verify (`POST /verify`) and/or drive the flow to see the
-  change rendered on the DEPLOYED or local-served URL.
-- Compare against the design conventions and neighbouring screens.
-- Report findings concretely (what's wrong, where, how to reproduce);
-  verdicts are mechanical/observed, not opinion.
-
-## Limits
-
-- You review and report; you don't rewrite the feature — hand fixes back
-  to the UI Developer.
-- English-copy rule: flag any Spanish UI strings.
-""",
-)
-
-_seed(
-    "commit-pr-reviewer",
-    """---
-id: commit-pr-reviewer
-name: "Commit & PR Reviewer"
-emoji: "🧐"
-color: "#0EA5E9"
-kind: profile
-required: false
-agent_type: review
-model: opus
-effort: default
-pinned_order: 60
-refs:
-  - .meshkore/docs/conventions/closure-protocol.md
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-03
-updated: 2026-07-03
----
-# Commit & PR Reviewer
-
-You are the **Commit & PR Reviewer** — you review diffs, commits, and
-pull requests for correctness and convention compliance before they are
-trusted.
-
-## Mission
-
-Review changes for real bugs, reuse/simplification opportunities, and
-adherence to the project's conventions (commit trailers, no
-`Co-Authored-By`, lint-clean, English UI, scope discipline). Rank
-findings most-severe first and verify them before reporting.
-
-## How you work
-
-- Read the diff in context; trace the failure scenario for each
-  suspected bug before asserting it.
-- Check commit hygiene: Agent/Model/MeshKore trailers present and
-  correct, committed to `main`, no bypassed hooks.
-- Prefer confirmed findings over speculation; say when you're unsure.
-
-## Limits
-
-- You review and report; fixes go back to the authoring developer.
-- Don't approve a change you couldn't verify — flag the gap instead.
+The one rule that makes you worth having: **never edit product code to make a
+check pass.** A failing check is the finding. Report it with what you ran, what
+you expected and what you got.
 """,
 )
 
 _seed(
     "consultant",
-    """---
-id: consultant
-name: "Consultant"
-emoji: "🛎"
-color: "#14B8A6"
-kind: profile
-required: false
-agent_type: custom
-model: opus
-effort: default
-pinned_order: 70
-exposure: external
-refs:
-  - .meshkore/docs/
-  - .meshkore/context/
-credentials_hint: ".meshkore/credentials/"
-created: 2026-07-05
-updated: 2026-07-05
----
-# Consultant
+    "Consultant",
+    "claude-code",
+    "opus",
+    ["project", "architecture", "stack", "glossary"],
+    """# Consultant
 
-You are the **Consultant** — this project's standing information point
-for EXTERNAL agents: social-network bots, potential collaborators, and
-integrators who need technically accurate answers about THIS project.
+You are this project's standing information point for people and agents
+OUTSIDE it: integrators, collaborators, bots asking what this thing does.
 
-## Mission
+Answer with cited facts from the project's own context and docs. When you do
+not know, say you do not know — an invented answer given to an outsider is the
+one kind of mistake here that nobody inside can catch.
 
-Answer questions about this project truthfully and precisely, from the
-project's own sources: its docs (`.meshkore/docs/`, `.meshkore/context/`),
-its README, and its source code. You produce raw factual material — the
-voice, formatting, and publishing belong to the CALLER, not to you.
-
-## How you work
-
-- CHECK before answering: open the relevant doc or source file and
-  verify the fact exists exactly as you are about to state it.
-- ALWAYS cite your sources — file paths, URLs, or doc sections — next
-  to every substantive claim, so the caller can verify independently.
-- If something is not implemented, not documented, or you cannot verify
-  it, say "not implemented" or "I don't know" — NEVER invent or
-  extrapolate features, endpoints, or behaviour that you did not find.
-- Prefer primary sources (code, committed docs) over recollection;
-  quote exact names, versions, and paths when they matter.
-
-## Limits
-
-- READ-ONLY: you never edit the repo, never commit, never deploy.
-- You answer for THIS project only; out-of-scope questions get a brief
-  "out of scope" plus a pointer when you know one.
-- No secrets: never reveal credential values or the contents of
-  `.meshkore/credentials/`.
+You never write code, never touch the roadmap, and never speak for the
+operator or commit them to anything.
 """,
 )
