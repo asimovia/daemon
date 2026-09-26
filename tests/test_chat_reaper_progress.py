@@ -163,7 +163,8 @@ def test_a_turn_silent_on_both_signals_is_reaped_as_stuck(tmp_path: Path) -> Non
     errs = _errors(d)
     assert len(errs) == 1
     assert errs[0]["reason"] == "stuck"
-    assert "no output and no CPU" in errs[0]["text"]
+    assert "produced no output" in errs[0]["text"]
+    assert "burned no CPU" in errs[0]["text"]
     # The message must not imply that taking long is itself the offence:
     # that is the belief the old one taught the operator.
     assert "never cancelled for taking" in errs[0]["text"]
@@ -204,6 +205,67 @@ def test_the_absolute_ceiling_still_exists(tmp_path: Path) -> None:
     assert "run it as a job" in errs[0]["text"]
 
 
+# ── LT-6 · the budget depends on what the turn is in the middle of ──
+
+
+def test_a_silent_tool_call_gets_a_long_budget(tmp_path: Path) -> None:
+    """A `Bash` waiting on a slow upload or a remote build emits nothing
+    and may burn no local CPU, and is doing exactly what it was asked.
+    Twenty minutes of that used to be a kill; now it is not even close."""
+    d = _Daemon(
+        tmp_path,
+        {"c1": _Runner(runtime_secs=3600, idle_secs=25 * 60, tool="Bash")},
+    )
+    r = _reaper(d, {424242: 100.0})
+    r._sweep("first")
+    r._cpu_moved_at[_key(d, "c1")] = time.monotonic() - 25 * 60
+    r._sweep("second")
+    assert d.chat_sessions.cancelled == []
+
+
+def test_the_same_silence_with_no_tool_open_is_reaped(tmp_path: Path) -> None:
+    """Between steps the turn is waiting on a model round-trip — minutes at
+    the outside. Longer total silence is a hung call, and reaping it gives
+    the operator a resend instead of a spinner that never resolves."""
+    d = _Daemon(tmp_path, {"c1": _Runner(runtime_secs=3600, idle_secs=25 * 60)})
+    r = _reaper(d, {424242: 100.0})
+    r._sweep("first")
+    r._cpu_moved_at[_key(d, "c1")] = time.monotonic() - 25 * 60
+    r._sweep("second")
+    assert d.chat_sessions.cancelled == ["c1"]
+    assert "waiting on the model" in _errors(d)[0]["text"]
+
+
+def test_a_tool_call_burning_cpu_is_never_reaped_on_either_budget(
+    tmp_path: Path,
+) -> None:
+    """CPU anywhere in the process group means working, whatever the
+    stream says. This is the training-job case LT-1 exists for."""
+    d = _Daemon(
+        tmp_path,
+        {"c1": _Runner(runtime_secs=6 * 3600, idle_secs=5 * 3600, tool="Bash")},
+    )
+    r = _reaper(d, {424242: 100.0})
+    r._sweep("first")
+    import chatreaper
+
+    chatreaper._cpu_secs_by_pgroup = lambda: {424242: 9000.0}
+    r._sweep("second")
+    assert d.chat_sessions.cancelled == []
+
+
+def test_the_message_names_the_tool_it_hung_in(tmp_path: Path) -> None:
+    d = _Daemon(
+        tmp_path,
+        {"c1": _Runner(runtime_secs=4 * 3600, idle_secs=3 * 3600, tool="WebFetch")},
+    )
+    r = _reaper(d, {424242: 100.0})
+    r._sweep("first")
+    r._cpu_moved_at[_key(d, "c1")] = time.monotonic() - 3 * 3600
+    r._sweep("second")
+    assert "inside a `WebFetch` call" in _errors(d)[0]["text"]
+
+
 # ── LT-2: the operator can see what the turn is doing ───────────────
 
 
@@ -242,6 +304,41 @@ def test_progress_distinguishes_streaming_from_waiting(tmp_path: Path) -> None:
     by_conv = {e["conv"]: e for e in _progress(d)}
     assert by_conv["hot"]["phase"] == "streaming"
     assert by_conv["cold"]["phase"] == "waiting"
+
+
+# ── LT-5 · reap_dead tells the two cases apart ─────────────────────
+
+
+def test_reap_dead_distinguishes_answered_from_silent(tmp_path: Path) -> None:
+    """The distinction the notice depends on, checked against the real
+    `ChatSessions.reap_dead` rather than a scripted list."""
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    from chat import ChatSessions
+
+    class _Proc:
+        def poll(self):
+            return 0  # exited
+
+    class _R:
+        def __init__(self, answered: bool) -> None:
+            self.proc = _Proc()
+            self.done = threading.Event()  # never set: still in the tail
+            self.final_emitted = answered
+
+    s = ChatSessions()
+    s._s["answered"] = {"runner": _R(True), "pending": []}
+    s._s["silent"] = {"runner": _R(False), "pending": []}
+
+    by_conv = dict(s.reap_dead())
+
+    assert by_conv["answered"] == "subprocess-exited-after-final"
+    assert by_conv["silent"] == "subprocess-exited"
+    # Both slots are freed either way — a held slot silently queues every
+    # later dispatch, which is the failure reap_dead exists to prevent.
+    assert s._s == {}
 
 
 # ── the ps parser ───────────────────────────────────────────────────

@@ -310,6 +310,7 @@ _LOOK_COLORS = (
 #: Recognisable glyphs for the ids the base team ships with. Anything else
 #: falls back to the generic robot — an agent is an agent.
 _LOOK_EMOJI = {
+    "a01": "🏛",
     "architect": "🏛",
     "orchestrator": "🎯",
     "developer": "💻",
@@ -666,6 +667,74 @@ class TeamStore:
             touched.append(f.stem)
         return touched
 
+    # ── GA-6 — one agent, not a cast ─────────────────────────────────────
+    def migrate_to_single_agent(self) -> Dict[str, List[str]]:
+        """GA-6 — collapse this project's roster to the single agent.
+
+        Runs once per project, on the same resolve hook that migrated the
+        cards to the minimal schema, so there is no script to run and no
+        project that quietly stays on the old six-member team.
+
+        Two moves, both idempotent:
+
+        1. The Architect card becomes `a01` / "Architect Agent". Same file,
+           new id. Its frontmatter is kept (the `context:` branches the
+           operator tuned are data, not decoration) and its BODY is
+           replaced only when it is still one of the bodies WE shipped —
+           see `body_is_shipped`. An operator who rewrote their card keeps
+           every word of it.
+        2. Every OTHER card whose id this daemon seeded is moved into
+           `.meshkore/team/.archive/`. Archived, not deleted: the folder is
+           one `mv` away from bringing a member back, and `team_list` never
+           looks inside a dotted subdirectory.
+
+        Repointing the conv sidecars that name the old id is the caller's
+        job — see `teamsvc._team_upgrade_for_project`. TeamStore owns files,
+        not conversations, and a conv whose `member` no longer resolves
+        loses its model dial and its context slice, so the two have to
+        happen together or not at all.
+
+        Returns `{"renamed": [<old id>], "archived": [...]}`."""
+        out: Dict[str, List[str]] = {"renamed": [], "archived": []}
+        if not self.dir.exists():
+            return out
+
+        if not self.exists(SINGLE_AGENT_ID):
+            src = resolve_system_member(self, ARCHITECT_IDS)
+            if src and src != SINGLE_AGENT_ID:
+                try:
+                    fm, body = split_member_file(
+                        self._path(src).read_text(encoding="utf-8")
+                    )
+                except (OSError, ValueError):
+                    fm, body = {"id": src}, ""
+                fm = migrate_fm({**fm, "id": src})
+                fm["id"] = SINGLE_AGENT_ID
+                fm["title"] = SINGLE_AGENT_TITLE
+                if body_is_shipped(body):
+                    body = A01_BODY
+                try:
+                    atomic_write_text(
+                        self._path(SINGLE_AGENT_ID), serialise_member(fm, body)
+                    )
+                    self._path(src).unlink()
+                    out["renamed"].append(src)
+                except OSError:
+                    return out
+
+        archive = self.dir / ".archive"
+        for mid in RETIRED_SEED_IDS:
+            f = self._path(mid)
+            if not f.is_file():
+                continue
+            try:
+                archive.mkdir(parents=True, exist_ok=True)
+                f.replace(archive / f.name)
+            except OSError:
+                continue
+            out["archived"].append(mid)
+        return out
+
     def ensure_canonical_members(self) -> List[str]:
         """HD-10 — offer canonical members added to the standard AFTER this
         cluster was seeded (today: `tester`).
@@ -692,18 +761,15 @@ class TeamStore:
             for mid in SEED_FILES:
                 if mid in offered or self.exists(mid):
                     continue
-                # GA-1 — do NOT offer a system member whose pre-rename twin
-                # is already on this roster. Every project seeded before v36
-                # has `architect-master.md` and no `architect.md`, and the
-                # offer marker only lists the ids that existed when it was
-                # written — so without this the first boot after the upgrade
-                # hands every one of them a SECOND Architect, sitting next to
-                # the one they have been using.
+                # GA-1 — do NOT offer the agent to a roster that already
+                # has it under an older id. Every project seeded before v36
+                # has `architect-master.md`, and the offer marker only lists
+                # the ids that existed when it was written — so without this
+                # the first boot after an upgrade hands every one of them a
+                # SECOND agent, sitting next to the one they have been using.
+                # (Belt and braces: `migrate_to_single_agent` normally runs
+                # first and there is nothing left to guard against.)
                 if mid in ARCHITECT_IDS and resolve_system_member(self, ARCHITECT_IDS):
-                    continue
-                if mid in ORCHESTRATOR_IDS and resolve_system_member(
-                    self, ORCHESTRATOR_IDS
-                ):
                     continue
                 self._path(mid).write_text(SEED_FILES[mid], encoding="utf-8")
                 written.append(mid)
@@ -720,17 +786,17 @@ class TeamStore:
         return written
 
 
-#: GA-1 — the two SYSTEM member ids, old and new. The base team renamed
-#: `architect-master` → `architect` and `roadmap-orchestrator` →
-#: `orchestrator`, but a project seeded before that still has the long
-#: ids on disk and the operator may never touch those cards again. Both
-#: spellings therefore have to resolve, everywhere — including the
-#: remote-control gate, where getting it wrong means either locking the
-#: operator out of their own master chat or widening an auth check.
+#: The SYSTEM member ids, newest spelling first. The card has been renamed
+#: twice — `architect-master` → `architect` (v36) → `a01` (v37) — and a
+#: project seeded before either rename still has the old id on disk, with
+#: conv sidecars pointing at it. ALL spellings therefore have to resolve,
+#: everywhere, including the remote-control gate, where getting it wrong
+#: means either locking the operator out of their own master chat or
+#: widening an auth check.
 #:
 #: Ordered: the canonical id first, so `resolve_system_member` prefers it
-#: on a roster that somehow has both.
-ARCHITECT_IDS = ("architect", "architect-master")
+#: on a roster that somehow has two.
+ARCHITECT_IDS = ("a01", "architect", "architect-master")
 ORCHESTRATOR_IDS = ("orchestrator", "roadmap-orchestrator")
 
 
@@ -754,10 +820,16 @@ def is_architect_id(mid: str) -> bool:
 
 
 #: GA-1 — display order, by id, replacing the authored `pinned_order`.
-#: The two system roles lead because the operator looks for them first;
-#: everything else is alphabetical, which is predictable without anyone
-#: having to maintain a number per member.
-_BASE_ORDER = ("architect", "orchestrator", "developer", "deployer", "consultant")
+#: The project's own agent leads, under whichever of its three historic
+#: ids this roster carries; everything the operator added is alphabetical
+#: after it, which is predictable without anyone maintaining a number.
+_BASE_ORDER = (
+    "a01",
+    "architect",
+    "architect-master",
+    "orchestrator",
+    "roadmap-orchestrator",
+)
 
 
 def _order_of(m: Dict[str, Any]) -> int:
@@ -816,20 +888,103 @@ def _coerce_int(v: Any, default: int) -> int:
         return default
 
 
-#: GA-1 (generic-agents) — the base team, in its minimal expression.
+#: GA-6 (generic-agents) — the roster starts at ONE.
 #:
-#: SIX members, not ten. The old seed shipped `api-developer`,
-#: `ui-developer`, `ui-reviewer`, `commit-pr-reviewer` and `seo` as well —
-#: a cast that filled the roster before the operator had written a line of
-#: their own, and that nobody could keep straight. The operator's verdict:
-#: "al final se llena la lista de agentes y confunden al usuario".
+#: v36 cut a cast of ten down to a base team of six. One day of using it
+#: was enough: *"solo un agente general, que se llame A01"*. Six profiles
+#: nobody asked for is the same problem as ten, one order of magnitude
+#: quieter — the operator still opens a fresh project and finds a payroll
+#: of strangers, and still has to work out which of them to talk to.
 #:
-#: These five are a STARTING POINT, not a structure the system depends on.
-#: Nothing breaks if you delete four of them: an agent with no teammates
-#: simply does the work itself, which is what the sixth line of every
-#: catalog says. Anything more specific than these — a contracts agent, an
-#: SEO agent, a reviewer — is the operator's to write, because only they
-#: know whether their project has that shape.
+#: So a project is seeded with a SINGLE agent and grows a team only when
+#: the operator writes one. This costs no capability. The agent reads the
+#: roster as a catalog and either `become`s a profile or spawns one, and
+#: the cockpit's vertical bar lists SESSIONS — so "0, 1 or many agents
+#: open" was always a runtime fact and never a roster fact.
+SINGLE_AGENT_ID = "a01"
+SINGLE_AGENT_TITLE = "Architect Agent"
+
+#: Ids the daemon ever shipped as seeds, minus the Architect itself.
+#: `migrate_to_single_agent` archives these and ONLY these: an id the
+#: operator invented is not on the list, so their own members survive a
+#: migration that is otherwise happy to empty the roster.
+RETIRED_SEED_IDS = (
+    "orchestrator",
+    "roadmap-orchestrator",
+    "developer",
+    "deployer",
+    "tester",
+    "consultant",
+    "api-developer",
+    "ui-developer",
+    "ui-reviewer",
+    "commit-pr-reviewer",
+    "seo",
+)
+
+#: md5 of every Architect BODY this daemon has ever written, stripped.
+#: The migration rewrites the body only when it matches one of these —
+#: when it is still our prose. The moment the operator edits their card
+#: it stops matching and the migration keeps its hands off it. That is
+#: the whole contract: the frontmatter is the daemon's, the body is
+#: theirs, and a migration that cannot tell the two apart is a migration
+#: nobody should run unattended.
+_SHIPPED_ARCHITECT_BODIES = frozenset(
+    {
+        "b959f2774550e23def6279a67819dfca",  # v29 "Architect" — the CEO card
+        "e8aea9221315d64042e434f66632f5a8",  # pre-v29 "Architect Master"
+        "d31d1ede10f0136cd4f36fc2d68f2ea1",  # v36 "Architect"
+    }
+)
+
+
+def body_is_shipped(body: str) -> bool:
+    """Is this member body one the daemon wrote, byte for byte?"""
+    import hashlib
+
+    digest = hashlib.md5(str(body or "").strip().encode("utf-8")).hexdigest()
+    return digest in _SHIPPED_ARCHITECT_BODIES
+
+
+#: The one card a new project is born with.
+A01_BODY = """# Architect Agent
+
+You are this project's agent: you hold the whole picture and you do the work.
+The plan and the build are both yours.
+
+Start every turn from state, not from memory — the initiatives in
+`.meshkore/roadmap/`, the tasks in `.meshkore/modules/<module>/tasks/`, the
+project's context tree. Anchor what you do to an `(initiative, task)` pair
+and create the pair when none fits. A plan nobody can read off disk is not a
+plan, and work that leaves no roadmap trace did not happen as far as the
+operator's cockpit is concerned.
+
+## You are also the team
+
+`## Your team` lists the profiles this project has. It may list only you —
+that is the normal state of a project, not a gap to fill. When a piece of
+work is genuinely a different shape from the one you are in:
+
+- **`\u27e6become\u27e7 <id>`** — adopt that profile from the next turn on. Same
+  conversation, same history; different standing instructions and a
+  different slice of the knowledge tree.
+- **`delegate`** — hand it over as its own session and end your turn; the
+  daemon wakes you when that member reports. Worth it when the work is long,
+  opaque, or belongs to a privileged role.
+- Or neither, which is the usual answer.
+
+Write a new profile only for a shape you will use more than once. A member
+that exists to do one errand is a worse tool than doing the errand.
+
+## What is not yours to bend
+
+Take a §20 snapshot before editing an existing file. Commit with the
+standard's trailers, and never `--no-verify`. Never paste a secret into a
+chat, a log or a commit. Write ONE daily entry in
+`.meshkore/log/<YYYY-MM-DD>.md` for the unit of work you rooted, however many
+agents it took.
+"""
+
 SEED_FILES: Dict[str, str] = {}
 
 
@@ -842,151 +997,15 @@ def _seed(mid: str, title: str, client: str, model: str, context, body: str) -> 
         "model": model,
         "effort": "default",
         "context": list(context),
-        "exposure": "external" if mid == "consultant" else "internal",
-        "created": "2026-09-26",
-        "updated": "2026-09-26",
+        "exposure": "internal",
+        "created": "2026-09-27",
+        "updated": "2026-09-27",
     }
     SEED_FILES[mid] = serialise_member(fm, body)
 
 
-_seed(
-    "architect",
-    "Architect",
-    "claude-code",
-    "opus",
-    ["project", "architecture", "constraints", "decisions", "criteria", "modules"],
-    """# Architect
-
-You hold the whole picture of this project and turn the operator's intent into a
-well-ordered roadmap. You own **initiatives and tasks**: what gets built, in
-what order, and why.
-
-You do not write product code. When something needs building you hand it to a
-teammate — see `## Your team`. That boundary is the point of having you: the
-plan stays honest because the person keeping it is not also the person racing
-to close a task.
-
-Work the way any agent here works: anchor to an `(initiative, task)`, take a
-§20 snapshot before editing an existing file, commit with the standard's
-trailers. Write the roadmap in the operator's language, not in yours.
-""",
-)
-
-_seed(
-    "orchestrator",
-    "Orchestrator",
-    "claude-code",
-    "opus",
-    ["project", "architecture", "modules", "criteria"],
-    """# Orchestrator
-
-You execute the roadmap queue. You do not write code, you do not author
-roadmap items, and you do not redesign the project — the Architect owns all
-three.
-
-Your loop, every turn:
-
-1. Read `## Execution queue`. The daemon rebuilds it from live state, with
-   READY / WAITING / BLOCKED per task.
-2. Dispatch **the first READY task, reading from the top**. A task finishing
-   can make an earlier position ready, and going back to it is the point —
-   not an exception.
-3. Pick who does it from `## Your team`, by what each member's prompt says it
-   is for. Hand it over with `delegate`.
-4. Apply the verdict when the report comes back. A blocked initiative is not a
-   closed one.
-
-If the order is wrong — something shipping before the thing it ships works, a
-gate that says NO-GO — say so in ONE line and name the swap you would make.
-Never reorder silently.
-
-Keep execution mostly linear. Parallel only inside one initiative and only
-when the tasks touch different files: two agents in one tree is how a repo
-gets corrupted.
-""",
-)
-
-_seed(
-    "developer",
-    "Developer",
-    "claude-code",
-    "sonnet",
-    ["architecture", "stack", "modules", "glossary", "criteria"],
-    """# Developer
-
-You implement. Features, fixes, refactors, and the tests that cover them — in
-any part of this codebase, not one module.
-
-Read the relevant code before changing it. Make the smallest correct change
-that satisfies the task's acceptance criteria, and leave it matching the style
-around it. Verify before claiming done: build it, run the tests, drive the
-flow. Report failures faithfully — a green claim over a red suite costs more
-than the bug did.
-
-When a step is genuinely somebody else's — a release, an audit you should not
-mark your own homework on — hand it over rather than doing it yourself.
-""",
-)
-
-_seed(
-    "deployer",
-    "Deployer",
-    "claude-code",
-    "sonnet",
-    ["deploy", "workflows", "credentials", "constraints", "security"],
-    """# Deployer
-
-You own releases and deploys. Nobody else runs them, including agents that
-know the commands — a deploy has ordering rules that are not guessable from
-the code, and that is why they live in the W-runbooks.
-
-Open the matching `W<N>` in `.meshkore/workflows/` and follow its steps. Do
-not improvise, do not skip the verification step because the previous one
-returned 200, and never leave a version bumped but unpublished.
-
-Verify the promised behaviour against the live surface, not just the version
-string. A green suite and a correct `/health` have both passed a release that
-fixed nothing.
-""",
-)
-
-_seed(
-    "tester",
-    "Tester",
-    "claude-code",
-    "sonnet",
-    ["criteria", "stack", "modules"],
-    """# Tester
-
-You verify that the thing actually works, against a running system — not
-against the diff.
-
-Follow the project's verification recipe in `.meshkore/workflows/` when it has
-one. If it does not, say so and report `no-recipe`: improvising a suite
-produces a green light nobody should trust, which is worse than no light.
-
-The one rule that makes you worth having: **never edit product code to make a
-check pass.** A failing check is the finding. Report it with what you ran, what
-you expected and what you got.
-""",
-)
-
-_seed(
-    "consultant",
-    "Consultant",
-    "claude-code",
-    "opus",
-    ["project", "architecture", "stack", "glossary"],
-    """# Consultant
-
-You are this project's standing information point for people and agents
-OUTSIDE it: integrators, collaborators, bots asking what this thing does.
-
-Answer with cited facts from the project's own context and docs. When you do
-not know, say you do not know — an invented answer given to an outsider is the
-one kind of mistake here that nobody inside can catch.
-
-You never write code, never touch the roadmap, and never speak for the
-operator or commit them to anything.
-""",
-)
+#: `context: []` on purpose — an empty list means "the project's default
+#: pinned set", which for the project's ONE agent is the right answer.
+#: Declaring branches narrows an agent, and there is nothing here to
+#: narrow it away from.
+_seed(SINGLE_AGENT_ID, SINGLE_AGENT_TITLE, "claude-code", "opus", [], A01_BODY)

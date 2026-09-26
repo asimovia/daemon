@@ -139,6 +139,13 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         self.pid: Optional[int] = None
         self.proc: Any = None  # subprocess.Popen
         self.done = threading.Event()
+        # LT-5 — set the instant this turn's `chat.assistant.final` is on
+        # the wire. `done` is only set at the very END of the reader loop,
+        # after usage, anchors, task resolution and auto-archive have run —
+        # seconds of work during which the subprocess has ALREADY exited.
+        # The reaper used to read that window as "the process died without
+        # answering" and post a failure notice underneath the answer.
+        self.final_emitted = False
         self.cancelled = False
         self._cumulative_text = ""
         # SRL1 (py-1.13.1) — instance attrs the snapshot reader (SRL2)

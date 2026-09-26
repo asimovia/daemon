@@ -25,9 +25,15 @@ independent signals, either one enough:
     tool call (a `Bash` running a training script emits tool.use and
     then nothing at all until it returns, sometimes hours later).
 
-Only silence on BOTH for `IDLE_TIMEOUT_SECS` means stuck. Duration
-alone never does; `ABSOLUTE_MAX_SECS` is a 24-hour backstop so nothing
-is literally immortal."""
+Only silence on BOTH means stuck, and how long "silent" is allowed to
+last depends on what the turn is in the middle of (LT-6): inside a tool
+call it is 45 minutes, because a `Bash` waiting on a slow upload or a
+remote build is doing exactly what it was asked; between steps, waiting
+on the model, it is 10 minutes, because that round-trip is minutes at
+the outside and longer silence is a hung call rather than thinking.
+
+Duration alone never reaps anything; `ABSOLUTE_MAX_SECS` is a 24-hour
+backstop so nothing is literally immortal."""
 
 from __future__ import annotations
 
@@ -120,13 +126,27 @@ class ChatSessionReaper(ProjectSweeper):
 
     NAME = "chat-reaper"
     TICK_SECS = 30
-    # LT-1 — how long a turn may show NO sign of life at all (no stream
+    # LT-6 — how long a turn may show NO sign of life at all (no stream
     # event AND no CPU anywhere in its process group) before we call it
-    # stuck. Generous on purpose: the cost of reaping a working turn is
-    # hours of lost work and a repo left half-edited, while the cost of
-    # letting a truly hung one sit is one stale spinner the operator can
-    # stop by hand.
-    IDLE_TIMEOUT_SECS = 60 * 20  # 20 minutes of total silence
+    # stuck. Two thresholds, because "silent" means different things
+    # depending on what the turn is in the middle of. Operator, 2026-09-27:
+    # "if agent is executing something, we shouldn't stop it, if not, we
+    # can maybe end before, but I need to execute things and evaluate
+    # them, independently on how long this does take."
+    #
+    # INSIDE A TOOL CALL — a `Bash` waiting on a slow upload, a remote
+    # build, a network fetch, a database restore. It emits nothing and may
+    # burn no CPU locally for a long time and still be doing exactly what
+    # it was asked. Erring long here costs a stale spinner; erring short
+    # costs the work.
+    IDLE_IN_TOOL_SECS = 60 * 45  # 45 minutes
+    #
+    # NO TOOL OPEN — the turn is between steps, waiting on the model. That
+    # round-trip is minutes at the outside, so total silence for much
+    # longer is a hung call, not thinking. Shorter on purpose: this is the
+    # case where reaping early gives the operator a resend instead of a
+    # spinner that will never resolve.
+    IDLE_WAITING_SECS = 60 * 10  # 10 minutes
     # Backstop so nothing is immortal if both probes somehow lie. Not a
     # work budget — a turn legitimately supervising a long job is
     # expected to live for hours.
@@ -237,16 +257,31 @@ class ChatSessionReaper(ProjectSweeper):
         reaped = self.daemon.chat_sessions.reap_dead()
         for conv, reason in reaped:
             _log(f"chat-reaper: reaped conv={conv} reason={reason} source={source}")
-            # ORC0 — only ONE of the three reap reasons means the operator
-            # got no answer. `done-set-but-slot-held` and `runner-missing`
-            # are the opposite: the runner finished (that is what set
-            # `done`) and the slot was simply released a beat late, so the
-            # final is already in the thread. Telling the operator "the
-            # turn ended without a reply" underneath a turn that answered
-            # is REL1 crying wolf — observed 2026-09-21 on the demo-clone
-            # orchestrator, 4 seconds after it posted its reply. The slot
-            # still gets popped and conv.activity still goes false; the
-            # only thing suppressed is the bubble.
+            # ORC0/LT-5 — only ONE of the FOUR reap reasons means the
+            # operator got no answer.
+            #
+            # `done-set-but-slot-held` and `runner-missing` are the
+            # opposite: the runner finished (that is what set `done`) and
+            # the slot was released a beat late, so the final is already in
+            # the thread. ORC0 silenced those on 2026-09-21 after the
+            # demo-clone orchestrator was told "the turn ended without a
+            # reply" four seconds after posting one.
+            #
+            # LT-5 — `subprocess-exited` had the SAME defect and ORC0 did
+            # not catch it, because the check was "is `done` set" and
+            # `done` is set at the very END of the reader loop: after the
+            # final is broadcast there are still seconds of usage
+            # accounting, anchor handling, task resolution and
+            # auto-archive, and the subprocess has already exited
+            # throughout. Two more false alarms on 2026-09-26 (0.3 s and
+            # 2.2 s after real answers of 3,647 chars and a full report).
+            # `reap_dead` now distinguishes the case by the runner's
+            # `final_emitted` flag, so the notice fires only when the
+            # process really did die with nothing said.
+            #
+            # In every suppressed case the slot is still popped and
+            # conv.activity still goes false; the only thing suppressed is
+            # the bubble.
             if reason == "subprocess-exited":
                 self._emit_chat_error(
                     conv,
@@ -277,7 +312,7 @@ class ChatSessionReaper(ProjectSweeper):
         # bumped by the reader loop) and CPU burned anywhere in the
         # child's process group (the only evidence there IS while the
         # turn sits inside one long tool call). We reap only when BOTH
-        # have been silent for `IDLE_TIMEOUT_SECS`.
+        # have been silent for the budget that fits what it is doing.
         #
         # This phase also emits `conv.progress` for every live turn, so
         # the cockpit can say what the agent is actually doing rather
@@ -336,10 +371,13 @@ class ChatSessionReaper(ProjectSweeper):
                 mono=mono,
             )
 
-            stuck = (
-                idle_stream >= self.IDLE_TIMEOUT_SECS
-                and idle_cpu >= self.IDLE_TIMEOUT_SECS
-            )
+            # LT-6 — the budget depends on what the turn is in the middle
+            # of. Both signals must be silent for it either way: CPU
+            # anywhere in the process group still means "working", whatever
+            # phase the stream says it is in.
+            in_tool = bool(getattr(runner, "_open_tool", None))
+            budget = self.IDLE_IN_TOOL_SECS if in_tool else self.IDLE_WAITING_SECS
+            stuck = idle_stream >= budget and idle_cpu >= budget
             over_cap = runtime >= self.ABSOLUTE_MAX_SECS
             if not stuck and not over_cap:
                 continue
@@ -356,11 +394,16 @@ class ChatSessionReaper(ProjectSweeper):
                 )
             else:
                 reason = "stuck"
+                where = (
+                    f"inside a `{getattr(runner, '_open_tool', None)}` call"
+                    if in_tool
+                    else "waiting on the model"
+                )
                 text = (
-                    f"The turn was cancelled: no output and no CPU for {mins}"
-                    " minutes, so the process was hung rather than busy."
-                    " A turn that keeps working is never cancelled for taking"
-                    " long. Resend to try again."
+                    f"The turn was cancelled: {where}, it produced no output"
+                    f" and burned no CPU for {mins} minutes, so the process"
+                    " was hung rather than busy. A turn that keeps working is"
+                    " never cancelled for taking long. Resend to try again."
                 )
             _log(
                 f"chat-reaper: {reason} conv={conv} runtime={int(runtime)}s "
@@ -378,6 +421,8 @@ class ChatSessionReaper(ProjectSweeper):
                     "runtime_secs": int(runtime),
                     "idle_stream_secs": int(idle_stream),
                     "idle_cpu_secs": int(idle_cpu),
+                    "budget_secs": int(budget),
+                    "in_tool": in_tool,
                     "tool_calls": int(getattr(runner, "tool_calls_count", 0) or 0),
                 },
             )

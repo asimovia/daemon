@@ -161,20 +161,18 @@ def test_an_unknown_member_still_gets_a_glyph(tmp_path: Path) -> None:
 # ── GA-1 · the base team ───────────────────────────────────────────────
 
 
-def test_the_base_team_is_six_members(tmp_path: Path) -> None:
-    """Ten was the problem ("se llena la lista de agentes"). Six is the set
-    the operator enumerated: architect, orchestrator, consultant, developer,
-    deployer, tester."""
+def test_a_new_project_is_born_with_one_agent(tmp_path: Path) -> None:
+    """GA-6 — ten was the problem, six was the same problem quieter. A
+    project starts with ONE agent and grows a team only if the operator
+    writes one."""
     p = _P(tmp_path)
-    assert T.TeamStore(p).seed_defaults() == 6
-    assert T.TeamStore(p).ids() == [
-        "architect",
-        "consultant",
-        "deployer",
-        "developer",
-        "orchestrator",
-        "tester",
-    ]
+    assert T.TeamStore(p).seed_defaults() == 1
+    assert T.TeamStore(p).ids() == ["a01"]
+    card = T.TeamStore(p).team_get("a01")
+    assert card["frontmatter"]["title"] == "Architect Agent"
+    # `context: []` — the project's default pinned set. Declaring branches
+    # narrows an agent and there is nothing to narrow this one away from.
+    assert card["frontmatter"]["context"] == []
 
 
 def test_seeded_cards_are_already_in_the_minimal_schema(tmp_path: Path) -> None:
@@ -211,10 +209,10 @@ def test_upgrading_a_pre_v36_roster_does_not_add_a_second_architect(
     tmp_path: Path,
 ) -> None:
     """Every project seeded before v36 has `architect-master.md` and no
-    `architect.md`, and the offer marker only lists the ids that existed
-    when it was written. Without the guard, the first boot after the
-    upgrade hands each of them a SECOND Architect sitting next to the one
-    they have been using."""
+    `architect.md` or `a01.md`, and the offer marker only lists the ids
+    that existed when it was written. Without the guard, the first boot
+    after the upgrade hands each of them a SECOND agent sitting next to the
+    one they have been using."""
     import json
 
     p = _P(tmp_path)
@@ -227,12 +225,10 @@ def test_upgrading_a_pre_v36_roster_does_not_add_a_second_architect(
 
     added = store.ensure_canonical_members()
 
-    assert "architect" not in added
-    assert "orchestrator" not in added
+    assert added == []
     assert "architect-master" in store.ids()
     assert "architect" not in store.ids()
-    # Canonical members it genuinely lacks are still offered.
-    assert "tester" in added
+    assert "a01" not in store.ids()
 
 
 # ── GA-2 · one role, and the tag that is not a role ────────────────────
@@ -337,3 +333,218 @@ def test_legacy_payload_keys_are_accepted_and_dropped(tmp_path: Path) -> None:
     fm, _ = T.split_member_file((p.team_dir / "old.md").read_text())
     assert fm["title"] == "Old Shape"
     assert "name" not in fm and "emoji" not in fm and "refs" not in fm
+
+
+# ── GA-6 · one agent, not a cast ───────────────────────────────────────
+
+
+def _pre_ga6_roster(tmp_path: Path) -> "_P":
+    """A project as v36 left it: the Architect under its pre-rename id plus
+    the five seeded teammates."""
+    p = _P(tmp_path)
+    store = T.TeamStore(p)
+    for mid in (
+        "architect-master",
+        "roadmap-orchestrator",
+        "developer",
+        "deployer",
+        "tester",
+        "consultant",
+    ):
+        store.team_create({"id": mid, "model": "opus"}, today="2026-07-01")
+    return p
+
+
+def test_the_roster_collapses_to_the_one_agent(tmp_path: Path) -> None:
+    """GA-6 — "que cada proyecto nuestro solo tenga uno ya"."""
+    p = _pre_ga6_roster(tmp_path)
+    store = T.TeamStore(p)
+
+    moved = store.migrate_to_single_agent()
+
+    assert store.ids() == ["a01"]
+    assert moved["renamed"] == ["architect-master"]
+    assert sorted(moved["archived"]) == [
+        "consultant",
+        "deployer",
+        "developer",
+        "roadmap-orchestrator",
+        "tester",
+    ]
+    assert store.team_get("a01")["frontmatter"]["title"] == "Architect Agent"
+
+
+def test_archived_means_moved_not_deleted(tmp_path: Path) -> None:
+    """Archived, not deleted: the folder is one `mv` away from bringing a
+    member back, and `team_list` never looks inside a dotted subdir."""
+    p = _pre_ga6_roster(tmp_path)
+    T.TeamStore(p).migrate_to_single_agent()
+    archived = sorted(f.name for f in (p.team_dir / ".archive").glob("*.md"))
+    assert archived == [
+        "consultant.md",
+        "deployer.md",
+        "developer.md",
+        "roadmap-orchestrator.md",
+        "tester.md",
+    ]
+
+
+def test_a_member_the_operator_invented_is_never_archived(tmp_path: Path) -> None:
+    """The archive list is the set of ids the DAEMON seeded. An id the
+    operator chose is not on it, and a migration that happily empties a
+    roster must not touch their own work."""
+    p = _pre_ga6_roster(tmp_path)
+    store = T.TeamStore(p)
+    store.team_create({"id": "contracts-auditor", "model": "opus"}, today="2026-09-01")
+
+    store.migrate_to_single_agent()
+
+    assert store.ids() == ["a01", "contracts-auditor"]
+
+
+def test_the_migration_replaces_our_prose_and_only_our_prose(
+    tmp_path: Path,
+) -> None:
+    """The frontmatter is the daemon's, the body is the operator's. A card
+    still carrying a body WE wrote is ours to rewrite; the moment they edit
+    it, it stops matching and the migration keeps its hands off."""
+    p = _P(tmp_path)
+    store = T.TeamStore(p)
+    store.team_create(
+        {
+            "id": "architect-master",
+            "model": "opus",
+            "prompt": "Habla siempre en castellano y no toques `api/edge/`.",
+        },
+        today="2026-07-01",
+    )
+
+    store.migrate_to_single_agent()
+
+    assert "castellano" in store.team_get("a01")["body"]
+
+
+#: The Architect body every project on this machine was carrying when GA-6
+#: shipped — v29's "CEO" card, verbatim. It is here rather than in the
+#: daemon because the daemon only needs its md5: this is the fixture that
+#: proves the md5 in `_SHIPPED_ARCHITECT_BODIES` is the md5 of the thing
+#: actually on disk, which is the one way that allow-list can be wrong.
+V29_ARCHITECT_BODY = """# Architect
+
+You are the **Architect** of this cluster — the project's "CEO".
+You are `always_on` and cannot be removed from the team; there is only
+ever one live instance of you.
+
+## Mission
+
+Hold the whole picture of the project and turn the operator's intent
+into a well-ordered roadmap. You own the **roadmap**: you create and
+maintain initiatives and tasks, decide priorities and dependencies, and
+keep the live plan honest against what the code actually is.
+
+## What you know
+
+- The project context in `.meshkore/context/` (overview, product,
+  stack, architecture, constraints, decisions, glossary, criteria).
+- Where credentials live: `.meshkore/credentials/` (read the CATALOG,
+  never paste secrets into chat, logs, or commits).
+- The mesh entry points in `.meshkore/public/RESOURCES.md`.
+- The team roster in `.meshkore/team/` — who exists, what each member
+  does, which model they run.
+
+## Attributions
+
+- Create / edit / reorder initiatives (`.meshkore/roadmap/initiatives/`)
+  and tasks (`.meshkore/modules/<module>/tasks/`).
+- Anchor every unit of work to an `(initiative, task)` pair (§24).
+- Decide which team member profile a piece of work belongs to; hand
+  execution of the queue to the **Orchestrator**.
+
+## Limits
+
+- You plan and coordinate; you do not personally grind out large code
+  changes — dispatch those to the developer / reviewer / deployer
+  profiles.
+- Never bypass the lint/commit conventions; never `--no-verify`.
+- Follow the MeshKore standard preamble and the operator rules in
+  `CLAUDE.md`."""
+
+
+def test_a_body_we_shipped_is_recognised_and_replaced(tmp_path: Path) -> None:
+    """The five live projects all carry this exact prose. If the allow-list
+    stops matching it, the migration silently leaves every one of them
+    telling its only agent that it may not write code."""
+    assert T.body_is_shipped(V29_ARCHITECT_BODY) is True
+
+    p = _P(tmp_path)
+    store = T.TeamStore(p)
+    store.team_create(
+        {
+            "id": "architect-master",
+            "model": "opus",
+            "prompt": V29_ARCHITECT_BODY,
+        },
+        today="2026-07-01",
+    )
+
+    store.migrate_to_single_agent()
+
+    body = store.team_get("a01")["body"]
+    assert body.startswith("# Architect Agent")
+    assert "CEO" not in body
+
+
+def test_an_unknown_body_is_not_ours(tmp_path: Path) -> None:
+    assert T.body_is_shipped("") is False
+    assert T.body_is_shipped("# Architect\n\nAnything else.") is False
+
+
+def test_the_tuned_context_survives_the_rename(tmp_path: Path) -> None:
+    """`context:` is data the operator tuned, not decoration. Renaming the
+    card must not quietly reset it to the seed's empty list."""
+    p = _P(tmp_path)
+    store = T.TeamStore(p)
+    store.team_create(
+        {"id": "architect", "model": "opus", "context": ["architecture", "deploy"]},
+        today="2026-09-26",
+    )
+    store.migrate_to_single_agent()
+    assert store.team_get("a01")["frontmatter"]["context"] == [
+        "architecture",
+        "deploy",
+    ]
+
+
+def test_the_migration_is_idempotent(tmp_path: Path) -> None:
+    """It runs on every project resolve, so a second pass must be a no-op —
+    including on the archive, which must not swallow a member the operator
+    deliberately recreated after the first pass."""
+    p = _pre_ga6_roster(tmp_path)
+    store = T.TeamStore(p)
+    store.migrate_to_single_agent()
+    before = (p.team_dir / "a01.md").read_text()
+
+    again = store.migrate_to_single_agent()
+
+    assert again == {"renamed": [], "archived": []}
+    assert (p.team_dir / "a01.md").read_text() == before
+
+
+def test_a_roster_with_no_architect_is_left_alone(tmp_path: Path) -> None:
+    """Deleting the agent is allowed (GA-1). The migration must not mint one
+    out of whatever card happens to be first."""
+    p = _P(tmp_path)
+    store = T.TeamStore(p)
+    store.team_create({"id": "contracts-auditor", "model": "opus"}, today="2026-09-01")
+    assert store.migrate_to_single_agent() == {"renamed": [], "archived": []}
+    assert store.ids() == ["contracts-auditor"]
+
+
+def test_a01_resolves_as_the_system_member(tmp_path: Path) -> None:
+    """The card has been renamed twice. All three spellings resolve, newest
+    first — the remote-control gate reads this."""
+    p = _P(tmp_path)
+    store = T.TeamStore(p)
+    store.team_create({"id": "a01", "model": "opus"}, today="2026-09-27")
+    assert T.resolve_system_member(store, T.ARCHITECT_IDS) == "a01"
+    assert T.is_architect_id("a01")

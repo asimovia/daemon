@@ -103,3 +103,37 @@ def test_a_missing_runner_says_nothing(tmp_path: Path) -> None:
     ChatSessionReaper(d)._sweep("test")
     assert _errors(d.hub) == []
     assert d.activity == ["c1"]
+
+
+# ── LT-5 · the third reason had the same defect ────────────────────────
+
+
+def test_a_turn_that_answered_then_exited_says_nothing(tmp_path: Path) -> None:
+    """The bug the operator hit twice on 2026-09-26.
+
+    `_emit_final` puts the answer on the wire, and only THEN does the
+    reader loop run usage accounting, anchor handling, task resolution and
+    auto-archive — seconds of work, throughout which the subprocess has
+    already exited and `done` is not yet set. ORC0's guard was "is `done`
+    set", so it did not catch this window: the reaper saw a dead process
+    with no `done` and posted "the turn ended without a reply" 0.3 s after
+    a 3,647-character answer, and 2.2 s after another one.
+
+    `reap_dead` now reports the case separately, and the notice is for the
+    turn that really died with nothing said."""
+    d = _Daemon(tmp_path, [("c1", "subprocess-exited-after-final")])
+    ChatSessionReaper(d)._sweep("test")
+    assert _errors(d.hub) == []
+    # The housekeeping still happens — this is a dead slot either way.
+    assert d.activity == ["c1"]
+
+
+def test_a_turn_that_died_with_nothing_said_is_still_announced(
+    tmp_path: Path,
+) -> None:
+    """The alarm has to keep working, or suppressing the false ones just
+    trades one silence for another."""
+    d = _Daemon(tmp_path, [("c1", "subprocess-exited")])
+    errs = (ChatSessionReaper(d)._sweep("test"), _errors(d.hub))[1]
+    assert len(errs) == 1
+    assert "without a reply" in errs[0]["text"]

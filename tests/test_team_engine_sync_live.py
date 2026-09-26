@@ -53,10 +53,10 @@ def test_second_project_master_chat_follows_its_member_card(
     b_id = r.json()["id"]
     hb = _headers(daemon, b_id)
 
-    # The scaffold seeds the default roster, the architect included.
+    # GA-6 — the scaffold seeds exactly one member.
     r = _patch(
         daemon,
-        "/team/architect",
+        "/team/a01",
         hb,
         {"client": "muse", "model": "muse-spark-1.3-contributor"},
     )
@@ -75,14 +75,12 @@ def test_second_project_master_chat_follows_its_member_card(
     # 1 + 2 — bound AND engine-stamped, so the header has something true to
     # show without waiting for a turn to finish.
     snap = _conv(daemon, b_id, "_onboarding_v1")
-    assert snap.get("member") == "architect"
+    assert snap.get("member") == "a01"
     assert snap.get("client") == "muse"
     assert snap.get("model") == "muse-spark-1.3-contributor"
 
     # 3 — change the card's engine; the open conv moves with it.
-    r = _patch(
-        daemon, "/team/architect", hb, {"client": "claude-code", "model": "opus"}
-    )
+    r = _patch(daemon, "/team/a01", hb, {"client": "claude-code", "model": "opus"})
     assert r.status_code == 200, r.text
     snap = _conv(daemon, b_id, "_onboarding_v1")
     assert snap.get("client") == "claude-code"

@@ -49,6 +49,19 @@ def _install_fake_claude(daemon: Daemon) -> None:
     binp.chmod(0o755)
 
 
+def _ensure_members(daemon: Daemon, *ids: str) -> None:
+    """GA-6 — a project is seeded with ONE member, so a test that delegates
+    to `developer` has to put a developer on the roster first. That is the
+    real contract now: teammates exist because the operator wrote them."""
+    for mid in ids:
+        r = daemon.post(
+            "/team",
+            headers=daemon.auth,
+            json={"id": mid, "title": mid.title(), "model": "opus"},
+        )
+        assert r.status_code in (200, 201, 409), r.text
+
+
 def _messages(daemon: Daemon, conv: str) -> list:
     r = daemon.get(f"/chat/conv/{conv}/messages", headers=daemon.auth)
     return r.json().get("messages", []) if r.status_code == 200 else []
@@ -72,6 +85,7 @@ def _idle(daemon: Daemon, conv: str) -> bool:
 
 @pytest.mark.cluster("populated")
 def test_delegate_child_reports_and_wakes_a_custom_parent(daemon: Daemon) -> None:
+    _ensure_members(daemon, "developer")
     _install_fake_claude(daemon)
     parent = "principal-dev"
 
@@ -144,6 +158,7 @@ def test_child_inherits_the_parents_anchor_and_trailers(daemon: Daemon) -> None:
     """HD-11 — one unit of work, one roadmap entry. A delegated step that
     anchors itself elsewhere splits the work across two entries, which is
     what §24 exists to prevent."""
+    _ensure_members(daemon, "deployer", "tester")
     _install_fake_claude(daemon)
     parent = "anchored-parent"
     r = daemon.post(
@@ -199,6 +214,7 @@ def test_child_inherits_the_parents_anchor_and_trailers(daemon: Daemon) -> None:
 
 @pytest.mark.cluster("populated")
 def test_cycle_and_depth_are_refused_over_http(daemon: Daemon) -> None:
+    _ensure_members(daemon, "developer")
     _install_fake_claude(daemon)
     daemon.post(
         "/chat/dispatch", headers=daemon.auth, json={"conv": "root", "text": "go"}

@@ -852,13 +852,26 @@ class BriefingPipeline:
     def _is_orchestrator(self) -> bool:
         """GA-2 — does this conv run the queue?
 
-        `roadmap-orchestrator` is the legacy member id (pre-GA-1 rosters
-        still carry it) and `roadmap-architect` the legacy agent_type, kept
-        so a project that has not been migrated keeps its Orchestrator
-        working through the upgrade."""
-        if self.bound_member() in ("orchestrator", "roadmap-orchestrator"):
+        Two signals, because the Orchestrator is a conv SHAPE that outlived
+        its member card. `roadmap-architect` is the agent_type the cockpit
+        stamps on a Run-All conv, and it is what still answers here after
+        GA-6 archived the seeded `orchestrator` member: a project with one
+        agent can still open a queue-running session, and does.
+        """
+        from team import ORCHESTRATOR_IDS
+
+        if self.bound_member() in ORCHESTRATOR_IDS:
             return True
         return self.agent_type == "roadmap-architect"
+
+    def _roster_has_orchestrator(self) -> bool:
+        """GA-6 — is there a member on this roster whose job is the queue?"""
+        try:
+            from team import ORCHESTRATOR_IDS, TeamStore, resolve_system_member
+
+            return bool(resolve_system_member(TeamStore(self.paths), ORCHESTRATOR_IDS))
+        except Exception:  # noqa: BLE001 — never break a briefing
+            return False
 
     def _section_system_role(self) -> str:
         """ORC3/GA-2 — the Architect's boundary, stated by the daemon.
@@ -869,11 +882,24 @@ class BriefingPipeline:
         That way it holds on clusters seeded long before the rule, and on a
         card the operator has rephrased.
 
-        GA-2 — keyed on the bound MEMBER (`architect`), not on the
-        coordinator conv id and not on an agent_type. The operator can open
-        a second Architect session, rename the member, or delete it
-        entirely; all three used to give different answers."""
-        if self.bound_member() not in ("architect", "architect-master"):
+        GA-2 — keyed on the bound MEMBER, not on the coordinator conv id
+        and not on an agent_type. The operator can open a second session,
+        rename the member, or delete it entirely; all three used to give
+        different answers.
+
+        GA-6 — and it is announced only when the split it describes EXISTS
+        on this roster. Unconditional was safe while every project was
+        seeded with an Orchestrator; a project whose roster is one agent
+        has nobody to dispatch to, so "you do not write product code, hand
+        it to the Orchestrator" leaves it unable to do anything at all —
+        directly under a card saying the plan and the build are both its
+        job. A boundary that contradicts the card is worse than no
+        boundary. Bring an Orchestrator back and this re-arms itself."""
+        from team import is_architect_id
+
+        if not is_architect_id(self.bound_member()):
+            return ""
+        if not self._roster_has_orchestrator():
             return ""
         return (
             "## You are a SYSTEM agent — the Architect\n\n"

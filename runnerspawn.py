@@ -46,6 +46,10 @@ class RunnerSpawnMixin:
                 },
             )
         )
+        # LT-5 — the operator has their answer as of this line. Anything
+        # that happens later in the finalize tail cannot make this turn
+        # "unanswered", so nothing downstream may report it as one.
+        self.final_emitted = True
 
     def _origin_tag(self) -> str:
         # DM-CLI-18 — runner/config failures used to reach the wall as bare

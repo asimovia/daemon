@@ -319,6 +319,13 @@ class ChatSessions:
                     self._s.pop(conv, None)
                 reaped.append((conv, "done-set-but-slot-held"))
                 continue
+            # LT-5 — did this turn already answer? `_emit_final` sets the
+            # flag the moment the final is on the wire, which is SECONDS
+            # before `done` (the tail still has usage, anchors, task
+            # resolution and auto-archive to run, and the subprocess has
+            # exited by then). Reported so the caller can pop the slot
+            # without telling the operator nobody replied.
+            answered = bool(getattr(runner, "final_emitted", False))
             # poll() returns None while the process is alive, the exit
             # code (incl. 0) once it has exited. Treat "exited without
             # done.set()" as a dead session.
@@ -339,5 +346,19 @@ class ChatSessions:
                     pass
                 with self._lock:
                     self._s.pop(conv, None)
-                reaped.append((conv, "subprocess-exited"))
+                # LT-5 — a turn that already emitted its final is reported
+                # as `subprocess-exited-after-final`: same housekeeping,
+                # different truth. Observed twice on demo-clone 2026-09-26 —
+                # a 3,647-char reply followed 0.3 s later by "the turn
+                # ended without a reply", and a real answer followed 2.2 s
+                # later by the same. Both looked to the operator like the
+                # agent had died mid-thought.
+                reaped.append(
+                    (
+                        conv,
+                        "subprocess-exited-after-final"
+                        if answered
+                        else "subprocess-exited",
+                    )
+                )
         return reaped

@@ -29,6 +29,7 @@ import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
 from team import (
+    SINGLE_AGENT_ID,
     STRONGEST_MODEL_ALIAS,
     TeamError,
     _MEMBER_ID_RE,
@@ -674,6 +675,7 @@ class TeamMixin:
             touched = self.team_store.migrate_to_minimal_schema()
             if touched:
                 _log(f"team: migrated {', '.join(touched)} to the minimal schema")
+            self._team_collapse_to_single_agent()
             added = self.team_store.ensure_canonical_members()
             if added:
                 _log(f"team: added canonical member(s) {', '.join(added)}")
@@ -681,6 +683,59 @@ class TeamMixin:
                     self._team_broadcast("team.created", mid)
         except Exception as e:  # noqa: BLE001 — never block a project resolve
             _log(f"team upgrade skipped: {e}")
+
+    def _team_collapse_to_single_agent(self) -> None:
+        """GA-6 — run the single-agent migration and repoint what it moved.
+
+        Two halves that must not be separated. `TeamStore` renames the
+        Architect card to `a01` and archives the seeded cast; this then
+        rewrites the conv sidecars, because a conv whose `member` no longer
+        resolves is not a cosmetic problem — it loses its model dial, its
+        effort, and the slice of the knowledge tree its card declared, and
+        it does so silently (`bound_member()` swallows every failure by
+        design, so a briefing never dies over a roster edit).
+
+        Convs bound to an ARCHIVED member keep their binding. The card is
+        still on disk under `.archive/`, the operator may well put it back,
+        and pointing a deployer's session at `a01` would rewrite history
+        that the cockpit shows as that member's own thread."""
+        try:
+            moved = self.team_store.migrate_to_single_agent()
+        except Exception as e:  # noqa: BLE001 — never block a project resolve
+            _log(f"team: single-agent migration skipped: {e}")
+            return
+        renamed = moved.get("renamed") or []
+        archived = moved.get("archived") or []
+        for old_id in renamed:
+            n = self._team_repoint_convs(old_id, SINGLE_AGENT_ID)
+            _log(
+                f"team: {old_id} → {SINGLE_AGENT_ID} "
+                f"({n} conv{'' if n == 1 else 's'} repointed)"
+            )
+            self._team_broadcast("team.deleted", old_id)
+            self._team_broadcast("team.created", SINGLE_AGENT_ID)
+        if archived:
+            _log(f"team: archived {', '.join(archived)} to team/.archive/")
+            for mid in archived:
+                self._team_broadcast("team.deleted", mid)
+
+    def _team_repoint_convs(self, old_id: str, new_id: str) -> int:
+        """Every conv bound to `old_id` becomes bound to `new_id`. Count."""
+        n = 0
+        try:
+            meta = self._conv_meta_load() or {}
+        except Exception:  # noqa: BLE001
+            return 0
+        for conv, entry in list(meta.items()):
+            if str((entry or {}).get("member") or "").strip() != old_id:
+                continue
+            try:
+                agent_type, agent_id = self._conv_meta_get(conv)
+                self._conv_meta_set(conv, agent_type, agent_id, member=new_id)
+                n += 1
+            except Exception as e:  # noqa: BLE001
+                _log(f"team: could not repoint conv {conv}: {e}")
+        return n
 
     def _team_backfill_for(self, project_id: Optional[str]) -> None:
         """Run the coordinator backfill against ONE project, whatever project
