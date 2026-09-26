@@ -218,3 +218,24 @@ class UploadStore:
                     _shutil.rmtree(entry, ignore_errors=True)
                 except Exception as e:
                     _log(f"upload gc rmtree({entry}) failed: {e}")
+
+
+#: Extension → MIME for the files the upload store serves. Anything else is
+#: an opaque download; the cockpit only ever inlines images.
+IMAGE_CONTENT_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "svg": "image/svg+xml",
+    "avif": "image/avif",
+    "bmp": "image/bmp",
+}
+
+
+def content_type_for(path: Path) -> str:
+    """MIME type for a served upload, by extension; octet-stream otherwise."""
+    return IMAGE_CONTENT_TYPES.get(
+        path.suffix.lower().lstrip("."), "application/octet-stream"
+    )

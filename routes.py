@@ -295,6 +295,23 @@ def make_handler(daemon: Any):
             self.end_headers()
             self.wfile.write(data)
 
+        def _send_bytes(
+            self, payload: bytes, ctype: str, *, cache: Optional[str] = None
+        ) -> None:
+            """A 200 with a raw body. Uploads and snapshot files both did this
+            inline, each with its own copy of the header dance."""
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            if cache:
+                self.send_header("Cache-Control", cache)
+            self._cors()
+            self.end_headers()
+            try:
+                self.wfile.write(payload)
+            except Exception:  # noqa: BLE001 — client went away mid-body
+                pass
+
         # ── verb dispatch ──────────────────────────────────────────────
         def do_OPTIONS(self):  # noqa: N802
             self.send_response(204)

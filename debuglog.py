@@ -217,3 +217,75 @@ class DebugLog:
             out.append(rec)
         retained = int(time.time() - oldest_ts) if oldest_ts else 0
         return out, retained
+
+
+# ── HTTP surfaces ────────────────────────────────────────────────────────
+#
+# Audit 2026-09-27 — `/debug/tail` and `/debug/log` were ~70 lines inline in
+# the routers, the only code in the daemon that parsed the debug query
+# grammar or shaped a cockpit event into `emit()`. Both live here now and
+# return `(code, body)`; the routers know the two paths and nothing else.
+
+
+def debug_tail_http(q: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+    """`GET /debug/tail?last=<secs>&tag=a,b&level=<lvl>&project=<id>`."""
+    from utils import debug_enabled, get_debug_log
+
+    if not debug_enabled():
+        return 200, {"events": [], "retained_secs": 0}
+    try:
+        last_secs = int(q.get("last") or "300")
+    except ValueError:
+        last_secs = 300
+    tag_csv = (q.get("tag") or "").strip()
+    tags = set(t for t in tag_csv.split(",") if t) or None
+    events, retained = get_debug_log().tail(
+        last_secs=last_secs,
+        tags=tags,
+        min_level=(q.get("level") or "debug").lower(),
+    )
+    # centralized/multi-project — one debug stream, sliced per project.
+    proj = (q.get("project") or "").strip()
+    if proj:
+        events = [e for e in events if e.get("project") == proj]
+    return 200, {
+        "events": events,
+        "retained_secs": retained,
+        "window_secs": last_secs,
+        "generated_at": _iso_now(),
+    }
+
+
+def debug_ingest_http(
+    body: Any, header_project: Optional[str]
+) -> Tuple[int, Dict[str, Any]]:
+    """`POST /debug/log` — cockpit events into the shared debug stream.
+
+    Body is `{events: [...]}` or a single event. Each event is tagged with
+    the project it names, else the request's `X-MeshKore-Project`."""
+    from utils import debug_enabled, get_debug_log
+
+    if not debug_enabled():
+        return 503, {"error": "debug stream not ready"}
+    events = body.get("events") if isinstance(body, dict) else None
+    if not isinstance(events, list):
+        events = [body] if isinstance(body, dict) else []
+    accepted = 0
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        conv = ev.get("conv")
+        agent_id = ev.get("agent_id")
+        project = ev.get("project") or header_project
+        get_debug_log().emit(
+            tag=str(ev.get("tag") or "log")[:64],
+            msg=str(ev.get("msg") or "")[:4000],
+            lvl=str(ev.get("lvl") or "info"),
+            src="cockpit",
+            conv=(str(conv) if conv else None),
+            agent_id=(str(agent_id) if agent_id else None),
+            project=(str(project) if project else None),
+            data=ev.get("data") if isinstance(ev.get("data"), dict) else None,
+        )
+        accepted += 1
+    return 200, {"accepted": accepted}

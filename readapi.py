@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Dict, List, Optional
+import urllib.parse
+from typing import Any, Dict, List, Optional, Tuple
 
 from constants import DAEMON_VERSION
 from utils import (
@@ -308,6 +309,45 @@ class QueryMixin:
             ]
         )
         return feats
+
+    #: The ONLY origins `/auth/local-token` hands the bearer token to. Exact
+    #: cockpit hosts + loopback — deliberately NOT the CORS allowlist (no
+    #: `*.pages.dev`): a preview build is not this machine's cockpit.
+    LOCAL_TOKEN_ORIGINS = frozenset(
+        {"architect.meshkore.com", "localhost", "127.0.0.1", "::1"}
+    )
+
+    def auth_local_token(self, origin: str) -> Tuple[int, Dict[str, Any]]:
+        """py-1.27.6 — LOCAL auto-unlock: hand the daemon's bearer token to the
+        SAME-ORIGIN cockpit on this machine, so a local project never prompts
+        for a token (a token for your own machine is friction with no
+        security value).
+
+        Security: gated to EXACT cockpit origins. The daemon binds loopback,
+        so the caller is already on this machine; a malicious WEBSITE gets a
+        different Origin → refused, and the browser cannot read the response
+        cross-origin anyway. Residual: on a SHARED multi-user host a
+        non-browser process forging Origin could read it (same trust level as
+        the mode-600 token file on a single-user box) — opt out with
+        cluster.yaml `daemon.local_token_auto: false`. A future cloud daemon
+        (different origin) never matches, so the explicit token flow still
+        applies there.
+
+        Extracted from the GET router (audit 2026-09-27) so the policy is a
+        function of `(origin, cluster config)` and can be tested as one."""
+        try:
+            host = (urllib.parse.urlsplit(origin or "").hostname or "").lower()
+        except ValueError:
+            host = ""
+        dblock = (
+            self.cluster.data.get("daemon")
+            if isinstance(self.cluster.data, dict)
+            else None
+        )
+        disabled = isinstance(dblock, dict) and dblock.get("local_token_auto") is False
+        if host not in self.LOCAL_TOKEN_ORIGINS or disabled:
+            return 403, {"error": "local-token not available for this origin"}
+        return 200, {"token": self.token}
 
     def info(self) -> Dict[str, Any]:
         h = self.health()

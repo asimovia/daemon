@@ -1,3 +1,12 @@
+## py-1.38.1 — 2026-09-27 — Audit: the routers are dispatch, the policies live with their state
+
+Operator: *"audit the architect and daemon, and try to improve code, structure, modularization, and make it work better."* Daemon side of that pass. No behaviour change on the wire; every extracted function is covered by the existing live route tests plus new unit tests.
+
+- **Eight route branches carried their whole policy inline** — `/auth/local-token` (the origin rule + cluster opt-out), `/debug/tail` and `/debug/log` (the debug query grammar and the cockpit-event shape), `/chat/conv/<id>/queue…` in both GET and POST (the queue URL grammar, ~70 lines, the only code that knew it), `/quota/<key>/pause|unpause`, and the two raw-bytes responders (`/chat/uploads/`, `/snapshots/…/files/`) each with its own copy of the header dance. None of it was reachable without spawning a daemon. They are now `QueryMixin.auth_local_token`, `debuglog.debug_tail_http` / `debug_ingest_http`, `chatqueue.queue_route_get` / `queue_route_post`, `quota.quota_pause_http`, `uploads.content_type_for` and one `_send_bytes` helper on the handler. `route_get` and `route_post` know a path prefix and nothing else: −190 lines between them.
+- `tests/test_route_extractions.py` — 6 cases, dependency-free, pinning the local-token origin policy (the CORS allowlist is deliberately wider; a `pages.dev` preview is not this machine's cockpit), the opt-out flag semantics, the queue grammar including fall-through for unknown verbs, and MIME inference.
+- Dead code removed: `team._coerce_int` (a GA-1 leftover), `GlobalLedger.ideas_dir` / `config_file` / `runtime_dir` (accessors nothing read).
+- Also in this pass, outside the daemon: the cockpit's `deploy:prod` / `deploy:preview` now run `npm run check` (typecheck + lint + tests) before building — an `eqeqeq` error shipped in build 10019 because nothing gated it; and the API edge worker derives `STANDARD_VERSION` from the `version` file instead of a hand-mirrored string, which was the W1 surface that got missed on v36 (the CDN served "35" for a day).
+
 ## py-1.38.0 — 2026-09-27 — One agent per project (Standard v37); the reaper stops crying wolf on a turn that answered
 
 Operator: *"sometimes agent stops: 'The turn ended without a reply — the CLI process exited before answering (subprocess-exited)'. Can we increase that period? Especially control it dynamically depending on what the agent is doing?"*

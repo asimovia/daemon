@@ -881,13 +881,6 @@ def _normalise_payload(payload: Dict[str, Any], *, today: str) -> Dict[str, Any]
     return fm
 
 
-def _coerce_int(v: Any, default: int) -> int:
-    try:
-        return int(v)
-    except (TypeError, ValueError):
-        return default
-
-
 #: GA-6 (generic-agents) — the roster starts at ONE.
 #:
 #: v36 cut a cast of ten down to a base team of six. One day of using it

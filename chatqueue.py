@@ -197,3 +197,74 @@ class ChatQueueManager:
             self._write(conv, items)
         self._broadcast("queue.item.sent", conv, head)
         return head
+
+
+# ── HTTP sub-routing for /chat/conv/<id>/queue… ─────────────────────────
+#
+# Audit 2026-09-27 — these two used to be ~70 lines inline in the GET and
+# POST routers, the only place in the daemon that knew the queue's URL
+# grammar. They return `None` for a path that is not a queue path so the
+# router can fall through, and `(code, body)` otherwise.
+
+
+def _unquote(s: str) -> str:
+    import urllib.parse
+
+    return urllib.parse.unquote(s)
+
+
+def queue_route_get(manager: ChatQueueManager, rest: str):
+    """`GET /chat/conv/<id>/queue` → the items for one conv.
+
+    A conv with no queue file answers 200 with empty items, NOT 404, so
+    the cockpit's hydrate path does not log false negatives."""
+    if not rest.endswith("/queue"):
+        return None
+    cid = _unquote(rest[: -len("/queue")])
+    if not cid:
+        return 400, {"error": "conv id required"}
+    return 200, {"conv": cid, "items": manager.list(cid), "generated_at": _iso_now()}
+
+
+def queue_route_post(manager: ChatQueueManager, rest: str, body: Any):
+    """`POST /chat/conv/<id>/queue` (enqueue) and
+    `POST /chat/conv/<id>/queue/<item>/{edit,move,promote}`."""
+    body = body if isinstance(body, dict) else {}
+    if rest.endswith("/queue"):
+        cid = _unquote(rest[: -len("/queue")])
+        if not cid:
+            return 400, {"error": "conv id required"}
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return 400, {"error": "text required"}
+        try:
+            return 200, {"conv": cid, "item": manager.enqueue(cid, text)}
+        except ValueError as e:
+            return 400, {"error": str(e)}
+    if "/queue/" not in rest:
+        return None
+    cid_part, _, sub = rest.partition("/queue/")
+    cid = _unquote(cid_part)
+    if not cid:
+        return 400, {"error": "conv id required"}
+    for verb in ("edit", "move", "promote"):
+        if not sub.endswith("/" + verb):
+            continue
+        item_id = _unquote(sub[: -len("/" + verb)])
+        if verb == "edit":
+            text = str(body.get("text") or "").strip()
+            if not text:
+                return 400, {"error": "text required"}
+            it = manager.edit(cid, item_id, text)
+        elif verb == "move":
+            try:
+                pos = int(body.get("position"))
+            except (TypeError, ValueError):
+                return 400, {"error": "position required (int)"}
+            it = manager.move(cid, item_id, pos)
+        else:
+            it = manager.promote(cid, item_id)
+        if it is None:
+            return 404, {"error": "item not found"}
+        return 200, {"conv": cid, "item": it}
+    return None

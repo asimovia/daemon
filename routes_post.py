@@ -11,7 +11,10 @@ from __future__ import annotations
 import threading
 import urllib.parse
 
-from utils import _debug_emit, _iso_now, debug_enabled, get_debug_log
+from chatqueue import queue_route_post
+from debuglog import debug_ingest_http
+from quota import quota_pause_http
+from utils import _debug_emit, _iso_now
 
 
 def route_post(self, daemon):  # noqa: N802
@@ -91,37 +94,11 @@ def route_post(self, daemon):  # noqa: N802
     # `cockpit` so a forged `src: "daemon"` from the wire is
     # impossible.
     if p == "/debug/log":
-        if not debug_enabled():
-            return self._json(503, {"error": "debug stream not ready"})
-        body = self._read_json_body()
-        events = body.get("events") if isinstance(body, dict) else None
-        if not isinstance(events, list):
-            events = [body] if isinstance(body, dict) else []
-        accepted = 0
-        for ev in events:
-            if not isinstance(ev, dict):
-                continue
-            tag = str(ev.get("tag") or "log")[:64]
-            msg = str(ev.get("msg") or "")[:4000]
-            lvl = str(ev.get("lvl") or "info")
-            conv = ev.get("conv")
-            agent_id = ev.get("agent_id")
-            data = ev.get("data") if isinstance(ev.get("data"), dict) else None
-            # Tag with the project: the event may name it, else the request's
-            # X-MeshKore-Project header (centralized multi-project debug).
-            project = ev.get("project") or self.headers.get("X-MeshKore-Project")
-            get_debug_log().emit(
-                tag=tag,
-                msg=msg,
-                lvl=lvl,
-                src="cockpit",
-                conv=(str(conv) if conv else None),
-                agent_id=(str(agent_id) if agent_id else None),
-                project=(str(project) if project else None),
-                data=data,
+        return self._json(
+            *debug_ingest_http(
+                self._read_json_body(), self.headers.get("X-MeshKore-Project")
             )
-            accepted += 1
-        return self._json(200, {"accepted": accepted})
+        )
 
     # py-1.10.26 — Manual agent-type pause / unpause. Used by
     # the operator when they know they're about to hit the
@@ -164,34 +141,9 @@ def route_post(self, daemon):  # noqa: N802
     #   POST /quota/<key>/unpause   body: {}
     # NOTE: `<key>` contains a `/` so the URL is /quota/claude-code/auto/pause.
     if p.startswith("/quota/") and (p.endswith("/pause") or p.endswith("/unpause")):
-        tail = p[len("/quota/") :]
-        if tail.endswith("/pause"):
-            key = tail[: -len("/pause")]
-            body = self._read_json_body() or {}
-            entry = daemon.quota.pause(
-                key,
-                reason=str(body.get("reason") or "operator-paused"),
-                duration_secs=body.get("duration_secs"),
-            )
-            _debug_emit(
-                "quota.pause",
-                msg=f"operator paused {key} until {entry.get('paused_until')}",
-                lvl="warn",
-                data={"quota_key": key, **entry},
-            )
-            return self._json(200, {"ok": True, "quota_key": key, "entry": entry})
-        else:
-            key = tail[: -len("/unpause")]
-            cleared = daemon.quota.unpause(key)
-            _debug_emit(
-                "quota.unpause",
-                msg=f"operator unpaused {key}",
-                lvl="info",
-                data={"quota_key": key, "was_paused": cleared},
-            )
-            return self._json(
-                200, {"ok": True, "quota_key": key, "was_paused": cleared}
-            )
+        return self._json(
+            *quota_pause_http(daemon.quota, p[len("/quota/") :], self._read_json_body())
+        )
 
     # py-1.20.0 — roadmap wall reorder. Body {id, wall, order}; sets
     # wall_order (+ status when the wall changes) and recompacts the wall.
@@ -214,52 +166,11 @@ def route_post(self, daemon):  # noqa: N802
     #   POST /chat/conv/<id>/queue/<itemId>/promote             → head
     # The matching DELETE (remove) is handled in do_DELETE below.
     if p.startswith("/chat/conv/"):
-        rest = p[len("/chat/conv/") :]
-        if rest.endswith("/queue"):
-            cid = urllib.parse.unquote(rest[: -len("/queue")])
-            if not cid:
-                return self._json(400, {"error": "conv id required"})
-            body = self._read_json_body()
-            text = str((body or {}).get("text") or "").strip()
-            if not text:
-                return self._json(400, {"error": "text required"})
-            try:
-                item = daemon.chat_queue_manager.enqueue(cid, text)
-            except ValueError as e:
-                return self._json(400, {"error": str(e)})
-            return self._json(200, {"conv": cid, "item": item})
-        if "/queue/" in rest:
-            cid_part, _, sub = rest.partition("/queue/")
-            cid = urllib.parse.unquote(cid_part)
-            if not cid:
-                return self._json(400, {"error": "conv id required"})
-            if sub.endswith("/edit"):
-                item_id = urllib.parse.unquote(sub[: -len("/edit")])
-                body = self._read_json_body()
-                text = str((body or {}).get("text") or "").strip()
-                if not text:
-                    return self._json(400, {"error": "text required"})
-                it = daemon.chat_queue_manager.edit(cid, item_id, text)
-                if it is None:
-                    return self._json(404, {"error": "item not found"})
-                return self._json(200, {"conv": cid, "item": it})
-            if sub.endswith("/move"):
-                item_id = urllib.parse.unquote(sub[: -len("/move")])
-                body = self._read_json_body()
-                try:
-                    pos = int((body or {}).get("position"))
-                except (TypeError, ValueError):
-                    return self._json(400, {"error": "position required (int)"})
-                it = daemon.chat_queue_manager.move(cid, item_id, pos)
-                if it is None:
-                    return self._json(404, {"error": "item not found"})
-                return self._json(200, {"conv": cid, "item": it})
-            if sub.endswith("/promote"):
-                item_id = urllib.parse.unquote(sub[: -len("/promote")])
-                it = daemon.chat_queue_manager.promote(cid, item_id)
-                if it is None:
-                    return self._json(404, {"error": "item not found"})
-                return self._json(200, {"conv": cid, "item": it})
+        queued = queue_route_post(
+            daemon.chat_queue_manager, p[len("/chat/conv/") :], self._read_json_body()
+        )
+        if queued is not None:
+            return self._json(*queued)
     # py-1.5.0 — Daemon-side archive lifecycle.
     if p == "/chat/archive":
         return self._json(*daemon.chat_archive_set(self._read_json_body()))

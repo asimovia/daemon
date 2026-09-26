@@ -11,7 +11,10 @@ from __future__ import annotations
 import re
 import urllib.parse
 
-from utils import _iso_now, debug_enabled, get_debug_log
+from chatqueue import queue_route_get
+from debuglog import debug_tail_http
+from uploads import content_type_for
+from utils import _iso_now
 
 # ── DAH2(a) — the GET auth policy, declared in ONE place ────────────────
 #
@@ -133,42 +136,7 @@ def route_get(self, daemon):  # noqa: N802
             },
         )
     if p == "/auth/local-token":
-        # py-1.27.6 — LOCAL auto-unlock. Hands the daemon's bearer token to
-        # the SAME-ORIGIN cockpit page on this machine, so a local project
-        # never prompts the operator for a token (a token for your own
-        # machine is friction with no security value). Security: gated to
-        # EXACT cockpit origins (architect.meshkore.com / loopback) — NOT the
-        # broad CORS allowlist (no *.pages.dev). The daemon binds 127.0.0.1
-        # only, so the caller is already on this machine; a malicious WEBSITE
-        # gets a different Origin → refused + the browser can't read the
-        # response cross-origin anyway. Residual: on a SHARED multi-user host
-        # a non-browser process forging the Origin header could read it (same
-        # trust level as the mode-600 token file on a single-user box) — opt
-        # out with cluster.yaml `daemon.local_token_auto: false`. The future
-        # cloud daemon (different origin) never matches → the explicit token
-        # flow still applies there.
-        origin = self.headers.get("Origin") or ""
-        try:
-            host = (urllib.parse.urlsplit(origin).hostname or "").lower()
-        except Exception:
-            host = ""
-        is_cockpit = host in (
-            "architect.meshkore.com",
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        )
-        dblock = (
-            daemon.cluster.data.get("daemon")
-            if isinstance(daemon.cluster.data, dict)
-            else None
-        )
-        disabled = isinstance(dblock, dict) and dblock.get("local_token_auto") is False
-        if not is_cockpit or disabled:
-            return self._json(
-                403, {"error": "local-token not available for this origin"}
-            )
-        return self._json(200, {"token": daemon.token})
+        return self._json(*daemon.auth_local_token(self.headers.get("Origin") or ""))
     if p == "/state":
         return self._json(200, daemon.state_manager.state())
     # py-1.28.3 — live-task overlay. A TINY, cheap endpoint the cockpit polls
@@ -217,34 +185,7 @@ def route_get(self, daemon):  # noqa: N802
     # stream contains conv ids, agent ids, and prompt previews
     # that aren't meant for the public internet.
     if p == "/debug/tail":
-        if not debug_enabled():
-            return self._json(200, {"events": [], "retained_secs": 0})
-        try:
-            last_secs = int(q.get("last") or "300")
-        except ValueError:
-            last_secs = 300
-        tag_csv = (q.get("tag") or "").strip()
-        tags = set(t for t in tag_csv.split(",") if t) or None
-        lvl = (q.get("level") or "debug").lower()
-        events, retained = get_debug_log().tail(
-            last_secs=last_secs,
-            tags=tags,
-            min_level=lvl,
-        )
-        # centralized/multi-project — optional ?project=<id> filter so the one
-        # debug stream can be sliced per project.
-        proj = (q.get("project") or "").strip()
-        if proj:
-            events = [e for e in events if e.get("project") == proj]
-        return self._json(
-            200,
-            {
-                "events": events,
-                "retained_secs": retained,
-                "window_secs": last_secs,
-                "generated_at": _iso_now(),
-            },
-        )
+        return self._json(*debug_tail_http(q))
     # U-DAEMON-02: subset reads. Matches Node's contract:
     # GET /state/cluster, /state/modules, /state/roadmap, etc.
     if p.startswith("/state/"):
@@ -457,26 +398,11 @@ def route_get(self, daemon):  # noqa: N802
             except ValueError:
                 limit = 200
             return self._json(
-                200,
-                daemon.chat_conv_messages(
-                    cid,
-                    before_ts=before,
-                    limit=limit,
-                ),
+                200, daemon.chat_conv_messages(cid, before_ts=before, limit=limit)
             )
-        # py-1.12.19 — Standard v16 chat-turn queue. GET lists
-        # the items for one conv. If the conv has no queue file
-        # we return 200 with empty items (NOT 404) so the
-        # cockpit's hydrate path doesn't log false negatives.
-        if rest.endswith("/queue"):
-            cid = urllib.parse.unquote(rest[: -len("/queue")])
-            if not cid:
-                return self._json(400, {"error": "conv id required"})
-            items = daemon.chat_queue_manager.list(cid)
-            return self._json(
-                200,
-                {"conv": cid, "items": items, "generated_at": _iso_now()},
-            )
+        queued = queue_route_get(daemon.chat_queue_manager, rest)
+        if queued is not None:
+            return self._json(*queued)
     # py-1.12.21 — serve persisted chat uploads.
     #   GET /chat/uploads/<YYYY-MM-DD>/<filename>
     # Returns the file with its inferred content-type so the
@@ -498,31 +424,11 @@ def route_get(self, daemon):  # noqa: N802
             body_bytes = path.read_bytes()
         except OSError:
             return self._json(404, {"error": "not found"})
-        # Infer content-type from extension; default to octet-stream.
-        ext = path.suffix.lower().lstrip(".")
-        ctype = {
-            "png": "image/png",
-            "jpg": "image/jpeg",
-            "jpeg": "image/jpeg",
-            "gif": "image/gif",
-            "webp": "image/webp",
-            "svg": "image/svg+xml",
-            "avif": "image/avif",
-            "bmp": "image/bmp",
-        }.get(ext, "application/octet-stream")
-        self.send_response(200)
-        self._cors()
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body_bytes)))
-        # Cache for 1h — the filename has a 4-hex rand suffix so
-        # it's effectively immutable; a longer max-age is safe.
-        self.send_header("Cache-Control", "private, max-age=3600")
-        self.end_headers()
-        try:
-            self.wfile.write(body_bytes)
-        except Exception:
-            pass
-        return
+        # 1h cache — the filename carries a random suffix, so it is
+        # effectively immutable.
+        return self._send_bytes(
+            body_bytes, content_type_for(path), cache="private, max-age=3600"
+        )
     # MeshKore Verify (VRF2) — serve a screenshot the verifier wrote under
     # .meshkore/.runtime/verify/. Strictly confined to that dir (the resolved
     # path must live inside it) so `?path=` can't traverse out. Loopback/TLS
@@ -569,16 +475,7 @@ def route_get(self, daemon):  # noqa: N802
                 payload = target.read_bytes()
             except OSError as e:
                 return self._json(500, {"error": str(e)})
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self._cors()
-            self.end_headers()
-            try:
-                self.wfile.write(payload)
-            except Exception:
-                pass
-            return
+            return self._send_bytes(payload, "text/plain; charset=utf-8")
         return self._json(
             *daemon.snapshot_manifest(urllib.parse.unquote(rest).strip("/"))
         )

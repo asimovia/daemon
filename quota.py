@@ -252,3 +252,37 @@ class QuotaState:
     def paused_view(self) -> Dict[str, Dict[str, Any]]:
         """Subset of view() including only currently-paused keys."""
         return {k: v for k, v in self.view().items() if v.get("paused")}
+
+
+def quota_pause_http(quota: QuotaState, tail: str, body: Any):
+    """`POST /quota/<key>/pause` (body: duration_secs?, reason?) and
+    `POST /quota/<key>/unpause`. Returns `(code, body)`.
+
+    Audit 2026-09-27 — moved out of the POST router next to the state it
+    mutates; the router only knows the prefix now."""
+    from utils import _debug_emit
+
+    body = body if isinstance(body, dict) else {}
+    if tail.endswith("/pause"):
+        key = tail[: -len("/pause")]
+        entry = quota.pause(
+            key,
+            reason=str(body.get("reason") or "operator-paused"),
+            duration_secs=body.get("duration_secs"),
+        )
+        _debug_emit(
+            "quota.pause",
+            msg=f"operator paused {key} until {entry.get('paused_until')}",
+            lvl="warn",
+            data={"quota_key": key, **entry},
+        )
+        return 200, {"ok": True, "quota_key": key, "entry": entry}
+    key = tail[: -len("/unpause")]
+    cleared = quota.unpause(key)
+    _debug_emit(
+        "quota.unpause",
+        msg=f"operator unpaused {key}",
+        lvl="info",
+        data={"quota_key": key, "was_paused": cleared},
+    )
+    return 200, {"ok": True, "quota_key": key, "was_paused": cleared}

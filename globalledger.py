@@ -55,10 +55,6 @@ class GlobalLedger:
 
     # ── path accessors (no mkdir here — caller ensures on write) ─────────
     @property
-    def ideas_dir(self) -> Path:
-        return self.root / "ideas"
-
-    @property
     def projects_file(self) -> Path:
         return self.root / "projects.json"
 
@@ -69,14 +65,6 @@ class GlobalLedger:
     @property
     def agents_dir(self) -> Path:
         return self.root / "agents"
-
-    @property
-    def config_file(self) -> Path:
-        return self.root / "config.yaml"
-
-    @property
-    def runtime_dir(self) -> Path:
-        return self.root / ".runtime"
 
     @property
     def log_dir(self) -> Path:
