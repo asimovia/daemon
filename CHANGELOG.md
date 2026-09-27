@@ -1,3 +1,11 @@
+## py-1.38.4 — 2026-09-27 — `/health.home` carries absolute start AND stop commands
+
+Operator: *"un comando completo con el path absoluto; cuando quiera arrancarlo lo ejecuto y cuando quiera pararlo ejecuto el contrario… que me lo imprima el propio Architect"*.
+
+- `home.start` / `home.stop` are now `"<home>/meshctl.sh" start|stop` — absolute, runnable from any directory. The cockpit remembers both and shows them on the no-daemon screen and in Config.
+- Alongside (meshkore-server): `meshctl.sh start` launches the daemon in its own session (`setsid`), so closing the VS Code / Terminal that ran it no longer takes it down. Verified by killing the launching shell: the daemon kept serving 8/8 projects.
+- The launchd residency of py-1.38.2 is withdrawn on this machine: macOS privacy (TCC) blocked a launchd-spawned Python from `~/Documents` and 5 of 8 projects answered 500. `make install` now verifies and rolls itself back.
+
 ## py-1.38.3 — 2026-09-27 — `/health.home` is where daemon.py lives, not `~`
 
 - py-1.38.2 derived the home from the global ledger root, which defaults to `~/.meshkore` — so the live daemon answered `home.path = /Users/<you>` and the cockpit would have sent the operator to their home folder. The home is where the running file lives (`<home>/.meshkore/scripts/daemon.py` → `<home>`), falling back to the boot root for a daemon run from a source checkout. Caught on the first live `/health` after the release; the test now refuses `~`.

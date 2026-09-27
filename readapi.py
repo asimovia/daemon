@@ -181,14 +181,18 @@ class QueryMixin:
                 home = Path(self.paths.root).resolve()
         except Exception:  # noqa: BLE001 — never break /health
             return {"path": "", "start": "", "resident": False}
-        has_make = (home / "Makefile").is_file() and (home / "meshctl.sh").is_file()
-        start = (
-            f'cd "{home}" && make start'
-            if has_make
-            else f'cd "{home}" && python3 .meshkore/scripts/daemon.py'
-        )
+        # py-1.38.4 — absolute, cwd-independent commands the operator can
+        # paste from anywhere: `"<home>/meshctl.sh" start|stop`. meshctl
+        # starts the daemon in its own session, so closing the VS Code or
+        # Terminal that ran it does not take it down.
+        ctl = home / "meshctl.sh"
+        if ctl.is_file():
+            start, stop = f'"{ctl}" start', f'"{ctl}" stop'
+        else:
+            start = f'cd "{home}" && python3 .meshkore/scripts/daemon.py'
+            stop = f'pkill -f "{home}/.meshkore/scripts/daemon.py"'
         resident = os.path.isfile(os.path.expanduser(self.LAUNCHD_PLIST))
-        return {"path": str(home), "start": start, "resident": resident}
+        return {"path": str(home), "start": start, "stop": stop, "resident": resident}
 
     def _features(self) -> List[str]:
         feats = [

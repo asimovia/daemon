@@ -27,3 +27,5 @@ def test_health_names_the_server_home_and_a_start_command(daemon) -> None:
     # A test daemon has no meshctl.sh, so the plain interpreter form.
     assert home["start"].endswith("python3 .meshkore/scripts/daemon.py")
     assert home["resident"] in (True, False)
+    # A stop command always comes with the start one.
+    assert home["stop"]
