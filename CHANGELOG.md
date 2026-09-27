@@ -1,3 +1,13 @@
+## py-1.38.6 — 2026-09-27 — "Run it to the end" reaches the Orchestrator; a pinned engine travels
+
+Operator, on ACME: *"le he dicho que ejecute el proyecto de principio a fin y se para cada dos por tres… se supone que el orquestador coge las tareas por orden y las ejecuta hasta que termine"*.
+
+- **`POST /roadmap/run`** `{initiatives?, from_conv?}` — stages the execution queue (the given ids, else the current queue, else every `active`/`next` initiative in roadmap order) and starts the Orchestrator (`roadmap-architect-*`, reused when one exists), or answers `200 already_running` when it is mid-turn (it re-reads the queue on its next wake). `409` when nothing is programmed. Until now only the cockpit's Run queue button could start a pass, so an Architect told "don't stop" did one long turn and waited.
+- **The operator's agent is told how.** A `## Running the plan to completion` section in the briefing of the coordinator conv (depth 0, never a worker, never the Orchestrator itself): make the roadmap say what to run, call `/roadmap/run`, say so, end the turn.
+- **A pinned engine is the whole engine, and it travels.** A wake on a conv pinned to Muse from the header ran Muse with the member card's `opus`; it now keeps the conv's model and effort, and under a pinned client that differs from the card's, "no model" means that CLI's default. A child started by a pinned conv (the Orchestrator it launched, its workers) inherits the pin — in ACME every task would otherwise have run on Claude Opus.
+- `/health.root` — the resolved project's folder, for the cockpit's session reference.
+- Feature flag `roadmap.run.v1`.
+
 ## py-1.38.5 — 2026-09-27 — Switch a conv's code client from the chat header
 
 Operator: *"me deja cambiar el modelo y el peso pero no el cliente… quiero cambiar entre muse, claude code, codex ahí mismo… la siguiente vez que lance un prompt ya se ejecuta con el nuevo… un separador en el chat que diga desde aquí se inicializa un nuevo cliente… e inicializar el contexto en la primera petición"*.

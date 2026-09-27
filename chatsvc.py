@@ -110,6 +110,23 @@ class ChatMixin:
         provider_pref = body.get("provider")
         if provider_pref is not None:
             provider_pref = str(provider_pref).strip().lower() or None
+        # RUN-1 — a child started by a conv the operator pinned to another
+        # client (the Orchestrator's workers, a delegation) runs on that
+        # engine too. Otherwise the member card decides, and in acme that sent
+        # every task of a Muse project to Claude Opus.
+        if (
+            not client_pref
+            and parent_conv
+            and conv
+            and not self._conv_meta_get_engine_pin(conv)
+        ):
+            ppin = self._conv_meta_get_engine_pin(parent_conv)
+            if ppin:
+                client_pref = ppin[0]
+                provider_pref = provider_pref or ppin[1]
+                model_pref = model_pref or self._conv_meta_get_model(parent_conv)
+                effort_pref = effort_pref or self._conv_meta_get_effort(parent_conv)
+                body = {**body, "pin_engine": True}
         # ES-1 — the operator switched this conv's code client from the chat
         # header. Remember it on the conv so every later turn (wakes, queued
         # messages, Run All) keeps it, not just this one.

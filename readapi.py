@@ -71,6 +71,9 @@ class QueryMixin:
             "cluster_id": self.cluster.id,
             "cluster_name": self.cluster.name,
             "cluster_type": self.cluster.type,
+            # RUN-2 — the project's folder, so the cockpit's session
+            # reference can name where the timeline and logs live.
+            "root": str(self.paths.root),
             # FC-2 (daemon-centralized) — true when THIS resolved cluster is the
             # server's own home (its .meshkore IS the global ledger). The cockpit
             # uses it to NEVER show the home as a project nor land on it; it's
@@ -233,6 +236,7 @@ class QueryMixin:
             "rate-limit.auto-pause.v1",  # py-1.10.26 — subagent finals classified as rate-limited auto-pause their agent_type for 30 min; chat_dispatch returns 503 during cooldown; manual POST /agent-types/<t>/{pause,unpause} for operator override; /health.paused_agent_types advertises state.
             "quota.aware-dispatch.v1",  # py-1.10.27 — per-(platform,model) persistent QuotaState at .runtime/quota-state.json + QuotaProber thread that auto-clears expired pauses; /quota GET + /quota/<key>/{pause,unpause} endpoints.
             "chat.error.v1",  # REL1 (py-1.35.27+) — a turn that dies (subprocess exited without a final, hard timeout) emits `chat.error` {conv, reason, text}: persisted to the timeline, returned by GET /chat/conv/<id>/messages, broadcast on the WS. The cockpit prints it in the thread — before this, a dead turn was visible only as `conv.activity` live=false and the operator just saw an agent that never answered.
+            "roadmap.run.v1",  # RUN-1 (py-1.38.6) — POST /roadmap/run stages the queue and starts/resumes the Orchestrator; the coordinator conv's briefing says how.
             "chat.engine-pin.v1",  # ES-1 (py-1.38.5) — /chat/dispatch {client, provider, pin_engine:true} pins a conv's code client (beats the member card until the card is saved); a client/model change emits a persisted `chat.notice` {reason:"engine"} and the first turn on a new client gets the full briefing.
             "chat.snapshot.v1",  # py-1.11.0+ — daemon-authoritative conv list. GET /chat/snapshot (boot), GET /chat/convs, GET /chat/conv/<id>/meta, GET /chat/conv/<id>/messages?before=&limit= (paginated history). WS events: conv.created, conv.meta_updated, conv.archived, conv.unarchived, conv.activity. py-1.11.1 Phase 2 deleted the legacy back-compat surfaces (/health.chat_active_convs, /health.chat_activity, /state.timeline.recent_events, chat.archived/chat.unarchived WS aliases). Initiative `chat-state-rearchitecture`.
             # GH1-WINBOOT (meshkore/daemon#1) — faulthandler.register + SIGUSR1

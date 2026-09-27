@@ -265,6 +265,7 @@ class BriefingPipeline:
             self._section_system_role(),
             self._section_member(),
             self._section_team(),
+            self._section_run_to_completion(),
             self._section_core_rules(),
             self._section_jobs(),
             self._section_agent_focus(),
@@ -649,6 +650,61 @@ class BriefingPipeline:
         except Exception:  # noqa: BLE001
             pass
         return 3
+
+    def _section_run_to_completion(self) -> str:
+        """RUN-1 — how the operator's agent hands a whole plan to the queue.
+
+        acme, 2026-09-27: the operator told the Architect "run the project
+        end to end, don't stop" and it did one long turn, ended, and waited.
+        Continuous execution belongs to the Orchestrator — it runs the queue
+        and the daemon wakes it on every report — but nothing told this agent
+        it exists or how to start it. Only the operator's own conv (the
+        coordinator, or a conv at depth 0 bound to the Architect) gets this:
+        a worker must never launch a second pass.
+        """
+        if self._is_orchestrator():
+            return ""
+        pos = self._delegation_position()
+        if pos.get("depth"):
+            return ""
+        from team import ARCHITECT_IDS
+
+        if self.conv != "_onboarding_v1" and pos.get("member") not in ARCHITECT_IDS:
+            return ""
+        port = self.daemon_port
+        if not port:
+            try:
+                port = int(self.paths.port_file.read_text().strip())
+            except (OSError, ValueError):
+                port = 5570
+        base = _daemon_base_url(port)
+        cluster_id = getattr(self.cluster, "id", "") or ""
+        return (
+            "## Running the plan to completion\n\n"
+            "When the operator asks you to execute the roadmap (or part of it) "
+            'end to end — *"hazlo todo"*, *"no pares"*, *"run it to the '
+            'end"* — do NOT try to do it inside your own turns: a turn ends, '
+            "and then everything waits for the operator. Hand it to the "
+            "**Orchestrator**, which runs the execution queue task by task and "
+            "is woken by the daemon every time one finishes, until the queue is "
+            "empty.\n\n"
+            "1. Make sure the roadmap says what to run: the initiatives to "
+            "execute are `active`/`next`, their tasks exist and `depends_on` "
+            "orders them. That part IS your job — fix it first if it is not so.\n"
+            f"2. `POST {base}/roadmap/run` with headers `Authorization: Bearer "
+            "<token from .meshkore/credentials/portal-token>` and "
+            f"`X-MeshKore-Project: {cluster_id}`. Body:\n\n"
+            '```json\n{"from_conv":"' + self.conv + '"}\n```\n\n'
+            'Add `"initiatives": ["<id>", …]` to run only those, in that '
+            "order; without it the daemon runs the current queue, or every "
+            "active/next initiative in roadmap order. The Orchestrator inherits "
+            "your code client. `202 {conv}` = started; `200 {already_running}` "
+            "= it was running and picks up the new queue on its next wake; "
+            "`409` = nothing is active/next.\n"
+            "3. Tell the operator in one line that the Orchestrator is running "
+            "and which conv it is, then END YOUR TURN. It consults you "
+            "(`[architect-consult]`) when a decision is yours."
+        )
 
     def _section_team(self) -> str:
         """GA-3 (`generic-agents`) — `## Your team`: the roster as a catalog

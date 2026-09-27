@@ -243,6 +243,10 @@ def route_post(self, daemon):  # noqa: N802
     # Body: {"initiatives": ["<id>", …]}. Authed like every other write.
     if p == "/roadmap/queue":
         return self._json(*daemon.roadmap_queue_set_http(self._read_json_body()))
+    # RUN-1 — stage the queue and start (or resume) the Orchestrator, so an
+    # agent told "run it end to end" can hand the pass to the queue runner.
+    if p == "/roadmap/run":
+        return self._json(*daemon.roadmap_run_http(self._read_json_body()))
 
     # Initiative `agent-team` — ATM5: free text → structured member draft
     # (read-only, LLM-backed). Checked BEFORE /team create so the more

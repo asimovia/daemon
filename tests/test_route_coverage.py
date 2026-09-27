@@ -234,6 +234,9 @@ EXERCISE = [
     # be a list). Both prove wired.
     ("GET", "/roadmap/queue", False, {("==", "/roadmap/queue")}),
     ("POST", "/roadmap/queue", True, {("==", "/roadmap/queue")}),
+    # RUN-1 — stage the queue + start the Orchestrator. POST {} on the test
+    # cluster (nothing active/next) → 409 "nothing to run": wired, no spawn.
+    ("POST", "/roadmap/run", True, {("==", "/roadmap/run")}),
     # ── agent-team (ATM9/ATM5) — /team surface ──
     # GET no-auth (read-only, like /agents); GET /team/<id> unknown → 404
     # resource (not the no-handler fall-through). POST /team {} → 400 (model

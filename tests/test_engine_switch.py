@@ -177,3 +177,32 @@ def test_a_stale_member_id_from_an_old_tab_heals_to_the_conv_binding(
     svc = _svc(tmp_path)
     assert svc._heal_dispatch_member("c1", "architect-master") == "a01"
     assert svc._heal_dispatch_member("c1", "a01") == "a01"
+
+
+def test_a_wake_on_a_pinned_conv_keeps_the_pinned_model_not_the_cards(
+    tmp_path: Path,
+) -> None:
+    """RUN-1 — Muse pinned in the header, wake arrives with no engine: it must
+    run Muse's model, not Muse + the card's `opus`."""
+    svc = _svc(tmp_path)
+    svc._conv_meta_set(
+        "c1", "custom", None, member="a01", client="muse", model="muse-spark-1.3"
+    )
+    svc._conv_meta_bookkeeping(
+        "c1", engine_pin={"client": "muse", "provider": "anthropic"}
+    )
+    err, _t, client, model, _e, _p = svc._member_dispatch_prep(
+        "c1", "a01", body_agent_type=None, body_model=None, body_effort=None
+    )
+    assert err is None and (client, model) == ("muse", "muse-spark-1.3")
+
+
+def test_under_a_foreign_pin_no_model_means_the_cli_default(tmp_path: Path) -> None:
+    svc = _svc(tmp_path)
+    svc._conv_meta_bookkeeping(
+        "c1", engine_pin={"client": "codex", "provider": "anthropic"}
+    )
+    _err, _t, client, model, _e, _p = svc._member_dispatch_prep(
+        "c1", "a01", body_agent_type=None, body_model=None, body_effort=None
+    )
+    assert (client, model) == ("codex", "")

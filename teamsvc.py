@@ -501,6 +501,15 @@ class TeamMixin:
             if pin:
                 body_client = pin[0]
                 body_provider = body_provider or pin[1]
+                # The pin is the whole engine, not just the CLI: a wake on a
+                # conv pinned to Muse used to get Muse + the card's `opus`.
+                body_model = body_model or self._conv_meta_get_model(conv)
+                body_effort = body_effort or self._conv_meta_get_effort(conv)
+        # A card model belongs to the card's client: under a pinned client
+        # that differs, "no model" means that CLI's default, never `opus`
+        # ("" — not None — so a stale sidecar model is cleared too).
+        card_client = str(fm.get("client") or "claude-code").strip().lower()
+        foreign_pin = bool(body_client) and body_client != card_client
         # body overrides win on any turn; member fills the gaps.
         resolved_client = (
             body_client
@@ -508,7 +517,9 @@ class TeamMixin:
             else (str(fm.get("client") or "").strip().lower() or None)
         )
         resolved_model = (
-            body_model if body_model else (str(fm.get("model") or "").strip() or None)
+            body_model
+            if body_model
+            else ("" if foreign_pin else (str(fm.get("model") or "").strip() or None))
         )
         resolved_effort = (
             body_effort
