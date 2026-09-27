@@ -86,6 +86,12 @@ class QueryMixin:
                 if self.tls_enabled
                 else f"http://localhost:{self.port}"
             ),
+            # py-1.38.2 — where THIS daemon is installed and how to bring it
+            # back. The daemon is ONE process per machine; the cockpit
+            # remembers this on every connection so the no-daemon screen can
+            # name the folder and the command the next time it is down —
+            # which, on a Mac, is mostly "after a reboot".
+            "home": self._home_block(),
             # U-DAEMON-01: capability advertisement.
             # During the Node→Python unification (initiative
             # `unified-python-daemon`), the cockpit reads this array
@@ -148,6 +154,32 @@ class QueryMixin:
 
     _INIT_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
     _TASK_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,31}$")
+
+    #: The launchd agent `make install` writes (meshkore-server/meshctl.sh).
+    #: Its presence is what "resident" means: launchd starts the daemon at
+    #: login and brings it back if it dies.
+    LAUNCHD_PLIST = "~/Library/LaunchAgents/com.meshkore.daemon.plist"
+
+    def _home_block(self) -> Dict[str, Any]:
+        """`/health.home` — the server home folder (the one whose `.meshkore`
+        IS the machine-global ledger), the command that starts the daemon
+        from it, and whether launchd keeps it alive."""
+        try:
+            ledger = self.global_ledger.root.resolve()
+        except Exception:  # noqa: BLE001 — never break /health
+            return {"path": "", "start": "", "resident": False}
+        # In production the ledger IS `<home>/.meshkore`; the test suite (and
+        # MESHKORE_GLOBAL_ROOT overrides) may point it anywhere, in which
+        # case that folder is the home.
+        home = ledger.parent if ledger.name == ".meshkore" else ledger
+        has_make = (home / "Makefile").is_file() and (home / "meshctl.sh").is_file()
+        start = (
+            f'cd "{home}" && make start'
+            if has_make
+            else f'cd "{home}" && python3 .meshkore/scripts/daemon.py'
+        )
+        resident = os.path.isfile(os.path.expanduser(self.LAUNCHD_PLIST))
+        return {"path": str(home), "start": start, "resident": resident}
 
     def _features(self) -> List[str]:
         feats = [

@@ -106,21 +106,30 @@ def fetch_head_bytes(
     timeout: float = 10.0,
     headers: Optional[Dict[str, str]] = None,
 ) -> bytes:
-    """First `n` bytes of `url`, asked for with a Range header and capped on
-    read regardless of whether the origin honours it. Used by the version
-    watcher, which only needs daemon.py's leading `DAEMON_VERSION = "..."`
-    line, not the whole ~1 MB bundle."""
-    hdrs = {"Range": f"bytes=0-{n - 1}"}
+    """First `n` bytes of `url`, asked for with a Range header and TRUNCATED
+    on read when the origin ignores it. Used by the version watcher, which
+    only needs daemon.py's leading `DAEMON_VERSION = "..."` line, not the
+    whole ~1.2 MB bundle.
+
+    py-1.38.2 — this used to delegate to `fetch_bytes(max_bytes=n)`, whose
+    contract is "raise on oversize". Cloudflare Pages answers the Range
+    request with a plain 200 and the full body, so every tick failed with
+    `response exceeds 8192 bytes` and the version watcher had been dead
+    fleet-wide for months — only the boot-time check (which fetches the
+    whole file) kept clusters updating, and only when they restarted. The
+    docstring promised truncation; now the code does it."""
+    scheme = (urllib.parse.urlsplit(url).scheme or "").lower()
+    if scheme not in ALLOWED_SCHEMES:
+        raise FetchError(f"refusing scheme {scheme or '(none)'!r} for {url!r}")
+    hdrs = {"User-Agent": _agent(label, version), "Range": f"bytes=0-{n - 1}"}
     if headers:
         hdrs.update(headers)
-    return fetch_bytes(
-        url,
-        label=label,
-        version=version,
-        timeout=timeout,
-        max_bytes=n,
-        headers=hdrs,
-    )
+    req = urllib.request.Request(url, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            return r.read(n)
+    except Exception as e:  # URLError, HTTPError, socket timeout, ssl, OSError
+        raise FetchError(str(e)) from e
 
 
 def fetch_text(

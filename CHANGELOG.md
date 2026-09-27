@@ -1,3 +1,11 @@
+## py-1.38.2 — 2026-09-27 — The version watcher was dead fleet-wide; the daemon says where it lives
+
+Operator, after a reboot took the daemon down and every cockpit tab showed eight "start me" rows: *"el daemon es un proceso único en la máquina… una sola pantalla que me indique en qué carpeta debería estar instalado y el comando para arrancarlo… y que quede residente"*.
+
+- **The version watcher had been failing on every tick for months.** `fetch_head_bytes` asked the CDN for `Range: bytes=0-8191` and delegated to `fetch_bytes(max_bytes=8192)`, whose contract is "raise on oversize". Cloudflare Pages ignores the Range and answers 200 with the whole 1.2 MB bundle, so each tick logged `response exceeds 8192 bytes` and no running daemon ever learned a new version existed — only the boot-time check (which fetches the whole file) updated anything, and only on a restart. The helper now reads at most `n` bytes and returns them, as its docstring always claimed.
+- **`/health.home`** — `{path, start, resident}`: the server home (the folder whose `.meshkore` is the machine-global ledger), the exact command that starts the daemon from it (`cd "<home>" && make start` when the home has `meshctl.sh`, the plain interpreter form otherwise), and whether a launchd agent keeps it alive. The cockpit remembers it on every connection (`lib/daemon-home`, `mc-daemon-home-v1`) so that the "no daemon" screen — now ONE screen, because it is one daemon — can name the folder and the command while the daemon is down. Eight per-project rows telling the operator to start eight daemons on one port are gone.
+- Alongside (meshkore-server, not this repo): `make install` writes `~/Library/LaunchAgents/com.meshkore.daemon.plist` (RunAtLoad + KeepAlive, log in `/tmp` because `~/Documents` is TCC-protected from launchd agents, PATH pinned from the installing shell); `make start/stop/status/logs` are launchd-aware; `make uninstall` removes it.
+
 ## py-1.38.1 — 2026-09-27 — Audit: the routers are dispatch, the policies live with their state
 
 Operator: *"audit the architect and daemon, and try to improve code, structure, modularization, and make it work better."* Daemon side of that pass. No behaviour change on the wire; every extracted function is covered by the existing live route tests plus new unit tests.
