@@ -388,6 +388,21 @@ class TeamMixin:
         return int(getattr(e, "code", 400)), body
 
     # ── ATM10: member → dispatch resolution ────────────────────────────
+    def _heal_dispatch_member(self, conv: str, member: str) -> str:
+        """A tab that cached a member id the roster has since renamed or
+        archived (GA-9: `architect-master` → `a01`) must not lose the
+        operator's message with "unknown team member": when the requested id
+        is gone and the conv is already bound to a member that exists, that
+        binding is the truth. Anything else is returned unchanged, so a
+        genuinely wrong id still 400s in `_member_dispatch_prep`."""
+        if self.team_store.exists(member):
+            return member
+        bound = self._conv_meta_get_member(conv)
+        if bound and bound != member and self.team_store.exists(bound):
+            _log(f"dispatch: stale member {member!r} on {conv} → bound {bound!r}")
+            return bound
+        return member
+
     def _member_dispatch_prep(
         self,
         conv: str,
@@ -424,6 +439,8 @@ class TeamMixin:
         try:
             m = self.team_store.team_get(member)
         except TeamError:
+            m = None
+        if m is None:
             return (
                 (400, {"error": f"unknown team member {member!r}", "member": member}),
                 None,
@@ -476,6 +493,14 @@ class TeamMixin:
                 )
 
         resolved_type = str(fm.get("agent_type") or "custom").strip() or "custom"
+        # ES-1 — a client the operator picked in the chat header for THIS
+        # conv beats the card on every turn, including wakes and chained
+        # turns that carry no engine of their own.
+        if not body_client:
+            pin = self._conv_meta_get_engine_pin(conv)
+            if pin:
+                body_client = pin[0]
+                body_provider = body_provider or pin[1]
         # body overrides win on any turn; member fills the gaps.
         resolved_client = (
             body_client
@@ -647,6 +672,16 @@ class TeamMixin:
                 if self.chat_archive.is_archived(conv):
                     continue
             except Exception:  # noqa: BLE001
+                pass
+            # ES-1 — saving the card is the operator choosing the card's
+            # engine again: a client picked in the chat header stops winning,
+            # in the daemon and in every tab (a tab may hold a pin it has not
+            # sent yet, so the event goes out whether or not one was stored).
+            if entry.get("engine_pin"):
+                self._conv_meta_bookkeeping(conv, engine_pin=None)
+            try:
+                self.hub.broadcast({"type": "conv.engine_unpinned", "conv": conv})
+            except Exception:  # noqa: BLE001 — a notice never fails the save
                 pass
             current = {k: str(entry.get(k) or "") for k in engine}
             if current == engine:

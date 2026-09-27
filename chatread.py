@@ -282,6 +282,8 @@ class ChatReadMixin:
             # vanished on the next reload and the thread looked, once
             # again, like the agent had simply ignored the message.
             "chat.error",
+            # ES-1 — "new code client from here" dividers.
+            "chat.notice",
         )
         # Gather candidates across files in arbitrary order, then sort.
         all_events: List[Dict[str, Any]] = []

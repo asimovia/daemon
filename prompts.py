@@ -187,6 +187,7 @@ class BriefingPipeline:
         agent_id: Optional[str] = None,
         member_body: Optional[str] = None,
         member_profile_changed: bool = False,
+        engine_switched: Optional[str] = None,
         daemon_port: Optional[int] = None,
         daemon: Any = None,
     ):
@@ -226,6 +227,13 @@ class BriefingPipeline:
         # turns we send a tight role reminder only, saving tokens and
         # keeping the conversation snappier.
         self.is_first_turn = self._detect_first_turn()
+        # ES-1 — a new code client has none of what the previous one was
+        # told: no role block, no member profile, no project onboarding. Its
+        # first turn gets the FULL briefing again, as if the conv were new;
+        # the history section still carries what was said.
+        self.engine_switched = (engine_switched or "").strip() or None
+        if self.engine_switched:
+            self.is_first_turn = True
 
     def _detect_first_turn(self) -> bool:
         try:
@@ -249,6 +257,7 @@ class BriefingPipeline:
             # no .meshkore/context/ tree yet.
             self._section_project_context(),
             self._section_role(),
+            self._section_engine_switch(),
             # ORC3 — the two SYSTEM agents have a boundary the operator must
             # be able to rely on whatever their member card says (cards are
             # operator prose and we never rewrite them). Injected by the
@@ -522,6 +531,21 @@ class BriefingPipeline:
             f"Cluster root: `{self.paths.root}`\nIdentity: `{self.identity}`"
             f" · Conv: `{self.conv}`"
             + (f" · Agent: `{self.agent_id}`" if self.agent_id else "")
+        )
+
+    def _section_engine_switch(self) -> str:
+        """ES-1 — say it once, on the first turn after the operator moved
+        this conv to another code client, so the agent does not assume
+        tool state, plans or files it never saw."""
+        if not self.engine_switched:
+            return ""
+        return (
+            "## New code client for this conversation\n\n"
+            f"Until now this conversation ran on `{self.engine_switched}`. The "
+            "operator switched it; you are a fresh session that has only this "
+            "briefing and the recent turns below. Do not claim to remember "
+            "anything that is not written here — re-read files before acting "
+            "on them."
         )
 
     def _section_member(self) -> str:

@@ -21,6 +21,17 @@ def _member_rev(body: Optional[str]) -> str:
     return hashlib.sha1((body or "").encode("utf-8")).hexdigest()[:12]
 
 
+def _engine_label(client: Optional[str], provider: Optional[str]) -> str:
+    """ES-1 — the code client as the operator names it: `codex`, `muse`,
+    `claude-code`, or `claude-code · zai` when claude-code runs on a
+    non-Anthropic backend (provider only exists for claude-code)."""
+    c = (client or "").strip().lower() or "claude-code"
+    p = (provider or "").strip().lower() or "anthropic"
+    if c == "claude-code" and p != "anthropic":
+        return f"{c} · {p}"
+    return c
+
+
 class ChatSpawnMixin:
     def _spawn_chat_turn(
         self,
@@ -121,6 +132,9 @@ class ChatSpawnMixin:
         # sidecar so chained turns inherit it even when the dispatch body
         # omitted `provider`. None/'anthropic' → native env at spawn.
         resolved_provider = self._conv_meta_get_provider(conv)
+        engine_switched = self._note_engine_change(
+            conv, resolved_client, resolved_provider, resolved_model
+        )
         runner = ChatRunner(
             paths=self.paths,
             cluster=self.cluster,
@@ -137,6 +151,7 @@ class ChatSpawnMixin:
             provider=resolved_provider,
             member_body=member_body,
             member_profile_changed=member_profile_changed,
+            engine_switched=engine_switched,
             daemon=self,
             # FC-2 (daemon-centralized) — capture the dispatch's project so the
             # runner's BACKGROUND thread re-binds it before any self.daemon.*
@@ -184,6 +199,61 @@ class ChatSpawnMixin:
         if parent_conv:
             self._broadcast_conv_activity(parent_conv)
         return runner
+
+    def _note_engine_change(
+        self,
+        conv: str,
+        client: Optional[str],
+        provider: Optional[str],
+        model: Optional[str],
+    ) -> Optional[str]:
+        """ES-1 — compare the engine this turn runs on with the one the conv
+        last ran on. Any change puts a divider in the thread (persisted, so it
+        comes back with the history); a change of CODE CLIENT also returns the
+        previous client's label so the briefing re-sends the full init — a new
+        CLI starts with nothing. Returns None when the client did not change.
+        """
+        engine = _engine_label(client, provider)
+        model_label = (model or "").strip() or "auto"
+        key = f"{engine}|{model_label}"
+        try:
+            seen = str(
+                (self._conv_meta_load().get(conv) or {}).get("engine_seen") or ""
+            )
+        except Exception:  # noqa: BLE001
+            seen = ""
+        if seen == key:
+            return None
+        self._conv_meta_bookkeeping(conv, engine_seen=key)
+        if not seen or "|" not in seen:
+            return None  # first turn ever (or a pre-ES sidecar): nothing to mark
+        old_engine, old_model = seen.split("|", 1)
+        client_changed = old_engine != engine
+        if client_changed:
+            text = (
+                f"New code client from here: {engine} · {model_label} "
+                f"(was {old_engine} · {old_model}). Fresh session — it gets the "
+                "full project briefing and the recent turns, nothing else."
+            )
+        else:
+            text = f"Model from here: {model_label} (was {old_model}) · {engine}."
+        try:
+            self.hub.broadcast(
+                _append_timeline(
+                    self.paths,
+                    {
+                        "type": "chat.notice",
+                        "conv": conv,
+                        "reason": "engine",
+                        "from": seen,
+                        "to": key,
+                        "text": text,
+                    },
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — a notice must never block a turn
+            _log(f"engine notice failed for {conv}: {e}")
+        return old_engine if client_changed else None
 
     def _persist_user_event(
         self,

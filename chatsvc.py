@@ -110,6 +110,17 @@ class ChatMixin:
         provider_pref = body.get("provider")
         if provider_pref is not None:
             provider_pref = str(provider_pref).strip().lower() or None
+        # ES-1 — the operator switched this conv's code client from the chat
+        # header. Remember it on the conv so every later turn (wakes, queued
+        # messages, Run All) keeps it, not just this one.
+        if body.get("pin_engine") and client_pref and conv:
+            self._conv_meta_bookkeeping(
+                conv,
+                engine_pin={
+                    "client": client_pref,
+                    "provider": provider_pref or "anthropic",
+                },
+            )
         # ATM10 (agent-team) — optional `member`: the team-member PROFILE this
         # conv is an INSTANCE of. When set we resolve agent_type from the
         # member and fill model/effort from it UNLESS the body overrode them
@@ -158,6 +169,7 @@ class ChatMixin:
                     conv=conv,
                 )
         if member:
+            member = self._heal_dispatch_member(conv, member)
             err, r_type, r_client, r_model, r_effort, r_provider = (
                 self._member_dispatch_prep(
                     conv,

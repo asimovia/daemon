@@ -114,6 +114,40 @@ class ConvMetaMixin:
         r = str(meta.get("member_rev") or "").strip()
         return r or None
 
+    def _conv_meta_bookkeeping(self, conv: str, **fields: Any) -> None:
+        """ES-1 — write daemon-private keys of a conv's sidecar (`engine_pin`,
+        `engine_seen`): set a value, or delete the key for None. No
+        broadcast — nothing here is shown to the cockpit as such."""
+        try:
+            self._conv_meta_cache = None
+            all_meta = self._conv_meta_load()
+            entry = dict(all_meta.get(conv) or {})
+            for k, v in fields.items():
+                if v is None:
+                    entry.pop(k, None)
+                else:
+                    entry[k] = v
+            if entry == (all_meta.get(conv) or {}):
+                return
+            all_meta[conv] = entry
+            p = self._conv_meta_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(p, all_meta, sort_keys=True)
+        except Exception as e:  # noqa: BLE001 — bookkeeping never fails a turn
+            _log(f"conv_meta bookkeeping failed for {conv}: {e}")
+
+    def _conv_meta_get_engine_pin(self, conv: str) -> Optional[Tuple[str, str]]:
+        """ES-1 — `(client, provider)` the operator chose for THIS conv from
+        the chat header, or None. It beats the member card until the card's
+        engine is saved again (`_team_sync_bound_convs` drops it)."""
+        pin = (self._conv_meta_load().get(conv) or {}).get("engine_pin")
+        if not isinstance(pin, dict) or not str(pin.get("client") or "").strip():
+            return None
+        return (
+            str(pin["client"]).strip().lower(),
+            str(pin.get("provider") or "anthropic").strip().lower(),
+        )
+
     def _conv_meta_get_member(self, conv: str) -> Optional[str]:
         """ATM10 (agent-team) — Read the team member this conv is an INSTANCE
         of. Returns the member id (e.g. 'api-developer') or None when the

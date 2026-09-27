@@ -1,3 +1,13 @@
+## py-1.38.5 — 2026-09-27 — Switch a conv's code client from the chat header
+
+Operator: *"me deja cambiar el modelo y el peso pero no el cliente… quiero cambiar entre muse, claude code, codex ahí mismo… la siguiente vez que lance un prompt ya se ejecuta con el nuevo… un separador en el chat que diga desde aquí se inicializa un nuevo cliente… e inicializar el contexto en la primera petición"*.
+
+- **`/chat/dispatch {client, provider, pin_engine: true}`** pins the conv's code client in its sidecar (`engine_pin`). It beats the member card on every later turn — wakes, queued messages, Run All — not only the one the cockpit sent. Saving the member card's ENGINE drops the pin and broadcasts `conv.engine_unpinned`, so the card wins again everywhere.
+- **Engine change → divider.** Each turn compares its engine with the one the conv last ran on (`engine_seen`). Any change appends a persisted `chat.notice {reason: "engine"}` ("New code client from here: codex · … (was claude-code · opus)"), returned by `/chat/conv/<id>/messages` like `chat.error`.
+- **A new client gets the full briefing.** A fresh CLI knows nothing its predecessor was told, so the first turn after a client change is briefed as a first turn (role, member profile, project onboarding) plus a short "you are a new session" section. A model change on the same client is only marked, not re-briefed.
+- Feature flag `chat.engine-pin.v1`.
+- **A retired member id no longer loses the message.** A tab that had cached `architect-master` (renamed to `a01` by GA-9) got `400 unknown team member` on every turn. When the requested id is gone and the conv is bound to a member that exists, the dispatch uses the binding (`_heal_dispatch_member`).
+
 ## py-1.38.4 — 2026-09-27 — `/health.home` carries absolute start AND stop commands
 
 Operator: *"un comando completo con el path absoluto; cuando quiera arrancarlo lo ejecuto y cuando quiera pararlo ejecuto el contrario… que me lo imprima el propio Architect"*.
