@@ -1,3 +1,7 @@
+## py-1.38.3 — 2026-09-27 — `/health.home` is where daemon.py lives, not `~`
+
+- py-1.38.2 derived the home from the global ledger root, which defaults to `~/.meshkore` — so the live daemon answered `home.path = /Users/<you>` and the cockpit would have sent the operator to their home folder. The home is where the running file lives (`<home>/.meshkore/scripts/daemon.py` → `<home>`), falling back to the boot root for a daemon run from a source checkout. Caught on the first live `/health` after the release; the test now refuses `~`.
+
 ## py-1.38.2 — 2026-09-27 — The version watcher was dead fleet-wide; the daemon says where it lives
 
 Operator, after a reboot took the daemon down and every cockpit tab showed eight "start me" rows: *"el daemon es un proceso único en la máquina… una sola pantalla que me indique en qué carpeta debería estar instalado y el comando para arrancarlo… y que quede residente"*.

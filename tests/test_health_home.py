@@ -18,6 +18,11 @@ def test_health_names_the_server_home_and_a_start_command(daemon) -> None:
     home = r.json().get("home")
     assert isinstance(home, dict), r.text
     assert home["path"] and Path(home["path"]).is_dir()
+    # The test daemon runs from the source checkout (no `.meshkore/scripts/`
+    # in its own path), so the home is its boot root — never `~`.
+    assert (
+        Path(home["path"]) == daemon.work.resolve() or Path(home["path"]) != Path.home()
+    )
     assert home["start"].startswith(f'cd "{home["path"]}" && ')
     # A test daemon has no meshctl.sh, so the plain interpreter form.
     assert home["start"].endswith("python3 .meshkore/scripts/daemon.py")

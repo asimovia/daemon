@@ -11,6 +11,8 @@ here) come along, so readapi has no daemon.py backref → no import cycle."""
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 import re
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
@@ -164,14 +166,21 @@ class QueryMixin:
         """`/health.home` — the server home folder (the one whose `.meshkore`
         IS the machine-global ledger), the command that starts the daemon
         from it, and whether launchd keeps it alive."""
+        # The home is where THIS FILE lives: `<home>/.meshkore/scripts/daemon.py`.
+        # py-1.38.2 derived it from the global ledger and answered
+        # `/Users/<you>` — the ledger defaults to `~/.meshkore`, which is not
+        # where anyone starts the daemon from. The boot root (`--root`, or
+        # the CWD the operator launched from) is the fallback for a daemon run
+        # straight from a source checkout, where the path has no `.meshkore/`
+        # in it.
         try:
-            ledger = self.global_ledger.root.resolve()
+            me = Path(sys.argv[0]).resolve()
+            if me.parent.name == "scripts" and me.parents[1].name == ".meshkore":
+                home = me.parents[2]
+            else:
+                home = Path(self.paths.root).resolve()
         except Exception:  # noqa: BLE001 — never break /health
             return {"path": "", "start": "", "resident": False}
-        # In production the ledger IS `<home>/.meshkore`; the test suite (and
-        # MESHKORE_GLOBAL_ROOT overrides) may point it anywhere, in which
-        # case that folder is the home.
-        home = ledger.parent if ledger.name == ".meshkore" else ledger
         has_make = (home / "Makefile").is_file() and (home / "meshctl.sh").is_file()
         start = (
             f'cd "{home}" && make start'
