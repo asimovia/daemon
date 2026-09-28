@@ -167,15 +167,41 @@ class ChatSpawnMixin:
         chain_ctx = list(context_docs or [])
         chain_type = resolved_type
         chain_id = resolved_id
+        # BT-15 — the follow-up callbacks run on ChatSessions' `_wait`
+        # thread, which has NO project bound. Every `self.*` there resolved
+        # to the DEFAULT project: acme 2026-09-28 17:35:54Z, the operator's
+        # mid-turn message re-spawned as `claude-code` against the home
+        # project's sidecar (not acme's Muse pin), acme's slot was left
+        # holding the finished runner, and the reaper cleared it 13 s later.
+        # Re-bind the originating project for the duration of each callback.
+        chain_pid = self._current_project_id()
+
+        bind = getattr(self, "_set_req_project", None)
+        unbind = getattr(self, "_clear_req_project", None)
+
+        def _bound(fn):
+            def call(*a):
+                if bind is not None:
+                    bind(chain_pid)
+                try:
+                    return fn(*a)
+                finally:
+                    if unbind is not None:
+                        unbind()
+
+            return call
+
         self.chat_sessions.start(
             conv,
             runner,
-            on_chain=lambda c, p: self._spawn_chat_turn(
-                c,
-                p,
-                context_docs=chain_ctx,
-                agent_type=chain_type,
-                agent_id=chain_id,
+            on_chain=_bound(
+                lambda c, p: self._spawn_chat_turn(
+                    c,
+                    p,
+                    context_docs=chain_ctx,
+                    agent_type=chain_type,
+                    agent_id=chain_id,
+                )
             ),
             # py-1.12.19 — Standard v16 auto-flush. After a turn finishes
             # with no in-memory pending, check the disk queue for the
@@ -183,12 +209,15 @@ class ChatSpawnMixin:
             # it as the next turn — operator's accumulated instructions
             # land seamlessly. Carries the same context_docs / agent_type
             # / agent_id as the just-finished turn (chain inheritance).
-            on_idle=lambda c: self._maybe_flush_chat_queue(
-                c,
-                context_docs=chain_ctx,
-                agent_type=chain_type,
-                agent_id=chain_id,
+            on_idle=_bound(
+                lambda c: self._maybe_flush_chat_queue(
+                    c,
+                    context_docs=chain_ctx,
+                    agent_type=chain_type,
+                    agent_id=chain_id,
+                )
             ),
+            on_chain_error=_bound(self._follow_up_failed),
         )
         # py-1.11.0 — snapshot.v1 contract: emit conv.activity AFTER
         # ChatSessions.start() registers the conv so the broadcast's
@@ -284,6 +313,38 @@ class ChatSpawnMixin:
         ev = _append_timeline(self.paths, user_ev)
         self.hub.broadcast(ev)
         return ev
+
+    def _follow_up_failed(self, conv: str, msgs: List[Any], why: str) -> None:
+        """BT-15 — a follow-up turn could not start: name every message it
+        was carrying in the thread, so none disappears silently."""
+        listed = " · ".join(
+            "«" + " ".join(str(t or "").split())[:200] + "»"
+            for _a, t in (msgs or [])
+            if str(t or "").strip()
+        )
+        try:
+            self.hub.broadcast(
+                _append_timeline(
+                    self.paths,
+                    {
+                        "type": "chat.error",
+                        "conv": conv,
+                        "author": self.identity,
+                        "reason": "follow-up-failed",
+                        "text": (
+                            f"{len(msgs or [])} message(s) that arrived during the last "
+                            f"turn did not run — the follow-up turn failed to start "
+                            f"({why[:200]}): {listed}. Resend them."
+                        ),
+                    },
+                )
+            )
+        except Exception as e:  # noqa: BLE001
+            _log(f"follow-up failure notice for {conv} failed: {e}")
+        try:
+            self._broadcast_conv_activity(conv, live_override=False)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _maybe_flush_chat_queue(
         self,

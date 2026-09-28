@@ -12,6 +12,15 @@ from prompts import _agent_type_normalised, _fmt_request_amendments
 from utils import _iso_now, _log
 
 
+def _brief_first_line(brief: str) -> str:
+    """BT-16 — the first non-empty line of a brief, ≤200 chars."""
+    for line in str(brief or "").splitlines():
+        line = " ".join(line.split())
+        if line:
+            return line if len(line) <= 200 else line[:199] + "…"
+    return ""
+
+
 class CoordinationMixin:
     def _dispatch_mutex_check(
         self,
@@ -552,6 +561,19 @@ class CoordinationMixin:
             # the member would be woken for work it never received.
             self._delegation_requests_close(conv, [request_id])
             return code, resp
+        # BT-16 — the box in the PARENT's thread: who got what.
+        emit = getattr(self, "_emit_delegate_event", None)
+        if emit is not None:
+            emit(
+                parent_conv,
+                "delegate.sent",
+                child_conv=conv,
+                member=member,
+                request_id=request_id,
+                initiative_id=initiative_id or None,
+                task_id=task_id or None,
+                brief=_brief_first_line(brief),
+            )
         _log(
             f"delegate: {parent_conv} → {conv} ({member}, request {request_id}, "
             f"{len(ledger)} open, {'reused' if existing else 'new session'})"
@@ -685,6 +707,16 @@ class CoordinationMixin:
                 _log(f"amend: delivery to {conv} failed ({code}): {resp}")
             elif isinstance(resp, dict) and resp.get("queued"):
                 entry["queued"] = True
+            if code < 400:
+                emit = getattr(self, "_emit_delegate_event", None)
+                if emit is not None:
+                    emit(
+                        parent_conv,
+                        "delegate.amended",
+                        child_conv=conv,
+                        request_id=rid,
+                        text=" ".join(text.split())[:200],
+                    )
             amended.append(entry)
         _log(f"amend: {parent_conv} amended {len(amended)} request(s)")
         return 200, {"ok": True, "amended": amended, "at": at}

@@ -113,6 +113,41 @@ def _upsert_body_section(text: str, heading: str, content: str) -> str:
 
 
 class AnchorProgressMixin:
+    @staticmethod
+    def _waiting_action(
+        conv: str, all_meta: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """BT-16 — when a conv is between turns waiting on a delegation,
+        `{tool:"waiting", target:"<member> · <task or brief>", since}` for
+        the newest request it still has open with someone; else None."""
+        best: Optional[Tuple[str, str, Dict[str, Any]]] = None
+        for child, meta in (all_meta or {}).items():
+            if not isinstance(meta, dict) or child == conv:
+                continue
+            for r in meta.get("open_requests") or []:
+                if not isinstance(r, dict) or str(r.get("parent_conv") or "") != conv:
+                    continue
+                at = str(r.get("at") or "")
+                if best is None or at > best[0]:
+                    best = (at, child, dict(r, _member=meta.get("member")))
+        if best is None:
+            return None
+        at, child, r = best
+        who = str(r.get("_member") or "") or (
+            "orchestrator" if child.startswith("roadmap-architect-") else child
+        )
+        what = str(r.get("task_id") or "") or " ".join(
+            str(r.get("brief") or "").split()
+        )
+        target = f"{who} · {what}" if what else who
+        return {
+            "tool": "waiting",
+            "target": target if len(target) <= 80 else target[:79] + "…",
+            "since": at or None,
+            "child_conv": child,
+            "request_id": r.get("id"),
+        }
+
     def _handle_anchor_progress(
         self, conv: str, payload: Dict[str, Any], *, raw: str
     ) -> None:
@@ -384,6 +419,17 @@ class AnchorProgressMixin:
                 p = (all_meta.get(c) or {}).get("parent_conv")
                 if p == conv:
                     kids.append(c)
+            # BT-6/BT-16 — a member session holding one of our briefs is a
+            # child too (its edge is the open-request ledger), same as the
+            # snapshot's `waiting_on`.
+            for c, cm in all_meta.items():
+                if c in kids or not isinstance(cm, dict):
+                    continue
+                if any(
+                    isinstance(r, dict) and str(r.get("parent_conv") or "") == conv
+                    for r in cm.get("open_requests") or []
+                ):
+                    kids.append(c)
             is_live = conv in live
             m = all_meta.get(conv) or {}
             self.hub.broadcast(
@@ -400,6 +446,10 @@ class AnchorProgressMixin:
                     "live": is_live,
                     "coordinating": (not is_live) and bool(kids),
                     "waiting_on": sorted(kids),
+                    # BT-16 — between turns, what it is waiting on.
+                    "current_action": (
+                        None if is_live else self._waiting_action(conv, all_meta)
+                    ),
                     "ts": _iso_now(),
                 }
             )

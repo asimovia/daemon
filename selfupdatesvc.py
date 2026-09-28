@@ -37,7 +37,12 @@ class SelfUpdateMixin:
         in after ast.parse() accepts it.
         """
         # 1. Refuse if any chat turn is active.
-        active = self.chat_sessions.list_active()
+        # BT-14 — a turn in ANY project blocks the swap (one daemon serves
+        # them all), not only one in the project this request resolved to.
+        live_all = getattr(self, "_live_sessions_all_projects", None)
+        active = (
+            live_all() if live_all is not None else self.chat_sessions.list_active()
+        )
         if active:
             return 409, {
                 "error": "chat turn in progress",

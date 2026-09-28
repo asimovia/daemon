@@ -1,3 +1,11 @@
+## py-1.41.0 — 2026-09-28 — Nothing the operator says gets lost; delegation shows in the parent's thread
+
+Operator, on ACME: *"parece que hay algo en cola que no entra"* and *"cada agente, en el momento en que deriva tareas a otros agentes, deben aparecer unas cajitas… y irme relatando sus pequeños resúmenes"*.
+
+- **Self-update waits for every project (BT-14).** The version-watcher, `/self-update` and the shutdown drain only looked at the home project's live turns, so the py-1.40.0 upgrade restarted mid-turn in ACME and dropped a queued message. They now aggregate live turns and pending follow-ups across all projects.
+- **Follow-up turns keep their project and engine (BT-15).** The turn that answers messages sent mid-turn was spawned from a thread with no project bound: it ran on the home project's settings (`claude-code` instead of the pinned Muse) and the reaper killed it 13 s later (`done-set-but-slot-held`). The project is now captured and re-bound; a slot handing over to its follow-up is protected, the reaper only pops the slot it inspected, and a follow-up that fails or is reaped says so in the thread naming the messages it carried. Also fixes `anchor.py` importing `atomic_write_json` under an alias the flat bundle strips (`_atomic_write_json is not defined`).
+- **Delegation events (BT-16).** The parent's thread records `delegate.sent`, `delegate.progress`, `delegate.report`, `delegate.amended` (timeline + WS, returned by the messages API). Live turns expose `current_action {tool, target, since}`; an idle parent waiting on a child exposes `{tool:"waiting", target:"<member> · <task>"}`.
+
 ## py-1.40.0 — 2026-09-28 — The Orchestrator answers to the Architect; finished sessions leave
 
 Operator, on ACME: *"solo mirando el chat de arquitecto debería ver si el roadmap está avanzando"* and *"cuando han terminado los ha dejado ahí… quiero que vuelva a quedar solo el arquitecto… abre una sesión totalmente vacía"*.

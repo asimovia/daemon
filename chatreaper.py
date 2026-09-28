@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import subprocess
 import time
-from typing import TYPE_CHECKING, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from sweeper import ProjectSweeper
 from utils import _append_timeline, _debug_emit, _iso_now, _log
@@ -110,6 +110,21 @@ def _parse_ps_time(raw: str) -> Optional[float]:
 
 if TYPE_CHECKING:
     pass
+
+
+def _runner_action(runner: Any) -> Optional[Dict[str, Any]]:
+    """BT-16 — the runner's current action, tolerant of test doubles."""
+    fn = getattr(runner, "current_action", None)
+    try:
+        return fn() if callable(fn) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _reaper_preview(text: str, cap: int) -> str:
+    """One line, at most `cap` chars — for naming a message in a notice."""
+    one = " ".join((text or "").split())
+    return one if len(one) <= cap else one[: cap - 1] + "…"
 
 
 class ChatSessionReaper(ProjectSweeper):
@@ -240,6 +255,9 @@ class ChatSessionReaper(ProjectSweeper):
                     "phase": phase,
                     "tool": tool,
                     "tool_secs": int(mono - tool_at) if tool and tool_at else None,
+                    # BT-16 — {tool, target, since}: what the open tool call
+                    # is working on (file / command head / URL, ≤80 chars).
+                    "current_action": _runner_action(runner),
                     "tool_calls": int(getattr(runner, "tool_calls_count", 0) or 0),
                     "deltas": int(getattr(runner, "deltas_seen", 0) or 0),
                 }
@@ -282,14 +300,34 @@ class ChatSessionReaper(ProjectSweeper):
             # In every suppressed case the slot is still popped and
             # conv.activity still goes false; the only thing suppressed is
             # the bubble.
+            take = getattr(self.daemon.chat_sessions, "take_reaped_info", None)
+            info = take(conv) if take is not None else {}
             if reason == "subprocess-exited":
+                # BT-15 — name what the dead turn was answering: after a
+                # merge that is several messages, and "resend the message"
+                # does not tell the operator which ones.
+                asked = _reaper_preview(str(info.get("prompt") or ""), 400)
                 self._emit_chat_error(
                     conv,
                     reason=reason,
                     text=(
                         "The turn ended without a reply — the CLI process"
-                        f" exited before answering ({reason}). Nothing was lost"
-                        " on the daemon side: resend the message to try again."
+                        f" exited before answering ({reason})."
+                        + (f" It was answering: «{asked}»." if asked else "")
+                        + " Resend it to try again."
+                    ),
+                )
+            pending = [m for m in (info.get("pending_msgs") or []) if m and m[1]]
+            if pending:
+                # BT-15 — messages merged in for the NEXT turn go down with
+                # the slot. Say so, one by one, instead of losing them.
+                listed = " · ".join(f"«{_reaper_preview(t, 200)}»" for _, t in pending)
+                self._emit_chat_error(
+                    conv,
+                    reason="follow-up-lost",
+                    text=(
+                        f"{len(pending)} message(s) that arrived during that turn did"
+                        f" not run: {listed}. Resend them."
                     ),
                 )
             _debug_emit(
@@ -423,6 +461,9 @@ class ChatSessionReaper(ProjectSweeper):
                     "idle_cpu_secs": int(idle_cpu),
                     "budget_secs": int(budget),
                     "in_tool": in_tool,
+                    # BT-16 — {tool, target, since}: what the open tool call
+                    # is working on (file / command head / URL, ≤80 chars).
+                    "current_action": _runner_action(runner),
                     "tool_calls": int(getattr(runner, "tool_calls_count", 0) or 0),
                 },
             )

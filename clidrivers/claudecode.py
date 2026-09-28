@@ -14,7 +14,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
-from .base import ClientDriver, Final, TextDelta, ToolResult, ToolUse
+from .base import ClientDriver, Final, TextDelta, ToolInput, ToolResult, ToolUse
 
 
 def _find_claude() -> Optional[str]:
@@ -213,6 +213,18 @@ class ClaudeCodeDriver(ClientDriver):
             ):
                 cb = inner.get("content_block") or {}
                 out.append(ToolUse(name=cb.get("name"), input=cb.get("input")))
+            return out
+        if ev_type == "assistant":
+            # BT-16 — the complete message repeats each tool call WITH its
+            # arguments (the stream's content_block_start had none). Only
+            # the target is taken from it; the call was already counted.
+            for c in (ev.get("message") or {}).get("content") or []:
+                if (
+                    isinstance(c, dict)
+                    and c.get("type") == "tool_use"
+                    and c.get("input")
+                ):
+                    out.append(ToolInput(name=c.get("name"), input=c.get("input")))
             return out
         if ev_type == "user":
             for c in (ev.get("message") or {}).get("content") or []:

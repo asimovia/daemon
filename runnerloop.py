@@ -17,15 +17,55 @@ from __future__ import annotations
 
 import secrets
 import time
-from typing import List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from clidrivers import driver_for
-from clidrivers.base import Final, TextDelta, ToolResult, ToolUse
+from clidrivers.base import Final, TextDelta, ToolInput, ToolResult, ToolUse
 from contextpolicy import policy_for
 from utils import _append_timeline, _debug_emit, _iso_now, _log
 
 
 class RunnerLoopMixin:
+    #: BT-16 — keys that name what a tool call acts on, most specific first.
+    _ACTION_KEYS = (
+        "file_path",
+        "path",
+        "notebook_path",
+        "command",
+        "url",
+        "pattern",
+        "query",
+        "description",
+        "prompt",
+    )
+
+    @classmethod
+    def _action_target(cls, data: Any) -> Optional[str]:
+        """The one thing a tool call is working on, ≤80 chars: a file
+        path, the head of a command, a URL. None when the call says
+        nothing (Muse's up-front events)."""
+        if not isinstance(data, dict):
+            return None
+        for key in cls._ACTION_KEYS:
+            v = data.get(key)
+            if isinstance(v, str) and v.strip():
+                one = " ".join(v.split())
+                return one if len(one) <= 80 else one[:79] + "…"
+        return None
+
+    def current_action(self) -> Optional[Dict[str, Any]]:
+        """BT-16 — `{tool, target, since}` for the live progress line, or
+        None when the turn is not inside a tool call."""
+        tool = getattr(self, "_open_tool", None)
+        if not tool:
+            return None
+        return {
+            "tool": tool,
+            "target": getattr(self, "_open_tool_target", None)
+            or getattr(self, "_last_action_target", None),
+            "since": getattr(self, "_open_tool_since", None),
+        }
+
     def _reader_loop(self) -> None:
         assert self.proc and self.proc.stdout
         # FC-2 (daemon-centralized) — this is a DEDICATED background thread that
@@ -89,6 +129,17 @@ class RunnerLoopMixin:
                                 "ts": _iso_now(),
                             }
                         )
+                elif isinstance(ev, ToolInput):
+                    # BT-16 — claude-code streams a tool's arguments AFTER
+                    # its start event; the full assistant message carries
+                    # them. Only the target changes: not a new call.
+                    target = self._action_target(ev.input)
+                    if target:
+                        self._last_action_target = target
+                        if self._open_tool and (
+                            not ev.name or ev.name == self._open_tool
+                        ):
+                            self._open_tool_target = target
                 elif isinstance(ev, ToolUse):
                     self.tool_calls_count += 1
                     # LT-2 — remember what we are blocked in and since
@@ -96,6 +147,10 @@ class RunnerLoopMixin:
                     # and the cockpit both read it from here.
                     self._open_tool = ev.name or "tool"
                     self._open_tool_at = time.monotonic()
+                    self._open_tool_since = _iso_now()
+                    self._open_tool_target = self._action_target(ev.input)
+                    if self._open_tool_target:
+                        self._last_action_target = self._open_tool_target
                     # py-1.5.0 — Persist tool.use to timeline so the
                     # cockpit can replay full turn detail after a reload
                     # or a daemon restart. Previously broadcast-only,
@@ -117,6 +172,12 @@ class RunnerLoopMixin:
                 elif isinstance(ev, ToolResult):
                     self._open_tool = None
                     self._open_tool_at = None
+                    self._open_tool_target = None
+                    self._open_tool_since = None
+                    # BT-16 — Muse names what ran only here, after the fact.
+                    done_target = self._action_target(getattr(ev, "detail", None))
+                    if done_target:
+                        self._last_action_target = done_target
                     # py-1.5.0 — Persist tool.result too (was
                     # broadcast-only). Pair-matched to a tool.use
                     # via stream_id in the cockpit.

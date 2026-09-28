@@ -33,6 +33,17 @@ class ToolUse:
 
 
 @dataclass
+class ToolInput:
+    """BT-16 — the full arguments of a tool call that already started
+    (claude-code sends `content_block_start` with an empty input, then the
+    whole assistant message). Updates what the call is working on; it is
+    NOT a new call."""
+
+    name: Optional[str]
+    input: Any
+
+
+@dataclass
 class ToolResult:
     ok: bool
     #: OBS-1 — what ran and how it ended, when the CLI reports it after the

@@ -177,6 +177,12 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         # agent is actually doing instead of rotating fake verbs.
         self._open_tool: Optional[str] = None
         self._open_tool_at: Optional[float] = None
+        # BT-16 — what the open tool is working ON (a file, a command, a
+        # URL), and the last one we knew. Muse reports a tool's arguments
+        # only in its result, so for Muse the target is the last command.
+        self._open_tool_target: Optional[str] = None
+        self._open_tool_since: Optional[str] = None
+        self._last_action_target: Optional[str] = None
         # Set by ChatSessionReaper before it cancels, so the reader loop
         # does not ALSO post its "exited with code 143" notice: one kill
         # must produce one message, not two (observed 2026-09-23, jev-

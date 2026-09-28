@@ -157,7 +157,13 @@ class VersionWatcher:
         if not _is_remote_newer(local=DAEMON_VERSION, remote=remote):
             return
         # An upgrade is available. Are we idle?
-        active = self.daemon.chat_sessions.list_active()
+        # BT-14 — every project's live turns, not only the home project's.
+        live_all = getattr(self.daemon, "_live_sessions_all_projects", None)
+        active = (
+            live_all()
+            if live_all is not None
+            else self.daemon.chat_sessions.list_active()
+        )
         if active:
             _log(
                 f"version-watcher: upgrade {DAEMON_VERSION} → {remote} available "

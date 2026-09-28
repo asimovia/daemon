@@ -14,6 +14,10 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+# BT-15 — module-level on purpose: the bundle strips sibling imports, so an
+# aliased local `from fsatomic import atomic_write_json as _x` left `_x`
+# undefined in production (`name '_atomic_write_json' is not defined`).
+from fsatomic import atomic_write_json
 from utils import _debug_emit, _iso_now, _log
 
 
@@ -133,9 +137,7 @@ class AnchorMixin:
                     _meta_all[conv] = _meta_entry
                     _p = self._conv_meta_path()
                     _p.parent.mkdir(parents=True, exist_ok=True)
-                    from fsatomic import atomic_write_json as _atomic_write_json
-
-                    _atomic_write_json(_p, _meta_all, sort_keys=True)
+                    atomic_write_json(_p, _meta_all, sort_keys=True)
             except Exception as e:
                 _log(f"anchor: miss-counter reset (info) failed for {conv}: {e}")
             return
@@ -241,9 +243,7 @@ class AnchorMixin:
                 _meta_all[conv] = _meta_entry
                 _p = self._conv_meta_path()
                 _p.parent.mkdir(parents=True, exist_ok=True)
-                from fsatomic import atomic_write_json as _atomic_write_json
-
-                _atomic_write_json(_p, _meta_all, sort_keys=True)
+                atomic_write_json(_p, _meta_all, sort_keys=True)
         except Exception as e:
             _log(f"anchor: miss-counter reset failed for {conv}: {e}")
         existing_meta = self._conv_meta_load().get(conv) or {}

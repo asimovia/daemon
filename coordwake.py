@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from prompts import _agent_type_from_conv_slug, _agent_type_normalised
-from utils import _debug_emit, _log, parse_frontmatter
+from utils import _append_timeline, _debug_emit, _iso_now, _log, parse_frontmatter
 
 
 class WakeMixin:
@@ -145,6 +145,13 @@ class WakeMixin:
                         "are open — closing the whole batch instead"
                     )
                     closed = self._delegation_requests_close(child_conv, None)
+                self._emit_delegate_reports(
+                    child_conv=child_conv,
+                    closed=closed,
+                    child_report=child_report,
+                    child_final_text=child_final_text,
+                    child_exit=child_exit,
+                )
                 by_parent: Dict[str, List[str]] = {}
                 for r in closed:
                     by_parent.setdefault(str(r.get("parent_conv") or ""), []).append(
@@ -371,6 +378,107 @@ class WakeMixin:
         # path so they fire even when there's no parent to wake.
         self._broadcast_conv_activity(parent_conv)
 
+    # ── BT-16: the parent's thread records the delegation ────────────
+    #: statuses a `delegate.report` may carry (the cockpit's contract).
+    _DELEGATE_REPORT_STATUSES = ("success", "partial", "failed", "blocked", "done")
+
+    def _emit_delegate_event(
+        self, parent_conv: str, ev_type: str, **fields: Any
+    ) -> None:
+        """One `delegate.*` event in the PARENT conv: persisted to the
+        timeline (so `/chat/conv/<parent>/messages` returns it after a
+        refresh) and broadcast on the WS with the same shape. Never raises
+        — a missing box must not cost a delegation."""
+        if not parent_conv:
+            return
+        ev: Dict[str, Any] = {"type": ev_type, "conv": parent_conv, **fields}
+        try:
+            ev = _append_timeline(self.paths, ev)
+        except Exception as e:  # noqa: BLE001
+            _log(f"{ev_type}: timeline append failed for {parent_conv}: {e}")
+            ev = {**ev, "ts": ev.get("ts") or _iso_now()}
+        hub = getattr(self, "hub", None)
+        if hub is not None:
+            try:
+                hub.broadcast(ev)
+            except Exception as e:  # noqa: BLE001
+                _log(f"{ev_type}: broadcast failed for {parent_conv}: {e}")
+
+    @staticmethod
+    def _one_sentence(text: str, cap: int) -> str:
+        one = " ".join(str(text or "").split())
+        for stop in (". ", "! ", "? ", "\n"):
+            i = one.find(stop)
+            if 0 < i < cap:
+                one = one[: i + 1]
+                break
+        return one if len(one) <= cap else one[: cap - 1] + "…"
+
+    def _report_status(
+        self, report: Optional[Dict[str, Any]], exit_code: Optional[int]
+    ) -> str:
+        r = report or {}
+        raw = str(r.get("status") or r.get("outcome") or "").strip().lower()
+        if raw in self._DELEGATE_REPORT_STATUSES:
+            status = raw
+        else:
+            mapped = self._OUTCOME_ALIASES.get(raw, raw)
+            status = (
+                mapped
+                if mapped in self._DELEGATE_REPORT_STATUSES
+                else ("partial" if report else "failed")
+            )
+        if exit_code not in (None, 0) and status in ("success", "done", "partial"):
+            status = "failed"
+        return status
+
+    def _emit_delegate_reports(
+        self,
+        *,
+        child_conv: str,
+        closed: List[Dict[str, Any]],
+        child_report: Optional[Dict[str, Any]],
+        child_final_text: str,
+        child_exit: Optional[int],
+    ) -> None:
+        """BT-16 — `delegate.report` in each parent whose requests closed."""
+        if not closed:
+            return
+        try:
+            member = str(
+                ((self._conv_meta_load() or {}).get(child_conv) or {}).get("member")
+                or ""
+            )
+        except Exception:  # noqa: BLE001
+            member = ""
+        if not member and _agent_type_from_conv_slug(child_conv) == "roadmap-architect":
+            member = "orchestrator"
+        r = child_report or {}
+        summary = self._one_sentence(
+            str(r.get("summary") or "") or child_final_text or "", 300
+        )
+        status = self._report_status(child_report, child_exit)
+        by_parent: Dict[str, List[str]] = {}
+        for req in closed:
+            p = str(req.get("parent_conv") or "")
+            if p:
+                by_parent.setdefault(p, []).append(str(req.get("id") or ""))
+        for pconv, ids in by_parent.items():
+            fields: Dict[str, Any] = {
+                "child_conv": child_conv,
+                "member": member or None,
+                "request_id": ids[0] if len(ids) == 1 else None,
+                "request_ids": ids,
+                "status": status,
+                "summary": summary,
+            }
+            if not child_report:
+                fields["no_report"] = True
+            commit = r.get("commit")
+            if commit:
+                fields["commit"] = str(commit)[:64]
+            self._emit_delegate_event(pconv, "delegate.report", **fields)
+
     # ── BT-10 / BT-11: progress reports and sessions that close ──────
     def _still_working(self, conv: str) -> bool:
         """Did this conv end its turn to WAIT rather than to answer?
@@ -429,7 +537,18 @@ class WakeMixin:
             legacy = self._conv_meta_parent(child_conv)
             if legacy:
                 by_parent[legacy] = []
+        summary = self._one_sentence(
+            str(child_report.get("summary") or "") or child_final_text or "", 300
+        )
         for pconv, ids in by_parent.items():
+            for rid in ids or [""]:
+                self._emit_delegate_event(
+                    pconv,
+                    "delegate.progress",
+                    child_conv=child_conv,
+                    request_id=rid or None,
+                    summary=summary,
+                )
             try:
                 if self.chat_archive.is_archived(pconv):
                     continue

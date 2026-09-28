@@ -348,6 +348,22 @@ class RoadmapQueueMixin:
                 # Never leave a request nobody was told about.
                 self._delegation_requests_close(conv, [request_id])
             return code, {**res, "conv": conv}
+        if request_id:
+            # BT-16 — the pass shows up as a box in the starter's thread.
+            emit = getattr(self, "_emit_delegate_event", None)
+            if emit is not None:
+                emit(
+                    src,
+                    "delegate.sent",
+                    child_conv=conv,
+                    member="orchestrator",
+                    request_id=request_id,
+                    initiative_id=None,
+                    task_id=None,
+                    brief=(
+                        "Run the execution queue: " + ", ".join(queued["initiatives"])
+                    )[:200],
+                )
         _log(
             f"roadmap-run: orchestrator {conv} started on {len(ids)} initiative(s)"
             + (f" for {src} (request {request_id})" if request_id else "")

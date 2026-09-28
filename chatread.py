@@ -132,6 +132,18 @@ class ChatReadMixin:
                 "live": is_live,
                 "coordinating": (not is_live) and bool(kids),
                 "waiting_on": sorted(kids),
+                # BT-16 — `{tool:"waiting", target, since, child_conv,
+                # request_id}` between turns; live turns carry theirs in
+                # `current_turn.current_action`.
+                "current_action": (
+                    None
+                    if is_live
+                    else (
+                        self._waiting_action(conv, all_meta)
+                        if hasattr(self, "_waiting_action")
+                        else None
+                    )
+                ),
                 "created_at": idx.get("first_ts")
                 or (arch.get("archived_at") if arch else ""),
                 "last_activity_at": idx.get("last_ts") or "",
@@ -284,6 +296,11 @@ class ChatReadMixin:
             "chat.error",
             # ES-1 — "new code client from here" dividers.
             "chat.notice",
+            # BT-16 — delegation boxes in the parent's thread.
+            "delegate.sent",
+            "delegate.progress",
+            "delegate.report",
+            "delegate.amended",
         )
         # Gather candidates across files in arbitrary order, then sort.
         all_events: List[Dict[str, Any]] = []

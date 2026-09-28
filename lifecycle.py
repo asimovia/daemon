@@ -10,7 +10,7 @@ import os
 import signal
 import threading
 import time
-from typing import Optional
+from typing import Any, List, Optional
 
 from chatreaper import ChatSessionReaper
 from constants import DAEMON_VERSION
@@ -30,6 +30,52 @@ from utils import (
 
 
 class LifecycleMixin:
+    def _live_sessions_all_projects(self) -> List[str]:
+        """BT-14 — every conv with a turn in flight (or a follow-up merged
+        in for its next turn) across EVERY project this daemon serves, as
+        `project:conv`.
+
+        `self.chat_sessions` resolves to ONE project (the request's, or the
+        home one on a background thread). The version-watcher, `/self-update`
+        and the shutdown drain all asked it and saw only the home project:
+        acme 2026-09-28 16:27:55Z, the daemon restarted in the middle of
+        acme's Architect turn and a queued operator message was lost."""
+        out: List[str] = []
+        reg = getattr(self, "_registry", None)
+        ctxs: List[Any] = []
+        if reg is not None:
+            try:
+                ctxs = list(reg.built_contexts())
+            except Exception as e:  # noqa: BLE001
+                _log(f"live-sessions: project enumeration failed ({e})")
+        if not ctxs:
+            ctx = getattr(self, "_ctx", None)
+            ctxs = [ctx] if ctx is not None else []
+        seen: set = set()
+        for ctx in ctxs:
+            sessions = getattr(ctx, "chat_sessions", None)
+            if sessions is None:
+                continue
+            try:
+                pid = str(getattr(getattr(ctx, "cluster", None), "id", "") or "")
+            except Exception:  # noqa: BLE001
+                pid = ""
+            try:
+                convs = list(sessions.list_active())
+            except Exception:  # noqa: BLE001
+                convs = []
+            for conv in convs:
+                key = f"{pid}:{conv}" if pid else conv
+                if key not in seen:
+                    seen.add(key)
+                    out.append(key)
+        if not ctxs:
+            try:
+                out = list(self.chat_sessions.list_active())
+            except Exception:  # noqa: BLE001
+                out = []
+        return out
+
     def serve_forever(self) -> None:
         self._write_runtime()
         # py-1.10.17 — Initialise the debug stream singleton FIRST so
@@ -215,7 +261,7 @@ class LifecycleMixin:
         except Exception:
             grace_secs = self.DEFAULT_SHUTDOWN_GRACE_SECS
         try:
-            in_flight = list(self.chat_sessions.list_active())
+            in_flight = self._live_sessions_all_projects()
         except Exception:
             in_flight = []
         if in_flight and grace_secs > 0:
@@ -243,7 +289,7 @@ class LifecycleMixin:
             deadline = time.time() + grace_secs
             while time.time() < deadline:
                 try:
-                    still = self.chat_sessions.list_active()
+                    still = self._live_sessions_all_projects()
                 except Exception:
                     still = []
                 if not still:
@@ -256,7 +302,7 @@ class LifecycleMixin:
                 time.sleep(0.5)
             else:
                 try:
-                    still = self.chat_sessions.list_active()
+                    still = self._live_sessions_all_projects()
                 except Exception:
                     still = []
                 if still:

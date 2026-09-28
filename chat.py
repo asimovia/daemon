@@ -179,6 +179,12 @@ class ChatSessions:
                 int(time.time() - started_wall) if started_wall else None
             )
             current_turn["tool"] = open_tool
+            # BT-16 — same shape as `conv.progress.current_action`.
+            act = getattr(runner, "current_action", None)
+            try:
+                current_turn["current_action"] = act() if callable(act) else None
+            except Exception:  # noqa: BLE001
+                current_turn["current_action"] = None
             current_turn["tool_secs"] = (
                 int(mono - open_tool_at) if open_tool and open_tool_at else None
             )
@@ -258,9 +264,24 @@ class ChatSessions:
             sess["pending"] = [self._render_merged(msgs)]
             return 1
 
-    def start(self, conv: str, runner: Any, on_chain, on_idle=None) -> None:
+    #: BT-15 — how long a slot may sit between "turn done, follow-up
+    #: pending" and the follow-up's `start()` before the reaper treats it
+    #: as stuck. Spawning takes well under a second; this is a backstop.
+    CHAIN_GRACE_SECS = 120.0
+
+    def start(
+        self, conv: str, runner: Any, on_chain, on_idle=None, on_chain_error=None
+    ) -> None:
         with self._lock:
-            self._s[conv] = {"runner": runner, "pending": [], "cancelled": False}
+            prev = self._s.get(conv)
+            slot: Dict[str, Any] = {"runner": runner, "pending": [], "cancelled": False}
+            # BT-15 — a message that arrived while the previous turn was
+            # handing over to this one was queued on the OLD slot; carry it
+            # over instead of dropping it with the dict.
+            if prev and prev.get("chaining_since") is not None and prev.get("pending"):
+                slot["pending"] = list(prev["pending"])
+                slot["pending_msgs"] = list(prev.get("pending_msgs") or [])
+            self._s[conv] = slot
 
         def _wait():
             runner.done.wait()
@@ -272,16 +293,24 @@ class ChatSessions:
                 if sid:
                     self._last_final[conv] = sid
                 sess = self._s.get(conv)
-                if not sess:
+                if not sess or sess.get("runner") is not runner:
+                    # The slot was reaped or already belongs to another
+                    # turn — nothing of ours to hand over.
                     return
                 cancelled = sess["cancelled"]
                 pending = sess["pending"]
+                msgs = list(sess.get("pending_msgs") or [])
                 idle = cancelled or not pending
                 if idle:
                     self._s.pop(conv, None)
                 else:
                     sess["pending"] = []
                     sess["pending_msgs"] = []
+                    # BT-15 — the slot is HANDING OVER, not stuck: `done` is
+                    # set on the old runner until the follow-up's start()
+                    # replaces it. The reaper used to pop it right here
+                    # (`done-set-but-slot-held`) and the follow-up was lost.
+                    sess["chaining_since"] = time.monotonic()
             # py-1.14.9 — Callbacks run OUTSIDE self._lock. Both re-enter
             # ChatSessions (on_idle → Daemon._maybe_flush_chat_queue →
             # chat_sessions.has()/start(); on_chain → _spawn_chat_turn →
@@ -311,9 +340,51 @@ class ChatSessions:
                 else "Several follow-up instructions while you were working:\n\n"
                 + "\n\n".join(f"{i + 1}. {t}" for i, t in enumerate(pending))
             )
-            on_chain(conv, merged)
+            try:
+                on_chain(conv, merged)
+            except Exception as e:  # noqa: BLE001
+                # BT-15 — the follow-up never started. Free the slot (if it
+                # is still the handover one) and SAY which messages did not
+                # run, instead of letting them vanish.
+                _log(f"follow-up turn for {conv} failed to start: {e}")
+                with self._lock:
+                    cur = self._s.get(conv)
+                    if cur is not None and cur.get("runner") is runner:
+                        self._s.pop(conv, None)
+                if on_chain_error is not None:
+                    try:
+                        on_chain_error(conv, msgs or [("", merged)], str(e))
+                    except Exception as e2:  # noqa: BLE001
+                        _log(f"on_chain_error hook failed for {conv}: {e2}")
 
         threading.Thread(target=_wait, daemon=True).start()
+
+    def _pop_if_same(self, conv: str, sess: Dict[str, Any]) -> bool:
+        """BT-15 — pop `conv` only if its slot is still `sess`. The reaper
+        reads a slot, releases the lock, then decides; a follow-up turn
+        may have claimed the conv in between, and popping by key alone
+        removed THAT turn's slot. What the popped slot was carrying (the
+        turn's prompt, messages merged in for its next turn) is kept for
+        `take_reaped_info` so the reaper can name it in the thread."""
+        with self._lock:
+            if self._s.get(conv) is not sess:
+                return False
+            self._s.pop(conv, None)
+            runner = sess.get("runner")
+            if not hasattr(self, "_reaped_info"):
+                self._reaped_info = {}
+            self._reaped_info[conv] = {
+                "prompt": str(getattr(runner, "prompt", "") or ""),
+                "pending_msgs": list(sess.get("pending_msgs") or [])
+                or [("", t) for t in (sess.get("pending") or [])],
+            }
+            return True
+
+    def take_reaped_info(self, conv: str) -> Dict[str, Any]:
+        """BT-15 — what the last reaped slot of `conv` was carrying, once."""
+        with self._lock:
+            info = getattr(self, "_reaped_info", {}).pop(conv, None)
+        return info or {"prompt": "", "pending_msgs": []}
 
     def cancel(self, conv: str) -> Tuple[bool, int]:
         with self._lock:
@@ -349,21 +420,28 @@ class ChatSessions:
                 if sess is None:
                     continue
                 runner = sess.get("runner")
+                chaining_since = sess.get("chaining_since")
             if runner is None:
-                with self._lock:
-                    self._s.pop(conv, None)
-                reaped.append((conv, "runner-missing"))
+                if self._pop_if_same(conv, sess):
+                    reaped.append((conv, "runner-missing"))
                 continue
             proc = getattr(runner, "proc", None)
             done_set = (
                 getattr(runner, "done", None) is not None and runner.done.is_set()
             )
             if done_set:
+                # BT-15 — a slot handing over to its follow-up turn has
+                # `done` set on the OLD runner by design; leave it alone
+                # unless the handover itself is stuck.
+                if (
+                    chaining_since is not None
+                    and time.monotonic() - chaining_since < self.CHAIN_GRACE_SECS
+                ):
+                    continue
                 # done is set but slot wasn't popped — _wait raced or
                 # threw. Pop it now so a future dispatch isn't blocked.
-                with self._lock:
-                    self._s.pop(conv, None)
-                reaped.append((conv, "done-set-but-slot-held"))
+                if self._pop_if_same(conv, sess):
+                    reaped.append((conv, "done-set-but-slot-held"))
                 continue
             # LT-5 — did this turn already answer? `_emit_final` sets the
             # flag the moment the final is on the wire, which is SECONDS
@@ -386,12 +464,12 @@ class ChatSessions:
                 # No proc attached yet (spawn raced) → don't reap mid-spawn.
                 continue
             if exited:
+                if not self._pop_if_same(conv, sess):
+                    continue
                 try:
                     runner.done.set()
                 except Exception:
                     pass
-                with self._lock:
-                    self._s.pop(conv, None)
                 # LT-5 — a turn that already emitted its final is reported
                 # as `subprocess-exited-after-final`: same housekeeping,
                 # different truth. Observed twice on demo-clone 2026-09-26 —
