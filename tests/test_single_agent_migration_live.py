@@ -86,25 +86,32 @@ def test_resolving_a_pre_ga6_project_collapses_it_to_one_agent(
     assert r.status_code == 200, r.text
     ids = sorted(m["id"] for m in r.json()["members"])
 
-    # The seeded cast is gone; the operator's own member is untouched.
-    assert ids == ["a01", "contracts-auditor"]
-    assert (root / ".meshkore/team/.archive/deployer.md").is_file()
+    # BT-1 (v38) — the retired seeds are gone, the base team is complete,
+    # and the operator's own member is untouched.
+    assert ids == [
+        "a01",
+        "consultant",
+        "contracts-auditor",
+        "deployer",
+        "developer",
+        "git-manager",
+    ]
+    assert (root / ".meshkore/team/.archive/tester.md").is_file()
     assert not (root / ".meshkore/team/architect-master.md").exists()
 
     meta = json.loads((root / ".meshkore/.runtime/conv_meta.json").read_text())
     # Every conv that named the Architect follows it to its new id …
     assert meta["_onboarding_v1"]["member"] == "a01"
     assert meta["general-01"]["member"] == "a01"
-    # … and a conv bound to an ARCHIVED member keeps its binding. The card
-    # is still on disk, the operator may put it back, and repointing that
-    # session at a01 would rewrite a thread the cockpit shows as the
-    # deployer's own.
+    # … and a conv bound to any other member keeps its binding.
     assert meta["deploy-07"]["member"] == "deployer"
     assert "member" not in meta["loose-99"]
 
 
 @pytest.mark.cluster("populated")
-def test_a_fresh_project_is_scaffolded_with_one_agent(daemon, tmp_path: Path) -> None:
+def test_a_fresh_project_is_scaffolded_with_the_base_team(
+    daemon, tmp_path: Path
+) -> None:
     root = tmp_path / "project-fresh"
     root.mkdir(parents=True, exist_ok=True)
     r = daemon.post(
@@ -116,5 +123,8 @@ def test_a_fresh_project_is_scaffolded_with_one_agent(daemon, tmp_path: Path) ->
     r = daemon.get("/team", headers=headers)
     assert r.status_code == 200, r.text
     members = r.json()["members"]
-    assert [m["id"] for m in members] == ["a01"]
-    assert members[0]["title"] == "Architect Agent"
+    ids = [m["id"] for m in members]
+    assert ids[0] == "a01" and members[0]["title"] == "Architect Agent"
+    assert sorted(ids[1:]) == ["consultant", "deployer", "developer", "git-manager"]
+    consultant = next(m for m in members if m["id"] == "consultant")
+    assert consultant["exposure"] == "external"

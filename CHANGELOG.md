@@ -1,3 +1,12 @@
+## py-1.39.0 — 2026-09-28 — A base team, and an Architect that coordinates (standard v38)
+
+Operator: *"un arquitecto que va lanzando los agentes que le convienen… esos agentes cargan su propio prompt… hacen las tareas y le devuelven el resultado"*, and on ACME's chat: *"las comunicaciones tienen que ser legibles para los humanos… el JSON es para comunicarse entre agentes"*.
+
+- **Base team.** A new project is seeded with `a01` (Architect Agent, coordinates), `developer` (does not commit), `git-manager`, `deployer` and `consultant` (`exposure: external`, token minted). An existing project gets the missing ones once, on its first resolve (`team-offered-v38.json`; a deleted card stays deleted); an external card counts as the consultant; `a01`'s body becomes the coordinator only if it is still the v37 text we shipped. `developer`/`deployer`/`consultant` are off the retired list. `/team` rows carry a derived `summary` (the card's first sentence).
+- **The context slice replaces the default.** A member with `context:` gets only those branches pinned; the knowledge map still lists everything. Keys resolve by node id or context file stem, and projects without `_index.yaml` get the same rule (the rest as a list of paths).
+- **`delegate` first.** `## Your team` presents delegate as the default and `become` as a one-step switch; a child whose profile leaves commits to `git-manager` reports `commit: null` + `files`, and is told never to echo the report object in its prose.
+- **Markers never leak.** `⟦report⟧ {..}⟦anchor⟧ {..} prose` on one line (Muse, ACME) matched nothing and reached the chat whole, next to a bare echo of the same object. Markers are now read with `raw_decode` wherever they sit; the payload ends at its own brace; a bare echo of the report is dropped; `status: done` reads as `outcome: success`.
+
 ## py-1.38.7 — 2026-09-28 — A backticked commit counts; Muse turns show what they ran
 
 Operator, the morning after ACME's first night-long Orchestrator pass: *"debía llevar trabajando 12 horas… consulta la observabilidad a ver qué ha pasado"*. It had worked all night — 15 tasks, each committed and pushed — but two things made that hard to see.

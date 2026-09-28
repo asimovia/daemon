@@ -161,18 +161,26 @@ def test_an_unknown_member_still_gets_a_glyph(tmp_path: Path) -> None:
 # ── GA-1 · the base team ───────────────────────────────────────────────
 
 
-def test_a_new_project_is_born_with_one_agent(tmp_path: Path) -> None:
-    """GA-6 — ten was the problem, six was the same problem quieter. A
-    project starts with ONE agent and grows a team only if the operator
-    writes one."""
+def test_a_new_project_is_born_with_the_base_team(tmp_path: Path) -> None:
+    """BT-1 (v38) — an Architect that coordinates and four profiles it hands
+    work to. Not ten (v29), not one agent doing everything (v37)."""
     p = _P(tmp_path)
-    assert T.TeamStore(p).seed_defaults() == 1
-    assert T.TeamStore(p).ids() == ["a01"]
+    assert T.TeamStore(p).seed_defaults() == 5
+    assert T.TeamStore(p).ids() == [
+        "a01",
+        "consultant",
+        "deployer",
+        "developer",
+        "git-manager",
+    ]
     card = T.TeamStore(p).team_get("a01")
     assert card["frontmatter"]["title"] == "Architect Agent"
-    # `context: []` — the project's default pinned set. Declaring branches
-    # narrows an agent and there is nothing to narrow this one away from.
+    # `context: []` — the Architect gets the project's default set; every
+    # other card declares the narrow slice its work needs.
     assert card["frontmatter"]["context"] == []
+    assert T.TeamStore(p).team_get("deployer")["frontmatter"]["context"] == [
+        "constraints"
+    ]
 
 
 def test_seeded_cards_are_already_in_the_minimal_schema(tmp_path: Path) -> None:
@@ -225,7 +233,8 @@ def test_upgrading_a_pre_v36_roster_does_not_add_a_second_architect(
 
     added = store.ensure_canonical_members()
 
-    assert added == []
+    # BT-1 — the rest of the base team arrives; a second Architect does not.
+    assert not set(added) & set(T.ARCHITECT_IDS)
     assert "architect-master" in store.ids()
     assert "architect" not in store.ids()
     assert "a01" not in store.ids()
@@ -362,15 +371,11 @@ def test_the_roster_collapses_to_the_one_agent(tmp_path: Path) -> None:
 
     moved = store.migrate_to_single_agent()
 
-    assert store.ids() == ["a01"]
+    # BT-1 (v38) — developer, deployer and consultant are base team again;
+    # only the Orchestrator card and the tester are retired.
+    assert store.ids() == ["a01", "consultant", "deployer", "developer"]
     assert moved["renamed"] == ["architect-master"]
-    assert sorted(moved["archived"]) == [
-        "consultant",
-        "deployer",
-        "developer",
-        "roadmap-orchestrator",
-        "tester",
-    ]
+    assert sorted(moved["archived"]) == ["roadmap-orchestrator", "tester"]
     assert store.team_get("a01")["frontmatter"]["title"] == "Architect Agent"
 
 
@@ -380,13 +385,7 @@ def test_archived_means_moved_not_deleted(tmp_path: Path) -> None:
     p = _pre_ga6_roster(tmp_path)
     T.TeamStore(p).migrate_to_single_agent()
     archived = sorted(f.name for f in (p.team_dir / ".archive").glob("*.md"))
-    assert archived == [
-        "consultant.md",
-        "deployer.md",
-        "developer.md",
-        "roadmap-orchestrator.md",
-        "tester.md",
-    ]
+    assert archived == ["roadmap-orchestrator.md", "tester.md"]
 
 
 def test_a_member_the_operator_invented_is_never_archived(tmp_path: Path) -> None:
@@ -399,7 +398,8 @@ def test_a_member_the_operator_invented_is_never_archived(tmp_path: Path) -> Non
 
     store.migrate_to_single_agent()
 
-    assert store.ids() == ["a01", "contracts-auditor"]
+    assert "contracts-auditor" in store.ids()
+    assert "tester" not in store.ids()
 
 
 def test_the_migration_replaces_our_prose_and_only_our_prose(
@@ -548,3 +548,56 @@ def test_a01_resolves_as_the_system_member(tmp_path: Path) -> None:
     store.team_create({"id": "a01", "model": "opus"}, today="2026-09-27")
     assert T.resolve_system_member(store, T.ARCHITECT_IDS) == "a01"
     assert T.is_architect_id("a01")
+
+
+# ── BT-1 · the base team (v38) ─────────────────────────────────────────
+
+
+def test_a_v37_project_gets_the_base_team_once(tmp_path: Path) -> None:
+    """acme, 2026-09-28: created with a01 alone. The upgrade adds the four
+    teammates once; a member the operator then deletes stays deleted."""
+    store = T.TeamStore(_P(tmp_path))
+    store.team_create({"id": "a01", "model": "opus"}, today="2026-09-28")
+
+    added = store.ensure_canonical_members()
+    assert sorted(added) == ["consultant", "deployer", "developer", "git-manager"]
+    assert store.team_get("consultant")["frontmatter"]["exposure"] == "external"
+
+    store.team_delete("deployer")
+    assert store.ensure_canonical_members() == []
+    assert "deployer" not in store.ids()
+
+
+def test_only_a_shipped_a01_body_becomes_the_coordinator(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import hashlib
+
+    ours = "# Architect Agent\n\nYou are this project's agent."
+    digest = hashlib.md5(ours.strip().encode()).hexdigest()
+    monkeypatch.setattr(T, "_SHIPPED_ARCHITECT_BODIES", frozenset({digest}))
+    fm = {"id": "a01", "title": "Architect Agent", "client": "muse", "model": ""}
+
+    shipped = T.TeamStore(_P(tmp_path / "a"))
+    shipped.dir.mkdir(parents=True, exist_ok=True)
+    (shipped.dir / "a01.md").write_text(T.serialise_member(fm, ours))
+    shipped.ensure_canonical_members()
+    card = shipped.team_get("a01")
+    assert card["body"].strip() == T.A01_BODY.strip()
+    assert card["frontmatter"]["client"] == "muse"  # the engine is kept
+
+    edited = T.TeamStore(_P(tmp_path / "b"))
+    edited.dir.mkdir(parents=True, exist_ok=True)
+    (edited.dir / "a01.md").write_text(T.serialise_member(fm, "my own words"))
+    edited.ensure_canonical_members()
+    assert edited.team_get("a01")["body"].strip() == "my own words"
+
+
+def test_an_external_card_counts_as_the_consultant(tmp_path: Path) -> None:
+    store = T.TeamStore(_P(tmp_path))
+    store.team_create({"id": "a01", "model": "opus"}, today="2026-09-28")
+    store.team_create(
+        {"id": "consultant-ext", "model": "opus", "exposure": "external"},
+        today="2026-09-28",
+    )
+    assert "consultant" not in store.ensure_canonical_members()

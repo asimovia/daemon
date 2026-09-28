@@ -724,9 +724,20 @@ class TeamMixin:
             self._team_collapse_to_single_agent()
             added = self.team_store.ensure_canonical_members()
             if added:
-                _log(f"team: added canonical member(s) {', '.join(added)}")
+                _log(f"team: base team — wrote {', '.join(added)}")
                 for mid in added:
-                    self._team_broadcast("team.created", mid)
+                    self._team_broadcast(
+                        "team.updated" if mid == SINGLE_AGENT_ID else "team.created",
+                        mid,
+                    )
+                # BT-1 — a consultant added here is `exposure: external`,
+                # and an external member without a token is a gateway that
+                # answers nobody. Same idempotent mint the boot path runs.
+                from teamext import TeamTokenStore
+
+                TeamTokenStore(self.team_store.paths).ensure_for_external(
+                    self.team_store
+                )
         except Exception as e:  # noqa: BLE001 — never block a project resolve
             _log(f"team upgrade skipped: {e}")
 

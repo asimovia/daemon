@@ -356,16 +356,18 @@ class BriefingPipeline:
         map_lines: List[str] = []
         pinned: List[str] = []
 
-        # GA-4 — the branches this conv's MEMBER asked for. A declared
-        # branch pins itself and everything under it, so `context: [deploy]`
-        # on the deployer card gives that agent the whole deploy subtree in
-        # full while every other agent still sees it as one line in the map.
+        # GA-4 / BT-2 — the branches this conv's MEMBER asked for. A declared
+        # branch pins itself and everything under it.
         #
-        # It ADDS to the project's default pinned set rather than replacing
-        # it: those 8-ish nodes are what the project decided EVERY agent must
-        # know (what this thing is, what it is not), and an agent that has to
-        # deploy but does not know what it is deploying is worse off, not
-        # more focused.
+        # BT-2 (base-team, 2026-09-28) — a declared slice now REPLACES the
+        # project's default pinned set instead of adding to it: *"a un
+        # deployer no le hace falta cargar el modelo de datos… ni todo el
+        # Roadmap, ni todo el Stack"*. The map below still lists every
+        # node, so the agent knows the rest exists and how to fetch it.
+        #
+        # A key names a node id, or a context FILE by stem
+        # (`architecture` → the node whose src is `context/architecture.md`),
+        # so a base-team card means the same thing in every project.
         declared = set(self.member_context())
         want: set = set()
         if declared:
@@ -375,8 +377,11 @@ class BriefingPipeline:
                 for c in children.get(nid, []):
                     mark(c)
 
-            for nid in declared:
-                if nid in by_id:
+            for n in nodes:
+                nid = str(n["id"]).strip()
+                src = str(n.get("src") or "").strip()
+                stem = src.rsplit("/", 1)[-1][:-3] if src.endswith(".md") else ""
+                if nid in declared or (src.startswith("context/") and stem in declared):
                     mark(nid)
 
         def walk(nid: str, depth: int) -> None:
@@ -384,7 +389,7 @@ class BriefingPipeline:
             title = str(n["title"]).strip()
             desc = str(n.get("desc") or "").strip()
             load = str(n.get("load") or "skeleton").strip()
-            is_pinned = load == "pinned" or nid in want
+            is_pinned = (nid in want) if declared else load == "pinned"
             indent = "  " * depth
             line = f"{indent}{'★ ' if is_pinned else ''}{title}"
             if desc:
@@ -452,12 +457,23 @@ class BriefingPipeline:
             return split_frontmatter(text)[1].strip()
 
         parts: List[str] = []
+        # BT-2 — same rule without a manifest: a member that declared its
+        # slice gets those files in full and the rest as one line of paths.
+        declared = set(self.member_context())
+        skipped: List[str] = []
+
+        def wanted(key: str) -> bool:
+            return not declared or key in declared
 
         def add(marker: str, p: "Any") -> None:
-            if p.is_file():
-                b = body_of(p)
-                if b:
-                    parts.append(f"{marker}\n{b}")
+            if not p.is_file():
+                return
+            if not wanted(p.stem):
+                skipped.append(f"context/{p.name}")
+                return
+            b = body_of(p)
+            if b:
+                parts.append(f"{marker}\n{b}")
 
         add("=== PROJECT CONTEXT ===", root / "overview.md")
         add("=== PRODUCT ===", root / "product.md")
@@ -483,12 +499,23 @@ class BriefingPipeline:
                     chunk.append(b)
             return "\n\n".join(chunk)
 
-        dec = folder_chunk(root / "decisions", newest_first=True)
-        if dec:
-            parts.append("=== DECISIONS (newest first) ===\n" + dec)
-        crit = folder_chunk(root / "criteria", newest_first=False)
-        if crit:
-            parts.append("=== CRITERIA ===\n" + crit)
+        for key, title, newest in (
+            ("decisions", "=== DECISIONS (newest first) ===", True),
+            ("criteria", "=== CRITERIA ===", False),
+        ):
+            if not (root / key).is_dir():
+                continue
+            if not wanted(key):
+                skipped.append(f"context/{key}/")
+                continue
+            chunk = folder_chunk(root / key, newest_first=newest)
+            if chunk:
+                parts.append(f"{title}\n{chunk}")
+        if skipped:
+            parts.append(
+                "=== ALSO IN THIS PROJECT (read only when your task needs it) ===\n"
+                + "\n".join(f"- .meshkore/{s}" for s in skipped)
+            )
 
         if not parts:
             return ""
@@ -801,29 +828,29 @@ class BriefingPipeline:
         )
         catalog = "### Catalog\n\n" + "\n".join(rows)
 
+        # BT-3 (base-team, v38) — delegate is the default, become the
+        # exception. v37 had it the other way round, and on a real project
+        # (acme) one thread ended up carrying the developer's diff, the
+        # commit rules and the deploy runbook at once: *"puede llevar a un
+        # contexto grande y confuso"*. A delegated teammate loads its own
+        # profile and only its slice; the coordinator keeps the plan.
         become = (
-            "### `become` — take on a profile yourself\n\n"
-            "When the next thing you do is squarely one of theirs and you are "
-            "going to do it now, adopt that profile instead of spawning "
-            "anybody. Say it on its own line:\n\n"
-            "`⟦become⟧ <member id>`\n\n"
-            "Your NEXT turn is briefed as that member: its prompt replaces "
-            "your standing instructions and its context slice is pinned in. "
-            "Nothing else changes — same conv, same thread, same history, no "
-            "new row in the operator's rail, nothing to wait for. Say in one "
-            "line why you are switching, then end the turn.\n\n"
-            "This is the DEFAULT move. Reach for it whenever the work is "
-            "sequential — you are about to deploy, or about to write the "
-            "roadmap, and then carry on."
+            "### `become` — only for a quick switch\n\n"
+            "For a single short step squarely in another profile, when "
+            "spinning up its session is not worth it, put "
+            "`⟦become⟧ <member id>` on its own line and end the turn: your "
+            "next turn is briefed as that member, in this same conversation. "
+            "Do not use it to chain a whole pipeline through one thread — "
+            "that is what `delegate` is for."
         )
 
         delegate = (
-            "### `delegate` — hand it to their own session\n\n"
-            "Use this when the work should run **beside** yours rather than "
-            "instead of it: it is long and opaque (a full test run, a deploy "
-            "pipeline) and you want your turn to end, it should proceed in "
-            "parallel with something else, or it genuinely needs a second "
-            "pair of eyes on your own work.\n\n"
+            "### `delegate` — the default way to use a teammate\n\n"
+            "Hand a step to the member whose profile fits it. It runs in that "
+            "member's own session, with its own standing instructions and only "
+            "its slice of the context, and reports back to you; you chain the "
+            "next step from the report (build → commit → deploy). Give "
+            "independent steps to different members at once.\n\n"
             f"`POST {base}/chat/delegate` with BOTH headers "
             "`Authorization: Bearer <token from .meshkore/credentials/portal-token>` "
             f"and `X-MeshKore-Project: {cluster_id}`. Body:\n\n"
@@ -856,7 +883,7 @@ class BriefingPipeline:
             "to re-start something already running."
         )
 
-        parts = [head, catalog, become, delegate, neither]
+        parts = [head, catalog, delegate, become, neither]
         parts.append(self._child_duties() if pos["parent"] else self._root_duties())
         return "\n\n".join(parts)
 
@@ -874,7 +901,9 @@ class BriefingPipeline:
                 "   `for` lists the request ids this report answers — one, or several when you did them as one piece "
                 "of work. Omit it and the daemon assumes you answered EVERY open request you were holding. The daemon "
                 "strips the line from the chat and posts it to whoever asked. No report = outcome `no-report` = "
-                "counted as a failure. Never claim `success` without a real commit sha.",
+                "counted as a failure. Never claim `success` for code you committed without its real sha; when your "
+                "profile leaves commits to `git-manager`, `commit` is null and `files` lists what you changed. Do not "
+                "print the report object anywhere else in your reply — it is for the agents, the operator reads your prose.",
                 "3. **Commits**: your trailers are `Agent: <your member id>`, `Model:`, `MeshKore:` — and, because this "
                 "work was delegated, `Parent: <parent member id>@<parent conv>` (Standard §9.1). Name the task id in the "
                 "commit body too, not only in the anchor.",

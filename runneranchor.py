@@ -12,6 +12,84 @@ from typing import List
 from utils import _log
 
 
+#: BT-4 — the opening of any marker in the family, bracket-agnostic like
+#: the runner's `_ANCHOR_RE`. The payload is NOT part of the pattern: it is
+#: read with `raw_decode` from where the marker ends, so it stops at the
+#: JSON's own closing brace. The old `\{[^\n]*\}` ran greedily to the
+#: LAST brace on the line, so `⟦report⟧ {..}⟦anchor⟧ {..} prose` (acme,
+#: 2026-09-28, one line from Muse) was unparseable JSON, matched nothing
+#: and reached the operator verbatim.
+_MARKER_OPEN = r"(?:⟦|〚|【|\[\[?)"
+_MARKER_CLOSE = r"(?:⟧|〛|】|\]\]?)"
+_DECODER = json.JSONDecoder()
+
+
+def sweep_markers(text: str, name: str, on_payload=None, *, count: int = 0) -> str:
+    """Remove every `⟦<name>⟧ {json}` in `text` (at most `count` when > 0),
+    wherever it sits on its line, calling `on_payload(obj_or_None, raw)` for
+    each. A payload that does not decode is removed to the end of its line:
+    a broken marker must not leak into the chat either."""
+    if name not in text:
+        return text
+    rx = re.compile(_MARKER_OPEN + re.escape(name) + _MARKER_CLOSE + r"[ \t]*")
+    out: List[str] = []
+    pos = 0
+    n = 0
+    while True:
+        m = rx.search(text, pos)
+        if not m or (count and n >= count):
+            break
+        start, end = m.start(), m.end()
+        if end < len(text) and text[end] == "{":
+            try:
+                obj, stop = _DECODER.raw_decode(text, end)
+                raw = text[end:stop]
+            except ValueError:
+                nl = text.find("\n", end)
+                stop = len(text) if nl < 0 else nl
+                obj, raw = None, text[end:stop]
+        else:
+            # A bare mention of the marker name in prose, not a marker.
+            out.append(text[pos:end])
+            pos = end
+            continue
+        if on_payload is not None:
+            on_payload(obj, raw)
+        out.append(text[pos:start])
+        # Eat the spaces after the payload, and its newline when the marker
+        # was the whole rest of the line.
+        while stop < len(text) and text[stop] in " \t":
+            stop += 1
+        if (
+            stop < len(text)
+            and text[stop] == "\n"
+            and (not out[-1] or out[-1].endswith("\n"))
+        ):
+            stop += 1
+        pos = stop
+        n += 1
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def drop_echoed_payload(text: str, payload) -> str:
+    """BT-4 — remove lines that are nothing but `payload` as JSON. Some CLIs
+    (Muse) print the report object once bare and once behind its marker."""
+    if not isinstance(payload, dict) or "{" not in text:
+        return text
+    kept = []
+    for ln in text.split("\n"):
+        s = ln.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                if json.loads(s) == payload:
+                    continue
+            except ValueError:
+                pass
+        kept.append(ln)
+    return "\n".join(kept)
+
+
 class RunnerAnchorMixin:
     def _resolve_anchor_head(self, more_text: str, *, force: bool = False) -> str:
         """Buffer the head of the reply until we can decide whether
@@ -31,12 +109,35 @@ class RunnerAnchorMixin:
             and len(self._head_buffer) < 4096
         ):
             return ""  # hold the entire buffer for now
-        m = self._ANCHOR_RE.match(self._head_buffer.lstrip())
+        head = self._head_buffer.lstrip()
         # Strip leading whitespace; re-anchor the offset.
-        lstripped_len = len(self._head_buffer) - len(self._head_buffer.lstrip())
-        if m:
-            raw_payload = m.group(1)
+        lstripped_len = len(self._head_buffer) - len(head)
+        # BT-4 — decode the payload from where the marker ends instead of
+        # to the last `}` on the line, so a second marker (or prose) on the
+        # same line does not turn a valid anchor into "malformed JSON".
+        m = re.match(_MARKER_OPEN + r"anchor" + _MARKER_CLOSE + r"[ \t]*", head)
+        consumed = 0
+        raw_payload = ""
+        err = None
+        if m and head[m.end() : m.end() + 1] == "{":
             try:
+                _obj, stop = _DECODER.raw_decode(head, m.end())
+                raw_payload = head[m.end() : stop]
+            except ValueError as e:
+                nl = head.find("\n", m.end())
+                stop = len(head) if nl < 0 else nl
+                raw_payload, err = head[m.end() : stop], e
+            while stop < len(head) and head[stop] in " \t":
+                stop += 1
+            if stop < len(head) and head[stop] == "\n":
+                stop += 1
+            consumed = stop
+        else:
+            m = None
+        if m:
+            try:
+                if err is not None:
+                    raise json.JSONDecodeError(str(err), raw_payload, 0)
                 payload = json.loads(raw_payload)
             except json.JSONDecodeError as e:
                 if self.daemon is not None:
@@ -58,7 +159,7 @@ class RunnerAnchorMixin:
                 # No daemon ref (standalone) — log and continue.
                 _log(f"anchor (no daemon ref): conv={self.conv} payload={payload!r}")
             # Consume up to + including the matched marker line.
-            consumed_end = lstripped_len + m.end()
+            consumed_end = lstripped_len + consumed
             visible = self._head_buffer[consumed_end:]
         else:
             # No marker → operator-visible from the start. Notify the
@@ -82,27 +183,15 @@ class RunnerAnchorMixin:
         # py-1.14.10 — bracket-agnostic fast-path guard (see _ANCHOR_RE).
         text = self._take_report(text)
         text = self._take_become(text)
-        if "anchor-progress" not in text:
-            return text
-        out_parts: List[str] = []
-        last = 0
-        for m in self._ANCHOR_PROGRESS_RE.finditer(text):
-            out_parts.append(text[last : m.start()])
-            raw_payload = m.group(1)
-            try:
-                payload = json.loads(raw_payload)
-            except json.JSONDecodeError:
-                payload = None
+
+        def _progress(payload, raw: str) -> None:
             if payload is not None and self.daemon is not None:
                 try:
-                    self.daemon._handle_anchor_progress(
-                        self.conv, payload, raw=raw_payload
-                    )
+                    self.daemon._handle_anchor_progress(self.conv, payload, raw=raw)
                 except Exception as e:
                     _log(f"anchor-progress: handler raised: {e}")
-            last = m.end()
-        out_parts.append(text[last:])
-        return "".join(out_parts)
+
+        return sweep_markers(text, "anchor-progress", _progress)
 
     def _take_report(self, text: str) -> str:
         """HD-2 — pull a `⟦report⟧ {...}` marker out of `text`: parse the JSON
@@ -112,19 +201,16 @@ class RunnerAnchorMixin:
         if "report" not in text:
             return text
 
-        def _grab(m: "re.Match[str]") -> str:
-            raw = m.group(1)
-            try:
-                payload = json.loads(raw)
-                if isinstance(payload, dict):
-                    self.report = payload
-                else:
-                    _log(f"report: not an object in conv {self.conv}: {raw[:120]}")
-            except Exception as e:  # noqa: BLE001
-                _log(f"report: malformed JSON in conv {self.conv}: {e}")
-            return ""
+        def _grab(payload, raw: str) -> None:
+            if isinstance(payload, dict):
+                self.report = payload
+            elif payload is None:
+                _log(f"report: malformed JSON in conv {self.conv}: {raw[:120]}")
+            else:
+                _log(f"report: not an object in conv {self.conv}: {raw[:120]}")
 
-        return self._REPORT_RE.sub(_grab, text)
+        text = sweep_markers(text, "report", _grab)
+        return drop_echoed_payload(text, getattr(self, "report", None))
 
     def _take_become(self, text: str) -> str:
         """GA-3 — pull `⟦become⟧ <member id>` out of `text`.
@@ -166,6 +252,6 @@ class RunnerAnchorMixin:
         text = self._take_become(text)
         if "anchor" not in text:
             return text
-        cleaned = self._ANCHOR_RE.sub("", text, count=1)
-        cleaned = self._ANCHOR_PROGRESS_RE.sub("", cleaned)
+        cleaned = sweep_markers(text, "anchor", count=1)
+        cleaned = sweep_markers(cleaned, "anchor-progress")
         return cleaned.lstrip("\n")

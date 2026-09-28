@@ -205,7 +205,7 @@ class WakeMixin:
         # HD-2 — a structured ⟦report⟧ outranks the preview heuristics: the
         # child SAID what happened. `failed`/`blocked` map onto the matrix
         # as an error; `success` still needs a real commit to count.
-        if child_report and str(child_report.get("outcome") or "") in (
+        if child_report and self._report_outcome(child_report) in (
             "failed",
             "blocked",
         ):
@@ -353,6 +353,24 @@ class WakeMixin:
     # ── HD-1/HD-2: the general delegate-wake ─────────────────────────
     _REPORT_OUTCOMES = ("success", "partial", "failed", "blocked", "no-recipe")
 
+    #: BT-4 — what CLIs actually write instead of `outcome` (acme: Muse sent
+    #: `{"status":"done","commit":…}`, which read as a partial).
+    _OUTCOME_ALIASES = {
+        "done": "success",
+        "ok": "success",
+        "completed": "success",
+        "complete": "success",
+        "succeeded": "success",
+        "error": "failed",
+        "failure": "failed",
+    }
+
+    @classmethod
+    def _report_outcome(cls, report: Optional[Dict[str, Any]]) -> str:
+        r = report or {}
+        raw = str(r.get("outcome") or r.get("status") or "").strip().lower()
+        return cls._OUTCOME_ALIASES.get(raw, raw)
+
     @staticmethod
     def _format_report_block(report: Optional[Dict[str, Any]]) -> str:
         """Render the child's ⟦report⟧ as a fenced JSON block for the wake
@@ -388,7 +406,7 @@ class WakeMixin:
         parent gets a fresh turn, and every dispatch invariant still holds.
         The parent's own agent_type / member come from its sidecar so the
         wake turn spawns the same engine the operator configured."""
-        outcome = str((child_report or {}).get("outcome") or "").strip().lower()
+        outcome = self._report_outcome(child_report)
         if outcome not in self._REPORT_OUTCOMES:
             outcome = "no-report" if not child_report else "partial"
         if child_exit not in (None, 0) and outcome in ("success", "partial"):

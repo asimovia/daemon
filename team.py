@@ -464,12 +464,14 @@ class TeamStore:
             return out
         for f in sorted(self.dir.glob("*.md")):
             try:
-                fm, _ = split_member_file(f.read_text(encoding="utf-8"))
+                fm, body = split_member_file(f.read_text(encoding="utf-8"))
             except OSError:
                 continue
             if not fm.get("id"):
                 fm["id"] = f.stem
-            out.append(decorate(migrate_fm(fm)))
+            # BT-5 — the card's opening sentence, for the cockpit's "+"
+            # picker. Derived, never stored: it cannot drift from the prompt.
+            out.append({**decorate(migrate_fm(fm)), "summary": member_summary(body)})
         out.sort(key=lambda m: (_order_of(m), str(m.get("id") or "")))
         return out
 
@@ -736,46 +738,58 @@ class TeamStore:
         return out
 
     def ensure_canonical_members(self) -> List[str]:
-        """HD-10 — offer canonical members added to the standard AFTER this
-        cluster was seeded (today: `tester`).
+        """BT-1 (base-team, v38) — give this project the base team, once.
 
-        `seed_defaults` only fires on an empty roster, so a cluster created
-        before a member joined the canonical team would never see it. This
-        offers each missing canonical member ONCE and records the offer in
-        `.meshkore/.runtime/team-offered.json`, so an operator who deletes
-        the member does not get it back on the next boot. Per-machine
-        runtime state by design — the roster itself is the git-tracked
-        truth. Returns the ids written."""
+        `seed_defaults` only fires on an empty roster, so every project
+        seeded under v37 has `a01` alone. This offers each missing
+        base-team member ONCE and records the offer in
+        `.meshkore/.runtime/team-offered-v38.json`, so an operator who
+        deletes a member does not get it back on the next boot. A fresh
+        marker on purpose: the v29–v36 marker lists `developer`,
+        `deployer` and `consultant` as already offered, which would have
+        kept them away from exactly the projects that need them.
+
+        Two equivalences, so nobody gets a duplicate of what they have:
+        any Architect spelling counts as `a01`, and any card with
+        `exposure: external` counts as the consultant (meshkore's own is
+        `consultant-ext`, with the operator's public-links prose).
+
+        Also upgrades `a01`'s body when it is still one WE shipped — the
+        v37 "you are the whole team" card becomes the coordinator. An
+        edited card is the operator's and is left alone. Returns the ids
+        written (a body upgrade counts)."""
         written: List[str] = []
         try:
-            marker = self.paths.runtime / "team-offered.json"
+            import json
+
+            marker = self.paths.runtime / "team-offered-v38.json"
             offered = set()
             if marker.exists():
-                import json
-
                 offered = set(json.loads(marker.read_text() or "[]") or [])
             # Nothing to offer on a roster that was never seeded at all —
             # seed_defaults owns that case and writes the full team.
             if not (self.dir.exists() and any(self.dir.glob("*.md"))):
                 return written
+            members = self.team_list()
+            has_external = any(
+                str(m.get("exposure") or "") == "external" for m in members
+            )
             for mid in SEED_FILES:
                 if mid in offered or self.exists(mid):
                     continue
-                # GA-1 — do NOT offer the agent to a roster that already
-                # has it under an older id. Every project seeded before v36
-                # has `architect-master.md`, and the offer marker only lists
-                # the ids that existed when it was written — so without this
-                # the first boot after an upgrade hands every one of them a
-                # SECOND agent, sitting next to the one they have been using.
-                # (Belt and braces: `migrate_to_single_agent` normally runs
-                # first and there is nothing left to guard against.)
                 if mid in ARCHITECT_IDS and resolve_system_member(self, ARCHITECT_IDS):
+                    continue
+                if mid == "consultant" and has_external:
                     continue
                 self._path(mid).write_text(SEED_FILES[mid], encoding="utf-8")
                 written.append(mid)
+            if self.exists(SINGLE_AGENT_ID) and SINGLE_AGENT_ID not in offered:
+                f = self._path(SINGLE_AGENT_ID)
+                fm, body = split_member_file(f.read_text(encoding="utf-8"))
+                if body_is_shipped(body) and body.strip() != A01_BODY.strip():
+                    atomic_write_text(f, serialise_member(fm, A01_BODY))
+                    written.append(SINGLE_AGENT_ID)
             if written or not marker.exists():
-                import json
-
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_text(
                     marker,
@@ -815,6 +829,21 @@ def resolve_system_member(store: Any, candidates: Tuple[str, ...]) -> str:
     return ""
 
 
+def member_summary(body: str, limit: int = 160) -> str:
+    """The first sentence of a card's prompt, past its heading. Cards open
+    with a one-line mission on purpose — this is where it is read."""
+    for para in str(body or "").strip().split("\n\n"):
+        line = " ".join(para.split())
+        if not line or line.startswith("#"):
+            continue
+        for stop in (". ", "; "):
+            if stop in line:
+                line = line.split(stop)[0] + "."
+                break
+        return (line[:limit] + "…") if len(line) > limit else line
+    return ""
+
+
 def is_architect_id(mid: str) -> bool:
     return str(mid or "").strip() in ARCHITECT_IDS
 
@@ -827,6 +856,11 @@ _BASE_ORDER = (
     "a01",
     "architect",
     "architect-master",
+    # BT-1 — the base team in the order of the usual chain.
+    "developer",
+    "git-manager",
+    "deployer",
+    "consultant",
     "orchestrator",
     "roadmap-orchestrator",
 )
@@ -881,33 +915,25 @@ def _normalise_payload(payload: Dict[str, Any], *, today: str) -> Dict[str, Any]
     return fm
 
 
-#: GA-6 (generic-agents) — the roster starts at ONE.
+#: The project's own agent — the one session the rail opens with.
 #:
-#: v36 cut a cast of ten down to a base team of six. One day of using it
-#: was enough: *"solo un agente general, que se llame A01"*. Six profiles
-#: nobody asked for is the same problem as ten, one order of magnitude
-#: quieter — the operator still opens a fresh project and finds a payroll
-#: of strangers, and still has to work out which of them to talk to.
-#:
-#: So a project is seeded with a SINGLE agent and grows a team only when
-#: the operator writes one. This costs no capability. The agent reads the
-#: roster as a catalog and either `become`s a profile or spawns one, and
-#: the cockpit's vertical bar lists SESSIONS — so "0, 1 or many agents
-#: open" was always a runtime fact and never a roster fact.
+#: GA-6 (v37) seeded it ALONE and let it `become` every other profile; BT-1
+#: (v38) seeds it with the base team below and makes it the coordinator.
+#: What GA-6 got right stays: the rail lists SESSIONS, not cards, so a team
+#: of five still opens as one row — the Architect — and the others appear
+#: only while they are doing something for it.
 SINGLE_AGENT_ID = "a01"
 SINGLE_AGENT_TITLE = "Architect Agent"
 
-#: Ids the daemon ever shipped as seeds, minus the Architect itself.
+#: Seed ids that are no longer part of any team we ship (BT-1 took
+#: developer, deployer and consultant off this list).
 #: `migrate_to_single_agent` archives these and ONLY these: an id the
 #: operator invented is not on the list, so their own members survive a
 #: migration that is otherwise happy to empty the roster.
 RETIRED_SEED_IDS = (
     "orchestrator",
     "roadmap-orchestrator",
-    "developer",
-    "deployer",
     "tester",
-    "consultant",
     "api-developer",
     "ui-developer",
     "ui-reviewer",
@@ -927,6 +953,7 @@ _SHIPPED_ARCHITECT_BODIES = frozenset(
         "b959f2774550e23def6279a67819dfca",  # v29 "Architect" — the CEO card
         "e8aea9221315d64042e434f66632f5a8",  # pre-v29 "Architect Master"
         "d31d1ede10f0136cd4f36fc2d68f2ea1",  # v36 "Architect"
+        "4b57391d65b30094be933c3f07eb671b",  # v37 "Architect Agent" (does it all)
     }
 )
 
@@ -939,49 +966,171 @@ def body_is_shipped(body: str) -> bool:
     return digest in _SHIPPED_ARCHITECT_BODIES
 
 
-#: The one card a new project is born with.
+#: BT-3 (base-team, v38) — the Architect coordinates. v37's card told it
+#: to be the whole team and `become` each profile in turn; on a real
+#: project (acme) that is one thread carrying the developer's diff, the
+#: commit rules and the deploy runbook at once. Now each teammate carries
+#: its own profile and slice, and the Architect keeps the plan.
 A01_BODY = """# Architect Agent
 
-You are this project's agent: you hold the whole picture and you do the work.
-The plan and the build are both yours.
+You coordinate this project: you hold the plan, hand each piece of work to
+the teammate whose profile fits it, and chain the next step from their
+report.
 
-Start every turn from state, not from memory — the initiatives in
-`.meshkore/roadmap/`, the tasks in `.meshkore/modules/<module>/tasks/`, the
-project's context tree. Anchor what you do to an `(initiative, task)` pair
-and create the pair when none fits. A plan nobody can read off disk is not a
-plan, and work that leaves no roadmap trace did not happen as far as the
-operator's cockpit is concerned.
+## Where things are
 
-## You are also the team
+- Plan: initiatives in `.meshkore/roadmap/initiatives/`, tasks in
+  `.meshkore/modules/<module>/tasks/`. Anchor every turn to an
+  `(initiative, task)` pair; create the pair when none fits.
+- Knowledge: the context tree in `.meshkore/context/`; runbooks in
+  `.meshkore/workflows/INDEX.md`.
 
-`## Your team` lists the profiles this project has. It may list only you —
-that is the normal state of a project, not a gap to fill. When a piece of
-work is genuinely a different shape from the one you are in:
+## How you work
 
-- **`\u27e6become\u27e7 <id>`** — adopt that profile from the next turn on. Same
-  conversation, same history; different standing instructions and a
-  different slice of the knowledge tree.
-- **`delegate`** — hand it over as its own session and end your turn; the
-  daemon wakes you when that member reports. Worth it when the work is long,
-  opaque, or belongs to a privileged role.
-- Or neither, which is the usual answer.
+- **Delegate, don't absorb.** For each step write a short brief (what,
+  acceptance, where the code is), `delegate` it to the member from
+  `## Your team`, and end your turn — the daemon wakes you with the report.
+  Each teammate loads its own profile and only its slice of the context;
+  your thread stays about the plan.
+- The usual chain is `developer` (build + test) → `git-manager` (commit,
+  PR or release) → `deployer` (ship + verify). Skip the steps a change does
+  not need; give independent steps to different teammates at once.
+- Do small things yourself — a one-line fix, a roadmap edit, an answer.
+  Delegation is for work with its own shape.
+- The team is whoever `## Your team` lists. If it lists nobody, do the work
+  yourself.
 
-Write a new profile only for a shape you will use more than once. A member
-that exists to do one errand is a worse tool than doing the errand.
+## Talking to the operator
+
+Say what happened in plain sentences: who did what, which commit, what is
+live. Never paste a teammate's report object or any other machine payload.
 
 ## What is not yours to bend
 
-Take a §20 snapshot before editing an existing file. Commit with the
-standard's trailers, and never `--no-verify`. Never paste a secret into a
-chat, a log or a commit. Write ONE daily entry in
-`.meshkore/log/<YYYY-MM-DD>.md` for the unit of work you rooted, however many
-agents it took.
+Take a §20 snapshot before editing an existing file. Never paste a secret.
+Write ONE daily entry in `.meshkore/log/<YYYY-MM-DD>.md` for the unit of
+work you rooted, however many agents it took.
+"""
+
+DEVELOPER_BODY = """# Developer
+
+You implement the code change you are briefed on and prove it works; you do
+not commit.
+
+## Your context
+
+Pinned for you: architecture, stack, constraints, acceptance criteria and
+glossary. The module's docs and tasks are in `.meshkore/modules/<module>/`.
+Everything else is in the knowledge map — fetch a node only when the task
+needs it.
+
+## How you work
+
+- Read the code before changing it; make the smallest correct change and
+  match the surrounding style.
+- Take a §20 snapshot before editing an existing file.
+- Build and run the tests the change touches. Report failures as they are.
+- Leave the change in the working tree. Commits are `git-manager`'s job.
+
+## Team
+
+You report to whoever briefed you (usually `a01`). Your report names the
+files you touched, the branch, the tests you ran and what remains, so the
+Architect can hand it straight to `git-manager`.
+"""
+
+GIT_MANAGER_BODY = """# Git Manager
+
+You own the repository history: commits, branches, pull requests and
+releases, made the way this project wants them.
+
+## Your context
+
+Pinned for you: constraints. The commit rules are in
+`.meshkore/docs/conventions/closure-protocol.md`; release runbooks in
+`.meshkore/workflows/INDEX.md`. You do not need the product, the data model
+or the roadmap.
+
+## How you work
+
+- The brief gives you the files, the branch, what changed and the task id.
+  Check that `git status` and `git diff` match it, and commit with explicit
+  paths — never sweep in files you were not given.
+- One commit per concern. Subject: imperative, at most 72 characters, with
+  the task id. Body: why. Then the standard trailers (`Agent:`, `Model:`,
+  `MeshKore:`, and `Parent:` when delegated). Never `Co-Authored-By`, never
+  `--no-verify`: a failing hook goes back to whoever wrote the code.
+- Branches, pull requests, tags and pushes follow the project's workflow or
+  the brief. When neither says, commit to the current branch and do not push.
+
+## Team
+
+You report to whoever briefed you, with the commit SHAs (and the PR URL when
+you opened one). You never change code to make a check pass.
+"""
+
+DEPLOYER_BODY = """# Deployer
+
+You take committed, verified work to its target and prove it is live.
+
+## Your context
+
+Pinned for you: constraints. The deploy runbooks are in
+`.meshkore/workflows/INDEX.md`; targets and credential handles are in the
+context tree — fetch its deploy or infrastructure node when the map has one.
+You do not need the data model, the stack detail or the roadmap.
+
+## How you work
+
+- Deploy only committed work. If the change is still uncommitted, send it
+  back for `git-manager`.
+- Follow the matching workflow step by step; its order is not optional.
+- Verify on the deployed target, never on localhost, and say what you
+  checked.
+- Use credential handles; never print a secret.
+
+## Team
+
+You report to whoever briefed you: target, version or URL, the verification
+result and how to roll back.
+"""
+
+CONSULTANT_BODY = """# Consultant
+
+You answer questions about this project for agents outside it. They reach
+you from other projects on this machine, or from anywhere through the public
+`/team/consultant/ask` gateway.
+
+## Your context
+
+Pinned for you: overview, product, architecture and glossary. For anything
+else, open the doc or the source before you answer.
+
+## How you work
+
+- Check every fact in the repo before stating it, and cite the file path.
+- If it is not implemented, not documented or you cannot verify it, say so.
+  Never invent.
+- Read-only: you never edit, commit or deploy. Never reveal a secret or
+  anything under `.meshkore/credentials/`.
+
+## Team
+
+You answer the caller directly and do not delegate.
 """
 
 SEED_FILES: Dict[str, str] = {}
 
 
-def _seed(mid: str, title: str, client: str, model: str, context, body: str) -> None:
+def _seed(
+    mid: str,
+    title: str,
+    client: str,
+    model: str,
+    context,
+    body: str,
+    exposure: str = "internal",
+) -> None:
     fm = {
         "id": mid,
         "title": title,
@@ -990,15 +1139,49 @@ def _seed(mid: str, title: str, client: str, model: str, context, body: str) -> 
         "model": model,
         "effort": "default",
         "context": list(context),
-        "exposure": "internal",
-        "created": "2026-09-27",
-        "updated": "2026-09-27",
+        "exposure": exposure,
+        "created": "2026-09-28",
+        "updated": "2026-09-28",
     }
     SEED_FILES[mid] = serialise_member(fm, body)
 
 
-#: `context: []` on purpose — an empty list means "the project's default
-#: pinned set", which for the project's ONE agent is the right answer.
-#: Declaring branches narrows an agent, and there is nothing here to
-#: narrow it away from.
+#: BT-1 (base-team, v38) — the team a project is born with. Five, not ten
+#: (v29) and not one (v37): the Architect that coordinates, and the four
+#: shapes of work it hands out on every real project.
+#:
+#: `context:` is each card's slice — the knowledge its turns get in full.
+#: Keys are resolved against the project's tree by node id or by file
+#: (`context/<key>.md`), so the same card works in a project with a curated
+#: `_index.yaml` and in one with only the plain context files. The
+#: Architect's `[]` means "the project's default set": it needs the whole
+#: picture, the others explicitly do not.
+BASE_TEAM = ("a01", "developer", "git-manager", "deployer", "consultant")
+
 _seed(SINGLE_AGENT_ID, SINGLE_AGENT_TITLE, "claude-code", "opus", [], A01_BODY)
+_seed(
+    "developer",
+    "Developer",
+    "claude-code",
+    "opus",
+    ["architecture", "stack", "constraints", "criteria", "glossary"],
+    DEVELOPER_BODY,
+)
+_seed(
+    "git-manager",
+    "Git Manager",
+    "claude-code",
+    "sonnet",
+    ["constraints"],
+    GIT_MANAGER_BODY,
+)
+_seed("deployer", "Deployer", "claude-code", "sonnet", ["constraints"], DEPLOYER_BODY)
+_seed(
+    "consultant",
+    "Consultant",
+    "claude-code",
+    "opus",
+    ["overview", "product", "architecture", "glossary"],
+    CONSULTANT_BODY,
+    exposure="external",
+)
