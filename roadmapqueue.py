@@ -66,6 +66,33 @@ ORCHESTRATOR_BOOTSTRAP = (
 )
 
 
+def orchestrator_report_duty(request_id: str, parent_label: str) -> str:
+    """BT-10 — the paragraph an agent-started pass gets on top of the
+    bootstrap: who is waiting, and what to tell them when.
+
+    acme, 2026-09-28: the Architect started a pass and its chat went quiet
+    — the operator could not see from there whether the roadmap moved."""
+    return (
+        "\n\n## Who is waiting on this pass\n\n"
+        f"`{parent_label}` started this pass and holds request `{request_id}` "
+        "on it. It hears NOTHING from you unless you report — so report, at "
+        "these moments only, as the LAST line of that turn's reply (one JSON "
+        "object on one line, the same ⟦report⟧ marker as in `## Your team`):\n\n"
+        "1. **Each time an initiative closes** (all its tasks done or blocked): "
+        f'`⟦report⟧ {{"status":"progress","summary":"<one sentence: what closed, '
+        f'what is next>","for":["{request_id}"]}}` — this wakes them WITHOUT '
+        "closing the request; keep running the queue in the same turn.\n"
+        "2. **At the end of the pass, or when you are blocked on something only "
+        "the operator can decide**: the final report — "
+        f'`⟦report⟧ {{"status":"done|blocked|partial","summary":"<one or two '
+        f'sentences>","next":"<what remains or the decision needed>",'
+        f'"for":["{request_id}"]}}`. That closes the request.\n\n'
+        "Summaries only: what moved and what is next, never the per-task or "
+        "per-child detail — that stays in this thread. A turn that ends while "
+        "your workers run needs NO report; the daemon wakes you when they do."
+    )
+
+
 class RoadmapQueueStore:
     """`.meshkore/.runtime/roadmap-queue.json` — `{version, items[], updated_at}`.
 
@@ -253,38 +280,147 @@ class RoadmapQueueMixin:
         if code != 200:
             return code, queued
 
-        conv = self._orchestrator_conv()
-        if conv and self.chat_sessions.has(conv):
+        prev = self._orchestrator_conv()
+        if prev and self._orchestrator_busy(prev):
             return 200, {
-                "conv": conv,
+                "conv": prev,
                 "initiatives": queued["initiatives"],
                 "started": False,
                 "already_running": True,
             }
-        if not conv:
-            conv = "roadmap-architect-" + secrets.token_hex(3)
+        # BT-10 — every pass starts from an EMPTY conv. Reusing the idle one
+        # made the new pass read the old pass's narration as its history and
+        # resume a plan that was already over. The old conv is archived, not
+        # deleted: its thread is still there to read.
+        if prev:
+            self._retire_orchestrator_conv(prev)
+        conv = "roadmap-architect-" + secrets.token_hex(3)
 
+        src = str(body.get("from_conv") or "").strip()
+        all_meta = self._conv_meta_load() or {}
+        parent_meta = all_meta.get(src) if src else None
+        request_id = ""
+        text = ORCHESTRATOR_BOOTSTRAP
         dispatch: Dict[str, Any] = {
             "conv": conv,
-            "text": ORCHESTRATOR_BOOTSTRAP,
+            "text": text,
             "agent_type": "roadmap-architect",
             "author": "architect",
         }
-        src = str(body.get("from_conv") or "").strip()
-        if src:
-            entry = (self._conv_meta_load() or {}).get(src) or {}
+        if isinstance(parent_meta, dict):
             for key in ("client", "provider", "model"):
-                if entry.get(key):
-                    dispatch[key] = entry[key]
+                if parent_meta.get(key):
+                    dispatch[key] = parent_meta[key]
             if dispatch.get("client"):
                 dispatch["pin_engine"] = True
+            # BT-10 — the agent that started the pass is its PARENT, exactly
+            # as if it had delegated it: an open request on the Orchestrator
+            # conv hangs it under that agent in the rail and makes its
+            # ⟦report⟧ wake it. Registered BEFORE the dispatch, so the very
+            # first turn already sees the request it owes an answer to.
+            request_id = f"rq-{secrets.token_hex(3)}"
+            parent_member = str(parent_meta.get("member") or "").strip()
+            request = {
+                "id": request_id,
+                "parent_conv": src,
+                "parent_label": f"{parent_member}@{src}" if parent_member else src,
+                "brief": (
+                    "Run the execution queue to the end: "
+                    + ", ".join(queued["initiatives"])
+                )[:400],
+                "initiative_id": None,
+                "task_id": None,
+                "initiatives": list(queued["initiatives"]),
+                # Empty on purpose: the pass keeps the depth budget it had
+                # as a root (its workers' own delegations would otherwise
+                # hit `delegation.max_depth` one level earlier), and the
+                # operator's agent stays reachable for a consult.
+                "chain": [],
+                "at": _iso_now(),
+            }
+            self._delegation_request_add(conv, request, spawned=True)
+            dispatch["text"] = text + orchestrator_report_duty(
+                request_id, request["parent_label"]
+            )
         code, res = self.chat_dispatch(dispatch)
         if code >= 300:
+            if request_id:
+                # Never leave a request nobody was told about.
+                self._delegation_requests_close(conv, [request_id])
             return code, {**res, "conv": conv}
-        _log(f"roadmap-run: orchestrator {conv} started on {len(ids)} initiative(s)")
+        _log(
+            f"roadmap-run: orchestrator {conv} started on {len(ids)} initiative(s)"
+            + (f" for {src} (request {request_id})" if request_id else "")
+        )
         return 202, {
             "conv": conv,
             "initiatives": queued["initiatives"],
             "started": True,
             "already_running": False,
+            **({"request_id": request_id, "parent_conv": src} if request_id else {}),
+            **({"archived_previous": prev} if prev else {}),
         }
+
+    def _orchestrator_busy(self, conv: str) -> bool:
+        """Mid-pass, whether or not a turn is streaming right now.
+
+        A pass is many turns: between them the Orchestrator is idle while
+        its workers run, and the daemon wakes it on each report. That is
+        still a running pass — starting a second one would archive the
+        conv its workers are about to report to."""
+        try:
+            if self.chat_sessions.has(conv):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        targets = getattr(self, "_open_request_targets", None)
+        if targets is not None:
+            try:
+                if targets(conv):
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            live = set(self.chat_sessions.list_active())
+        except Exception:  # noqa: BLE001
+            live = set()
+        if not live:
+            return False
+        meta = self._conv_meta_load() or {}
+        return any(
+            str((meta.get(c) or {}).get("parent_conv") or "") == conv for c in live
+        )
+
+    def _retire_orchestrator_conv(self, conv: str) -> None:
+        """Archive an idle Orchestrator before a new pass replaces it.
+
+        Whatever it still owed its old parent is closed with it: that pass
+        is over, and the new one carries its own request."""
+        try:
+            stale = self._delegation_requests_close(conv, None)
+            if stale:
+                _log(
+                    f"roadmap-run: {conv} retired holding {len(stale)} unanswered "
+                    "request(s) — closed"
+                )
+        except Exception as e:  # noqa: BLE001
+            _log(f"roadmap-run: closing {conv}'s ledger failed: {e}")
+        try:
+            entry = self.chat_archive.archive(conv, by="auto-new-pass")
+        except Exception as e:  # noqa: BLE001
+            _log(f"roadmap-run: archiving {conv} failed: {e}")
+            return
+        hub = getattr(self, "hub", None)
+        if hub is not None:
+            try:
+                hub.broadcast(
+                    {
+                        "type": "conv.archived",
+                        "conv": conv,
+                        "archived_at": entry.get("archived_at"),
+                        "by": entry.get("by"),
+                        "ts": entry.get("archived_at"),
+                    }
+                )
+            except Exception as e:  # noqa: BLE001
+                _log(f"roadmap-run: conv.archived broadcast failed: {e}")

@@ -152,6 +152,7 @@ EXERCISE = [
     ("POST", "/chat/dispatch", True, {("==", "/chat/dispatch")}),
     ("POST", "/chat/cancel", True, {("==", "/chat/cancel")}),
     ("POST", "/chat/delegate", True, {("==", "/chat/delegate")}),
+    ("POST", "/chat/amend", True, {("==", "/chat/amend")}),
     ("POST", "/chat/archive", True, {("==", "/chat/archive")}),
     ("POST", "/chat/unarchive", True, {("==", "/chat/unarchive")}),
     ("POST", "/debug/log", True, {("==", "/debug/log")}),

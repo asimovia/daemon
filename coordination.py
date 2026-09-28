@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from prompts import _agent_type_normalised
+from fsatomic import atomic_write_json
+from prompts import _agent_type_normalised, _fmt_request_amendments
 from utils import _iso_now, _log
 
 
@@ -480,7 +481,23 @@ class CoordinationMixin:
             "chain": chain,
             "at": _iso_now(),
         }
-        ledger = self._delegation_request_add(conv, request)
+        ledger = self._delegation_request_add(conv, request, spawned=not existing)
+        if existing:
+            # BT-11 — the session we picked may have closed itself (its last
+            # request answered) between the lookup above and the ledger
+            # write. Dispatching into it would resurrect an archived thread,
+            # so the brief moves to a fresh, empty session instead.
+            try:
+                raced = self.chat_archive.is_archived(conv)
+            except Exception:  # noqa: BLE001
+                raced = False
+            if raced:
+                self._delegation_requests_close(conv, [request_id])
+                existing = None
+                conv = self._new_member_session_name(
+                    member, self._conv_meta_load() or {}
+                )
+                ledger = self._delegation_request_add(conv, request, spawned=True)
         others = [r for r in ledger if str(r.get("id")) != request_id]
 
         anchor_line = (
@@ -494,7 +511,7 @@ class CoordinationMixin:
         if others:
             lines = "\n".join(
                 f"- `{r.get('id')}` from `{r.get('parent_label') or r.get('parent_conv')}`"
-                f" — {str(r.get('brief') or '')[:120]}"
+                f" — {str(r.get('brief') or '')[:120]}" + _fmt_request_amendments(r)
                 for r in others
             )
             batch_line = (
@@ -552,6 +569,144 @@ class CoordinationMixin:
             "task_id": task_id or None,
             **({"queued": True} if resp.get("queued") else {}),
         }
+
+    def chat_amend(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        """BT-13 — `POST /chat/amend`: change a brief that is already in flight.
+
+        acme, 2026-09-28: the Orchestrator handed #SEL1 to the developer as
+        "20 clubs"; a minute later the operator told the Architect "LaLiga
+        only, 42 clubs". There was no way to reach the developer, so the
+        change was lost. Now the parent posts the amendment here: it is
+        recorded on every open request it holds (or only `request_id`) and
+        delivered to each child session — merged into its next step when
+        it is mid-turn. A child that already passed the work on amends its
+        own children the same way, one level at a time.
+
+        Body: `parent_conv` (the caller), `text`, optional `request_id`.
+        Returns `200 {amended:[{conv, request_id}]}`."""
+        if not isinstance(body, dict):
+            return 400, {"error": "JSON object body required"}
+        parent_conv = str(body.get("parent_conv") or "").strip()
+        text = str(body.get("text") or body.get("amendment") or "").strip()
+        only = str(body.get("request_id") or "").strip()
+        missing = [
+            k for k, v in (("parent_conv", parent_conv), ("text", text)) if not v
+        ]
+        if missing:
+            return 400, {"error": "amend-missing-fields", "missing": missing}
+        all_meta = self._conv_meta_load() or {}
+        if parent_conv not in all_meta:
+            return 404, {
+                "error": "unknown-parent-conv",
+                "parent_conv": parent_conv,
+                "hint": "parent_conv must be YOUR conv id (the one you were dispatched on).",
+            }
+        at = _iso_now()
+        targets: List[Tuple[str, Dict[str, Any]]] = []
+        with self._delegation_lock():
+            self._conv_meta_cache = None
+            all_meta = self._conv_meta_load() or {}
+            touched: List[str] = []
+            for conv, meta in all_meta.items():
+                if not isinstance(meta, dict):
+                    continue
+                reqs = meta.get("open_requests")
+                if not isinstance(reqs, list):
+                    continue
+                changed = False
+                for r in reqs:
+                    if not isinstance(r, dict):
+                        continue
+                    if str(r.get("parent_conv") or "") != parent_conv:
+                        continue
+                    if only and str(r.get("id") or "") != only:
+                        continue
+                    amends = r.get("amendments")
+                    amends = list(amends) if isinstance(amends, list) else []
+                    amends.append({"at": at, "text": text[:2000]})
+                    r["amendments"] = amends
+                    targets.append((conv, dict(r)))
+                    changed = True
+                if changed:
+                    touched.append(conv)
+            if touched:
+                p = self._conv_meta_path()
+                p.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(p, all_meta, sort_keys=True)
+                self._conv_meta_cache = None
+        if not targets:
+            return 409, {
+                "error": "no-open-requests",
+                "parent_conv": parent_conv,
+                **({"request_id": only} if only else {}),
+                "hint": (
+                    "nothing you handed out is still open — no child is working on "
+                    "it. Apply the change yourself (and to the task spec)."
+                ),
+            }
+        for conv in touched:
+            self._broadcast_ledger(conv)
+        amended: List[Dict[str, Any]] = []
+        for conv, req in targets:
+            label = str(req.get("parent_label") or parent_conv)
+            rid = str(req.get("id") or "")
+            msg = (
+                f"[amendment from `{label}` · request `{rid}`]\n\n{text}\n\n"
+                "This AMENDS the brief of that request: where the two conflict, the "
+                "amendment wins; everything it does not touch still stands.\n\n"
+                "1. If you already handed this work (or part of it) to someone else, "
+                "amend THEM first: `POST /chat/amend` with "
+                f'`{{"parent_conv":"{conv}","text":"<the change, translated to their '
+                'slice>"}` (add `request_id` to target one). Say only what changes '
+                "for their part.\n"
+                "2. Then adapt your own work in progress — including anything already "
+                "done that the change invalidates.\n"
+                "3. Your report for this request must reflect the amended scope."
+            )
+            dispatch: Dict[str, Any] = {
+                "conv": conv,
+                "text": msg,
+                "author": f"amend:{parent_conv}",
+            }
+            meta = all_meta.get(conv) or {}
+            if meta.get("member"):
+                dispatch["member"] = meta["member"]
+            if meta.get("agent_type"):
+                dispatch["agent_type"] = meta["agent_type"]
+            try:
+                code, resp = self.chat_dispatch(dispatch)
+            except Exception as e:  # noqa: BLE001
+                code, resp = 500, {"error": str(e)}
+            entry: Dict[str, Any] = {"conv": conv, "request_id": rid}
+            if code >= 400:
+                entry["error"] = (
+                    resp.get("error") if isinstance(resp, dict) else str(resp)
+                )
+                _log(f"amend: delivery to {conv} failed ({code}): {resp}")
+            elif isinstance(resp, dict) and resp.get("queued"):
+                entry["queued"] = True
+            amended.append(entry)
+        _log(f"amend: {parent_conv} amended {len(amended)} request(s)")
+        return 200, {"ok": True, "amended": amended, "at": at}
+
+    def _broadcast_ledger(self, conv: str) -> None:
+        hub = getattr(self, "hub", None)
+        if hub is None:
+            return
+        try:
+            entry = (self._conv_meta_load() or {}).get(conv) or {}
+            hub.broadcast(
+                {
+                    "type": "conv.meta_updated",
+                    "conv": conv,
+                    "agent_type": entry.get("agent_type"),
+                    "member": entry.get("member"),
+                    "open_requests": entry.get("open_requests") or [],
+                    "ts": _iso_now(),
+                }
+            )
+        except Exception as e:  # noqa: BLE001
+            _log(f"amend ledger broadcast failed for {conv}: {e}")
 
     def _delegation_tree_check(
         self,

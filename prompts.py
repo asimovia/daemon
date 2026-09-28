@@ -168,6 +168,24 @@ def _conversation_history(
 # do `from prompts import AGENT_PROMPTS` (quota.py, daemon.py) are unchanged.
 
 
+def _fmt_request_amendments(req: Dict[str, Any], indent: str = "  ") -> str:
+    """BT-13 — the amendments recorded on one open request, as indented
+    lines to append under that request wherever a batch is shown. "" when
+    it has none."""
+    amends = req.get("amendments") if isinstance(req, dict) else None
+    if not isinstance(amends, list) or not amends:
+        return ""
+    out = []
+    for a in amends:
+        if not isinstance(a, dict):
+            continue
+        text = " ".join(str(a.get("text") or "").split())
+        if len(text) > 300:
+            text = text[:300] + "…"
+        out.append(f"\n{indent}- AMENDED {str(a.get('at') or '')[:16]}: {text}")
+    return "".join(out)
+
+
 class BriefingPipeline:
     """Composes the prompt sent to `claude -p` for one agent turn.
     See module-level comment above for the section order + rationale."""
@@ -265,6 +283,9 @@ class BriefingPipeline:
             self._section_system_role(),
             self._section_member(),
             self._section_team(),
+            # BT-13 — what this agent has handed out that is still open, so an
+            # operator message that changes its scope gets to it.
+            self._section_in_flight(),
             self._section_run_to_completion(),
             self._section_core_rules(),
             self._section_jobs(),
@@ -730,8 +751,101 @@ class BriefingPipeline:
             "`409` = nothing is active/next.\n"
             "3. Tell the operator in one line that the Orchestrator is running "
             "and which conv it is, then END YOUR TURN. It consults you "
-            "(`[architect-consult]`) when a decision is yours."
+            "(`[architect-consult]`) when a decision is yours.\n\n"
+            "The pass is YOUR child: the `202` carries a `request_id`, the "
+            "Orchestrator hangs under you in the rail, and the daemon wakes YOU "
+            "with its reports — a `progress update` each time an initiative "
+            "closes, and a final one at the end of the pass or when it is "
+            'blocked on the operator. So never tell the operator "it will '
+            'notify you" or "you\'ll see it in its chat": you are the one who '
+            "tells them. On each wake, relay it in ONE sentence (a progress "
+            "update needs nothing else — end your turn); on the final report, "
+            "summarise the pass and bring up any decision it is waiting on. If the "
+            "operator changes the scope of something the pass is running, "
+            "`amend` the pass (its request is in `## In flight`) — do not wait "
+            "for its report."
         )
+
+    def _in_flight_requests(self) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
+        """(child conv, its sidecar, request) for every open request THIS
+        conv handed out — member briefs and an Orchestrator pass alike."""
+        try:
+            all_meta = (
+                json.loads((self.paths.runtime / "conv_meta.json").read_text() or "{}")
+                or {}
+            )
+        except Exception:  # noqa: BLE001
+            return []
+        out = []
+        for conv, meta in all_meta.items():
+            if not isinstance(meta, dict) or conv == self.conv:
+                continue
+            for r in meta.get("open_requests") or []:
+                if isinstance(r, dict) and str(r.get("parent_conv") or "") == self.conv:
+                    out.append((conv, meta, r))
+        out.sort(key=lambda t: str(t[2].get("at") or ""))
+        return out
+
+    def _section_in_flight(self) -> str:
+        """BT-13 — `## In flight`: the open requests this conv holds on
+        others, and, for the operator's own agent, the rule that every
+        operator message is checked against them before answering.
+
+        acme, 2026-09-28: the operator narrowed #SEL1 from 20 clubs to
+        LaLiga's 42 while the developer was already on it; the Architect
+        answered with 20 and the change never reached anyone."""
+        items = self._in_flight_requests()
+        if not items:
+            return ""
+        rows = []
+        for conv, meta, r in items:
+            who = f"`{conv}`" + (
+                f" ({meta.get('member')})" if meta.get("member") else ""
+            )
+            if _agent_type_normalised(
+                meta.get("agent_type")
+            ) == "roadmap-architect" or conv.startswith("roadmap-architect-"):
+                who += " — the Orchestrator pass"
+            task = r.get("task_id") or ""
+            inits = r.get("initiatives") or []
+            scope = (
+                f" · task `{task}`"
+                if task
+                else (f" · initiatives {', '.join(map(str, inits))}" if inits else "")
+            )
+            first = " ".join(str(r.get("brief") or "").split())[:140]
+            rows.append(
+                f"- `{r.get('id')}` → {who}{scope} — {first}"
+                + _fmt_request_amendments(r)
+            )
+        body = (
+            "## In flight — what you handed out that is still open\n\n"
+            + "\n".join(rows)
+            + "\n\nIf the scope of any of these changes, `amend` it (`## Your team`) "
+            "— the child gets it at its next step and passes it down to whatever it "
+            "delegated in turn (the Orchestrator amends its workers)."
+        )
+        pos = self._delegation_position()
+        from team import ARCHITECT_IDS
+
+        operator_agent = (not self._is_orchestrator()) and (
+            self.conv == "_onboarding_v1"
+            or (not pos.get("depth") and pos.get("member") in ARCHITECT_IDS)
+        )
+        if operator_agent:
+            body += (
+                "\n\n**Before you answer, check the operator's message(s) against "
+                "this list.** If several arrived while you were working they reach "
+                "you as `Message 1/N`, `Message 2/N`, … — every one of them is a "
+                "requirement, not only the last. For each message that changes the "
+                "scope of something above (narrows it, widens it, changes a number, "
+                "a target, a constraint):\n"
+                "1. `amend` that request FIRST — the Orchestrator pass included; it "
+                "passes the change to the worker that holds that task;\n"
+                "2. update the task file's spec so the roadmap says the new scope;\n"
+                "3. THEN answer, saying in one line what you amended."
+            )
+        return body
 
     def _section_team(self) -> str:
         """GA-3 (`generic-agents`) — `## Your team`: the roster as a catalog
@@ -872,7 +986,19 @@ class BriefingPipeline:
             "into its next one, so it sees the whole batch; `reused: true` "
             "says it was already busy.\n\n"
             f"Fan-out is capped per requester and at depth {pos['max_depth']}: "
-            "a 409/429 tells you why — do that part yourself."
+            "a 409/429 tells you why — do that part yourself.\n\n"
+            "#### `amend` — change a brief that is already in flight\n\n"
+            "When the scope of something you handed out changes — the operator "
+            "narrowed it, a report showed the brief was wrong — do NOT wait for "
+            "the report and re-delegate. Amend it: "
+            f"`POST {base}/chat/amend` (same headers) with "
+            '`{"parent_conv":"' + self.conv + '","text":"<what changes>"}` '
+            '— add `"request_id"` to amend one request only; without it every '
+            "open request you hold gets it. The member receives it at its next "
+            "step (mid-turn it merges in), it is recorded on the request, and a "
+            "member that already passed the work on amends its own children. "
+            "`409 no-open-requests` = nothing of yours is in flight: apply the "
+            "change yourself. Say only what changes, not the whole brief again."
         )
 
         neither = (
@@ -887,8 +1013,55 @@ class BriefingPipeline:
         parts.append(self._child_duties() if pos["parent"] else self._root_duties())
         return "\n\n".join(parts)
 
+    def _held_requests_block(self) -> str:
+        """BT-13 — the requests this session is answering, each with the
+        amendments recorded on it, so a change made after the brief was
+        sent is part of the brief from now on."""
+        reqs = self._delegation_position().get("requests") or []
+        if not reqs:
+            return ""
+        lines = []
+        for r in reqs:
+            first = " ".join(str(r.get("brief") or "").split())[:160]
+            lines.append(
+                f"- `{r.get('id')}` from `{r.get('parent_label') or r.get('parent_conv')}`"
+                f" — {first}" + _fmt_request_amendments(r)
+            )
+        amended = any(r.get("amendments") for r in reqs)
+        return (
+            "### Requests you are holding\n\n"
+            + "\n".join(lines)
+            + (
+                "\n\nAn AMENDED line overrides the brief where they conflict — "
+                "work to the amended scope and report against it."
+                if amended
+                else ""
+            )
+            + "\n\n"
+        )
+
     def _child_duties(self) -> str:
         """HD-11 — what an agent that was DELEGATED to owes its parent."""
+        return self._held_requests_block() + self._child_duties_body()
+
+    def _child_duties_body(self) -> str:
+        if self._is_orchestrator():
+            # BT-10 — a pass is many turns. The generic rule ("the last line
+            # of your final reply is a report; omit `for` and every request
+            # closes") would have it close its parent's request on the first
+            # turn it ends to wait for a worker.
+            return (
+                "### What you owe your parent\n\n"
+                "An agent started this pass and holds an open request on it "
+                "(named in your first message). Report to it ONLY at two "
+                'moments, as the LAST line of that turn: `status:"progress"` + a '
+                "one-sentence `summary` when an initiative closes (the request "
+                "stays open), and the final `done|blocked|partial` report at "
+                "the end of the pass or when you are blocked on an operator "
+                "decision (it closes the request). A turn that ends while your "
+                "workers run carries no report. Summaries only — never per-child "
+                "detail. Your commit trailers add `Parent: <that agent>`."
+            )
         return "### What you owe your parent\n\n" + "\n".join(
             [
                 "1. **Anchor**: you inherit your parent's `(initiative, task)` — it is stated in your brief. "

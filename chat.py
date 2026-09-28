@@ -192,25 +192,70 @@ class ChatSessions:
             "last_final_stream_id": last_final,
         }
 
-    def queue(self, conv: str, text: str) -> int:
+    def has_pending(self, conv: str) -> bool:
+        """BT-11 — is a follow-up already merged in for this conv's next
+        turn? A session with one is not done, whatever its ledger says."""
+        with self._lock:
+            sess = self._s.get(conv)
+            return bool(sess and sess.get("pending"))
+
+    #: BT-13 — authors that are the daemon or another agent, not a person.
+    _AGENT_AUTHOR_PREFIXES = (
+        "architect-wake",
+        "delegate-wake",
+        "delegate:",
+        "amend:",
+        "architect-",
+        "cron:",
+        "team:",
+    )
+
+    @classmethod
+    def _merged_label(cls, author: str) -> str:
+        a = (author or "").strip()
+        if a.startswith("amend:"):
+            return f"an amendment from `{a[len('amend:') :]}`"
+        if a.startswith("delegate:"):
+            return f"a brief from `{a[len('delegate:') :]}`"
+        if a in ("architect-wake", "delegate-wake"):
+            return "a wake from the daemon"
+        if a == "architect" or any(a.startswith(p) for p in cls._AGENT_AUTHOR_PREFIXES):
+            return f"`{a}`"
+        return "the operator"
+
+    @classmethod
+    def _render_merged(cls, msgs: List[Tuple[str, str]]) -> str:
+        """BT-13 — one continuation turn, every queued message kept whole
+        and labelled. acme 2026-09-28: two operator messages merged into one
+        turn with a bare blank line between them, and the agent answered
+        the second while the first (a scope change) was lost."""
+        if len(msgs) == 1:
+            return msgs[0][1]
+        n = len(msgs)
+        parts = [
+            f"{n} messages arrived while you were working. Each one is a "
+            "requirement — read ALL of them; a later one replaces an earlier "
+            "one only where it says so."
+        ]
+        for i, (author, text) in enumerate(msgs, 1):
+            parts.append(
+                f"### Message {i}/{n} — from {cls._merged_label(author)}\n\n{text}"
+            )
+        return "\n\n".join(parts)
+
+    def queue(self, conv: str, text: str, author: str = "") -> int:
         with self._lock:
             sess = self._s.get(conv)
             if not sess:
                 return 0
-            # py-1.12.20 — merge-on-arrival. Instead of accumulating
-            # separate pending texts that `_wait` then merges with the
-            # awkward "Several follow-up instructions while you were
-            # working: 1. … 2. …" prefix, we concatenate into a single
-            # pending text with `\n\n` separators. The agent sees one
-            # clean continuation; the cockpit collapses the matching
-            # QUEUED user bubbles into a single growing bubble.
-            # Operator clarification 2026-06-10 case 1: "si mandamos
-            # otro mientras hay uno en espera, añadimos el texto, con
-            # una linea en medio, para que se vea que es otro párrafo."
-            if sess["pending"]:
-                sess["pending"][0] = sess["pending"][0] + "\n\n" + text
-            else:
-                sess["pending"].append(text)
+            # py-1.12.20 — merge-on-arrival: the pending turn stays ONE
+            # text (the cockpit collapses the QUEUED bubbles into a single
+            # growing bubble). BT-13 — but each message inside it is kept
+            # whole and labelled (`Message i/N — from …`), so none is
+            # buried under the next one.
+            msgs = sess.setdefault("pending_msgs", [])
+            msgs.append((author or "", text))
+            sess["pending"] = [self._render_merged(msgs)]
             return 1
 
     def start(self, conv: str, runner: Any, on_chain, on_idle=None) -> None:
@@ -236,6 +281,7 @@ class ChatSessions:
                     self._s.pop(conv, None)
                 else:
                     sess["pending"] = []
+                    sess["pending_msgs"] = []
             # py-1.14.9 — Callbacks run OUTSIDE self._lock. Both re-enter
             # ChatSessions (on_idle → Daemon._maybe_flush_chat_queue →
             # chat_sessions.has()/start(); on_chain → _spawn_chat_turn →

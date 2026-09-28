@@ -112,6 +112,27 @@ class WakeMixin:
         # inside that loop and must not re-enter it.
         if parent_conv is None:
             pending = self._delegation_requests(child_conv)
+            # BT-10 — a `progress` report is a status line, not an answer:
+            # wake whoever asked WITHOUT closing anything.
+            if child_report and self._report_outcome(child_report) == "progress":
+                self._wake_on_progress(
+                    child_conv=child_conv,
+                    child_agent_id=child_agent_id,
+                    child_final_text=child_final_text,
+                    child_report=child_report,
+                    pending=pending,
+                )
+                return
+            if pending and not child_report and self._still_working(child_conv):
+                # A turn that ended to WAIT — on its own children, or (for
+                # the Orchestrator) on the next wake of a multi-turn pass —
+                # has answered nothing yet. Closing here told the parent
+                # "no-report" the moment its child delegated a sub-step.
+                _log(
+                    f"delegate-wake: {child_conv} ended a turn with no report while "
+                    f"still working — holding {len(pending)} open request(s)"
+                )
+                return
             if pending:
                 named = (child_report or {}).get("for")
                 named = [str(x) for x in named] if isinstance(named, list) else []
@@ -350,6 +371,180 @@ class WakeMixin:
         # path so they fire even when there's no parent to wake.
         self._broadcast_conv_activity(parent_conv)
 
+    # ── BT-10 / BT-11: progress reports and sessions that close ──────
+    def _still_working(self, conv: str) -> bool:
+        """Did this conv end its turn to WAIT rather than to answer?
+
+        True for the Orchestrator (a pass is many turns; only an explicit
+        ⟦report⟧ answers the agent that started it) and for any conv with a
+        child still in flight: a member session it handed a brief to, or a
+        live conv dispatched with `parent_conv` = this one."""
+        try:
+            meta = (self._conv_meta_load() or {}).get(conv) or {}
+        except Exception:  # noqa: BLE001
+            meta = {}
+        if (
+            _agent_type_from_conv_slug(conv) == "roadmap-architect"
+            or _agent_type_normalised(meta.get("agent_type")) == "roadmap-architect"
+        ):
+            return True
+        try:
+            if self._open_request_targets(conv):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        sessions = getattr(self, "chat_sessions", None)
+        if sessions is None:
+            return False
+        try:
+            live = [c for c in sessions.list_active() if c != conv]
+            all_meta = self._conv_meta_load() or {}
+        except Exception:  # noqa: BLE001
+            return False
+        return any(
+            str((all_meta.get(c) or {}).get("parent_conv") or "") == conv for c in live
+        )
+
+    def _wake_on_progress(
+        self,
+        *,
+        child_conv: str,
+        child_agent_id: Optional[str],
+        child_final_text: str,
+        child_report: Dict[str, Any],
+        pending: List[Dict[str, Any]],
+    ) -> None:
+        """BT-10 — fan a `progress` report out to the parents of the named
+        requests (or of every open one) and leave the ledger untouched."""
+        named = child_report.get("for")
+        named = {str(x) for x in named} if isinstance(named, list) else set()
+        picked = [r for r in pending if str(r.get("id")) in named] or list(pending)
+        by_parent: Dict[str, List[str]] = {}
+        for r in picked:
+            by_parent.setdefault(str(r.get("parent_conv") or ""), []).append(
+                str(r.get("id") or "")
+            )
+        by_parent.pop("", None)
+        if not by_parent and not pending:
+            legacy = self._conv_meta_parent(child_conv)
+            if legacy:
+                by_parent[legacy] = []
+        for pconv, ids in by_parent.items():
+            try:
+                if self.chat_archive.is_archived(pconv):
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            self._wake_delegating_parent(
+                parent_conv=pconv,
+                child_conv=child_conv,
+                child_agent_id=child_agent_id,
+                child_final_text=child_final_text,
+                child_exit=None,
+                child_report=child_report,
+                request_ids=ids,
+                progress=True,
+            )
+
+    def _archive_conv_auto(self, conv: str, by: str) -> bool:
+        """Archive `conv` and tell every cockpit, the way the runner's
+        subagent auto-archive does. Never raises."""
+        try:
+            entry = self.chat_archive.archive(conv, by=by)
+        except Exception as e:  # noqa: BLE001
+            _log(f"auto-archive of {conv} failed: {e}")
+            return False
+        hub = getattr(self, "hub", None)
+        if hub is not None:
+            try:
+                hub.broadcast(
+                    {
+                        "type": "conv.archived",
+                        "conv": conv,
+                        "archived_at": entry.get("archived_at"),
+                        "by": entry.get("by"),
+                        "ts": entry.get("archived_at"),
+                    }
+                )
+            except Exception as e:  # noqa: BLE001
+                _log(f"conv.archived broadcast failed for {conv}: {e}")
+        return True
+
+    @staticmethod
+    def _is_delegated_session(conv: str, meta: Dict[str, Any]) -> bool:
+        """A conv the delegation rail created: a member session (`mb-*`, or
+        stamped `spawned_by_delegation`) or an Orchestrator an agent started.
+        The operator's own convs — the coordinator, a tab they opened, an
+        Orchestrator they launched from the cockpit — never qualify."""
+        if conv == "_onboarding_v1":
+            return False
+        if meta.get("spawned_by_delegation"):
+            return True
+        return conv.startswith("mb-") and bool(str(meta.get("member") or "").strip())
+
+    def _close_session_if_done(self, conv: str, *, require_idle: bool = False) -> bool:
+        """BT-11 — archive a delegated session that holds no open request.
+
+        Called right AFTER the turn's wake to its parents has been
+        dispatched (runner final), and from the reaper's sweep with
+        `require_idle` (no turn in flight). The check and the archive run
+        under the ledger lock, so a brief being added concurrently either
+        lands first (→ kept open) or finds the conv archived and moves to a
+        fresh session (coordination.chat_delegate)."""
+        with self._delegation_lock():
+            self._conv_meta_cache = None
+            try:
+                meta = (self._conv_meta_load() or {}).get(conv) or {}
+            except Exception:  # noqa: BLE001
+                return False
+            if not self._is_delegated_session(conv, meta):
+                return False
+            if meta.get("open_requests"):
+                return False
+            try:
+                if self.chat_archive.is_archived(conv):
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
+            sessions = getattr(self, "chat_sessions", None)
+            if sessions is not None:
+                try:
+                    if require_idle and sessions.has(conv):
+                        return False
+                    has_pending = getattr(sessions, "has_pending", None)
+                    if has_pending is not None and has_pending(conv):
+                        return False
+                except Exception:  # noqa: BLE001
+                    return False
+            queue = getattr(self, "chat_queue_manager", None)
+            if queue is not None:
+                try:
+                    if queue.list(conv):
+                        return False
+                except Exception:  # noqa: BLE001
+                    pass
+            ok = self._archive_conv_auto(conv, "auto-member-idle")
+        if ok:
+            _log(f"session-close: {conv} answered its last request — archived")
+        return ok
+
+    def _sweep_idle_delegated_sessions(self) -> int:
+        """BT-11 — boot/tick sweep: idle delegated sessions with nothing
+        open are archived. Returns how many were closed."""
+        try:
+            all_meta = self._conv_meta_load() or {}
+        except Exception:  # noqa: BLE001
+            return 0
+        n = 0
+        for conv, meta in list(all_meta.items()):
+            if not isinstance(meta, dict) or meta.get("open_requests"):
+                continue
+            if not self._is_delegated_session(conv, meta):
+                continue
+            if self._close_session_if_done(conv, require_idle=True):
+                n += 1
+        return n
+
     # ── HD-1/HD-2: the general delegate-wake ─────────────────────────
     _REPORT_OUTCOMES = ("success", "partial", "failed", "blocked", "no-recipe")
 
@@ -395,6 +590,7 @@ class WakeMixin:
         child_exit: Optional[int],
         child_report: Optional[Dict[str, Any]],
         request_ids: Optional[List[str]] = None,
+        progress: bool = False,
     ) -> None:
         """HD-1 — resume ANY parent conv when one of its children finishes.
 
@@ -407,7 +603,9 @@ class WakeMixin:
         The parent's own agent_type / member come from its sidecar so the
         wake turn spawns the same engine the operator configured."""
         outcome = self._report_outcome(child_report)
-        if outcome not in self._REPORT_OUTCOMES:
+        if progress:
+            outcome = "progress"
+        elif outcome not in self._REPORT_OUTCOMES:
             outcome = "no-report" if not child_report else "partial"
         if child_exit not in (None, 0) and outcome in ("success", "partial"):
             # A non-zero exit contradicts a happy report; the exit wins.
@@ -421,7 +619,14 @@ class WakeMixin:
         who = f"`{child_conv}`" + (f" ({member})" if member else "")
         exit_tag = f" exit={child_exit}" if child_exit not in (None, 0) else ""
         task_tag = f" on task `{task_id}`" if task_id else ""
-        if outcome == "no-report":
+        if outcome == "progress":
+            verdict = (
+                "PROGRESS UPDATE — this is a status line, not an answer: the "
+                "request stays open and the child keeps working. Relay it to the "
+                "operator in ONE sentence from its `summary`. Do not act on it, "
+                "do not re-delegate, do not poll — its final report will wake you."
+            )
+        elif outcome == "no-report":
             verdict = (
                 "VERDICT: ✗ no-report — the child ended its turn WITHOUT a "
                 "⟦report⟧ block, so its outcome is unknown. Treat it as not "
@@ -465,16 +670,26 @@ class WakeMixin:
                     if len(request_ids) == 1
                     else f" answering your requests {ids}"
                 )
-        wake_text = (
-            f"[delegate-wake] {who}{req_tag}{task_tag} finished{exit_tag}.\n\n"
-            f"{verdict}\n\n"
-            f"{self._format_report_block(child_report)}"
-            f"Result preview:\n{preview}\n\n"
-            "Continue your own task from here. If you still have other children "
-            "in flight, each will wake you the same way — do not poll and do not "
-            "re-delegate a step that is already running. When YOUR work is "
-            "complete, end with your own ⟦report⟧ if you have a parent."
-        )
+        if outcome == "progress":
+            summary = str((child_report or {}).get("summary") or "").strip()
+            wake_text = (
+                f"[delegate-wake] progress update from {who}{req_tag}{task_tag}.\n\n"
+                f"{verdict}\n\n"
+                + (f"Summary: {summary}\n\n" if summary else "")
+                + f"{self._format_report_block(child_report)}"
+                "End your turn after relaying it."
+            )
+        else:
+            wake_text = (
+                f"[delegate-wake] {who}{req_tag}{task_tag} finished{exit_tag}.\n\n"
+                f"{verdict}\n\n"
+                f"{self._format_report_block(child_report)}"
+                f"Result preview:\n{preview}\n\n"
+                "Continue your own task from here. If you still have other children "
+                "in flight, each will wake you the same way — do not poll and do not "
+                "re-delegate a step that is already running. When YOUR work is "
+                "complete, end with your own ⟦report⟧ if you have a parent."
+            )
         parent_type, _parent_agent_id = self._conv_meta_get(parent_conv)
         parent_member = self._conv_meta_get_member(parent_conv)
         _debug_emit(
@@ -482,7 +697,7 @@ class WakeMixin:
             msg=f"waking {parent_conv} on {outcome} of {child_conv}",
             conv=parent_conv,
             agent_id=child_agent_id,
-            lvl=("info" if outcome in ("success", "partial") else "warn"),
+            lvl=("info" if outcome in ("success", "partial", "progress") else "warn"),
             data={
                 "child_conv": child_conv,
                 "child_exit": child_exit,

@@ -1,3 +1,12 @@
+## py-1.40.0 — 2026-09-28 — The Orchestrator answers to the Architect; finished sessions leave
+
+Operator, on ACME: *"solo mirando el chat de arquitecto debería ver si el roadmap está avanzando"* and *"cuando han terminado los ha dejado ahí… quiero que vuelva a quedar solo el arquitecto… abre una sesión totalmente vacía"*.
+
+- **`/roadmap/run` from a conv is a delegation (BT-10).** With `from_conv` the Orchestrator now holds an open request from that conv: it nests under the Architect in the rail and its reports wake it. It reports `status:"progress"` when each initiative closes (wakes the parent, closes nothing) and a final report at the end of the pass or when blocked on the operator. Each start without a live pass opens a NEW conv; the idle previous one is archived. A turn that ends with no report while work is still running no longer closes its requests.
+- **Delegated sessions close when done (BT-11).** A member session (`mb-*` / `spawned_by_delegation`) that answers its last request is archived after its parent's wake; the next brief opens an empty `mb-<member>-<hex>`. While it holds requests it is still one session (HD-12 batching). A sweep at start and every 30 s archives idle ones. `_onboarding_v1`, operator-opened tabs and an operator-started Orchestrator are never archived.
+- **Amend in flight (BT-13).** `POST /chat/amend {parent_conv, text, request_id?}` records the change on each open request (`amendments[]`) and delivers it to the child, merged into its next step if mid-turn; a child that already delegated amends its own children first. Members see their held requests with amendments; a conv with work out gets an `## In flight` section, and the operator's agent checks every operator message against it before answering. Several queued messages now arrive numbered (`Message i/N — from …`) instead of glued together — that is how an operator correction got buried on ACME.
+- **a01** is told the pass is its child: never "it will notify you" — relay each report in one sentence.
+
 ## py-1.39.0 — 2026-09-28 — A base team, and an Architect that coordinates (standard v38)
 
 Operator: *"un arquitecto que va lanzando los agentes que le convienen… esos agentes cargan su propio prompt… hacen las tareas y le devuelven el resultado"*, and on ACME's chat: *"las comunicaciones tienen que ser legibles para los humanos… el JSON es para comunicarse entre agentes"*.

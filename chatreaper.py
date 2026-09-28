@@ -470,3 +470,18 @@ class ChatSessionReaper(ProjectSweeper):
                 _log(f"chat-reaper: flushed {flushed} idle queue(s) source={source}")
         except Exception as e:
             _log(f"chat-reaper: idle-queue flush failed ({e})")
+        # BT-11 — delegated sessions (`mb-*`, an agent-started Orchestrator)
+        # that are idle and hold no open request leave the rail. The runner
+        # closes them at turn end; this catches what predates that rule or
+        # was stranded by a restart (the boot sweep) and anything a race
+        # left behind. Runs after the queue flush so a session that just got
+        # a queued turn is live again and is skipped.
+        try:
+            sweep = getattr(self.daemon, "_sweep_idle_delegated_sessions", None)
+            closed = sweep() if sweep is not None else 0
+            if closed:
+                _log(
+                    f"chat-reaper: closed {closed} idle member session(s) source={source}"
+                )
+        except Exception as e:
+            _log(f"chat-reaper: member-session sweep failed ({e})")

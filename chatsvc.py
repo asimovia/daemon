@@ -279,7 +279,7 @@ class ChatMixin:
         self._persist_user_event(conv, text, author=author, attachments=attachments)
         # 2) Queue if a turn is already running for this conv.
         if self.chat_sessions.has(conv):
-            pending = self.chat_sessions.queue(conv, text)
+            pending = self.chat_sessions.queue(conv, text, author=author)
             return 202, {
                 "queued": True,
                 "conv": conv,

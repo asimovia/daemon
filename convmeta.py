@@ -348,13 +348,21 @@ class ConvMetaMixin:
         return [dict(r) for r in reqs] if isinstance(reqs, list) else []
 
     def _delegation_request_add(
-        self, conv: str, req: Dict[str, Any]
+        self, conv: str, req: Dict[str, Any], *, spawned: bool = False
     ) -> List[Dict[str, Any]]:
-        """Append one request; returns the ledger as it now stands."""
+        """Append one request; returns the ledger as it now stands.
+
+        BT-11 — `spawned=True` stamps the conv as a session the DELEGATION
+        created (a fresh member session, an Orchestrator started by an
+        agent). Only those close themselves once their last request is
+        answered; a conv the operator opened never does, even when a brief
+        was routed into it."""
         with self._delegation_lock():
             self._conv_meta_cache = None
             all_meta = self._conv_meta_load()
             entry = all_meta.get(conv) or {}
+            if spawned:
+                entry["spawned_by_delegation"] = True
             reqs = entry.get("open_requests")
             reqs = [dict(r) for r in reqs] if isinstance(reqs, list) else []
             reqs.append(dict(req))

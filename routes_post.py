@@ -158,6 +158,9 @@ def route_post(self, daemon):  # noqa: N802
     # HD-3 (hierarchical-delegation) — hand a step to a catalog member.
     if p == "/chat/delegate":
         return self._json(*daemon.chat_delegate(self._read_json_body()))
+    # BT-13 (base-team) — amend a brief that is already in flight.
+    if p == "/chat/amend":
+        return self._json(*daemon.chat_amend(self._read_json_body()))
 
     # py-1.12.19 — Standard v16 chat-turn queue mutations.
     #   POST /chat/conv/<id>/queue                  {text}      → add

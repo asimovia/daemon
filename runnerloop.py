@@ -386,6 +386,16 @@ class RunnerLoopMixin:
                     )
                 except Exception as e:
                     _log(f"auto-archive of {self.conv} failed: {e}")
+            else:
+                # BT-11 — a delegated session (member `mb-*`, or an
+                # Orchestrator an agent started) closes once it holds no
+                # open request. Runs AFTER the wake above, so the parent has
+                # already been dispatched its report; the next brief for that
+                # member opens a fresh, empty session.
+                try:
+                    self.daemon._close_session_if_done(self.conv)
+                except Exception as e:
+                    _log(f"session-close check failed for {self.conv}: {e}")
         # REL1 — an EMPTY reply is the failure the operator actually hits:
         # the CLI was killed, ran out of quota, crashed after the last tool
         # call. The turn still finalises (consumers — the delegation rail,

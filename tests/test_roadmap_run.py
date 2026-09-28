@@ -44,8 +44,15 @@ class _Sessions:
 
 
 class _Archive:
-    def is_archived(self, _conv: str) -> bool:
-        return False
+    def __init__(self) -> None:
+        self.archived: Dict[str, str] = {}
+
+    def is_archived(self, conv: str) -> bool:
+        return conv in self.archived
+
+    def archive(self, conv: str, by: str = "") -> Dict[str, Any]:
+        self.archived[conv] = by
+        return {"conv": conv, "by": by, "archived_at": "2026-09-28T00:00:00Z"}
 
 
 class _Svc(ConvMetaMixin, RoadmapQueueMixin):
@@ -85,7 +92,7 @@ def test_run_stages_what_is_programmed_and_starts_the_orchestrator(
     body = svc.dispatched[-1]
     assert body["conv"].startswith("roadmap-architect-")
     assert body["agent_type"] == "roadmap-architect"
-    assert body["text"] == ORCHESTRATOR_BOOTSTRAP
+    assert body["text"].startswith(ORCHESTRATOR_BOOTSTRAP)
     # It runs on the caller's engine, pinned.
     assert body["client"] == "muse" and body["model"] == "muse-spark-1.3"
     assert body["pin_engine"] is True
@@ -103,11 +110,17 @@ def test_a_running_orchestrator_is_not_started_twice(tmp_path: Path) -> None:
     assert svc.roadmap_queue_ids() == ["i3"]
 
 
-def test_an_idle_orchestrator_conv_is_reused(tmp_path: Path) -> None:
+def test_an_idle_orchestrator_is_retired_and_a_fresh_conv_starts(
+    tmp_path: Path,
+) -> None:
+    """BT-10 — a new pass never inherits the previous pass's context."""
     svc = _Svc(tmp_path, INITS)
     _, first = svc.roadmap_run_http({})
     _, again = svc.roadmap_run_http({})
-    assert again["conv"] == first["conv"] and again["started"] is True
+    assert again["started"] is True
+    assert again["conv"] != first["conv"]
+    assert again["archived_previous"] == first["conv"]
+    assert svc.chat_archive.archived[first["conv"]] == "auto-new-pass"
 
 
 def test_nothing_programmed_is_a_409_not_an_empty_pass(tmp_path: Path) -> None:
