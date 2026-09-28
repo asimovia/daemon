@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from fsatomic import atomic_write_json
 from prompts import _agent_type_from_conv_slug, _agent_type_normalised
 from utils import _append_timeline, _debug_emit, _iso_now, _log, parse_frontmatter
 
@@ -145,6 +146,7 @@ class WakeMixin:
                         "are open — closing the whole batch instead"
                     )
                     closed = self._delegation_requests_close(child_conv, None)
+                self._drop_amendments_for(child_conv, closed)
                 self._emit_delegate_reports(
                     child_conv=child_conv,
                     closed=closed,
@@ -238,6 +240,17 @@ class WakeMixin:
             "blocked",
         ):
             outcome = "error"
+        elif (
+            child_report
+            and self._report_outcome(child_report) == "success"
+            and child_exit in (None, 0)
+            and outcome == "no-commit"
+        ):
+            # BT-19 — a child that SAYS success with `commit: null` is
+            # following BT-3 (commits are git-manager's job). No sha in the
+            # preview is not a failure; counting it as one burned the retry
+            # budget on work that was done (acme 20:45, #MRK2).
+            outcome = "success"
         # Pull the task_id the child was working on so we can name it
         # in the wake AND bump the counter.
         child_meta = self._conv_meta_load().get(child_conv) or {}
@@ -247,7 +260,7 @@ class WakeMixin:
         fail_count = 0
         verdict_line = ""
         if outcome == "success":
-            verdict_line = "VERDICT: ✓ success (commit detected in preview)"
+            verdict_line = "VERDICT: ✓ success"
         elif outcome == "rate-limited":
             # py-1.10.26 — Quota exhausted on the upstream CLI. Pause
             # the whole agent_type so the architect doesn't keep
@@ -483,19 +496,9 @@ class WakeMixin:
     def _still_working(self, conv: str) -> bool:
         """Did this conv end its turn to WAIT rather than to answer?
 
-        True for the Orchestrator (a pass is many turns; only an explicit
-        ⟦report⟧ answers the agent that started it) and for any conv with a
-        child still in flight: a member session it handed a brief to, or a
-        live conv dispatched with `parent_conv` = this one."""
-        try:
-            meta = (self._conv_meta_load() or {}).get(conv) or {}
-        except Exception:  # noqa: BLE001
-            meta = {}
-        if (
-            _agent_type_from_conv_slug(conv) == "roadmap-architect"
-            or _agent_type_normalised(meta.get("agent_type")) == "roadmap-architect"
-        ):
-            return True
+        True for any conv with a child still in flight: a member session it
+        handed a brief to, or a live conv dispatched with `parent_conv` =
+        this one."""
         try:
             if self._open_request_targets(conv):
                 return True
@@ -649,12 +652,19 @@ class WakeMixin:
 
     def _sweep_idle_delegated_sessions(self) -> int:
         """BT-11 — boot/tick sweep: idle delegated sessions with nothing
-        open are archived. Returns how many were closed."""
+        open are archived. BT-19 — so are idle Orchestrator convs (one
+        coordinator per project now), and any open request whose parent is
+        archived passes to the Architect. Returns how many were closed."""
+        try:
+            n = self._retire_orchestrators()
+            self._reparent_orphan_requests()
+        except Exception as e:  # noqa: BLE001
+            _log(f"coordinator sweep failed: {e}")
+            n = 0
         try:
             all_meta = self._conv_meta_load() or {}
         except Exception:  # noqa: BLE001
-            return 0
-        n = 0
+            return n
         for conv, meta in list(all_meta.items()):
             if not isinstance(meta, dict) or meta.get("open_requests"):
                 continue
@@ -663,6 +673,133 @@ class WakeMixin:
             if self._close_session_if_done(conv, require_idle=True):
                 n += 1
         return n
+
+    def _drop_amendments_for(self, conv: str, closed: List[Dict[str, Any]]) -> None:
+        """BT-19 — an amendment still queued for a request that just closed
+        is never delivered: the work it amends is over."""
+        sessions = getattr(self, "chat_sessions", None)
+        drop = getattr(sessions, "drop_pending", None)
+        ids = {str(r.get("id") or "") for r in closed} - {""}
+        if drop is None or not ids:
+            return
+
+        def stale(author: str, text: str) -> bool:
+            if not str(author or "").startswith("amend:"):
+                return False
+            return any(f"· request `{i}`]" in str(text or "") for i in ids)
+
+        try:
+            n = drop(conv, stale)
+        except Exception as e:  # noqa: BLE001
+            _log(f"drop stale amendments for {conv} failed: {e}")
+            return
+        if n:
+            _log(
+                f"delegate-wake: dropped {n} queued amendment(s) for closed request(s) on {conv}"
+            )
+
+    # ── BT-19 · one coordinator ──────────────────────────────────────
+    def _retire_orchestrators(self) -> int:
+        """Archive every idle `roadmap-architect-*` conv. The requests it
+        still held (an agent-started pass, BT-10) are closed — it will never
+        answer them; the requests it had handed OUT are re-parented next."""
+        try:
+            all_meta = self._conv_meta_load() or {}
+        except Exception:  # noqa: BLE001
+            return 0
+        sessions = getattr(self, "chat_sessions", None)
+        n = 0
+        for conv, meta in list(all_meta.items()):
+            if not isinstance(meta, dict):
+                continue
+            if not (
+                conv.startswith("roadmap-architect-")
+                or _agent_type_normalised(meta.get("agent_type")) == "roadmap-architect"
+            ):
+                continue
+            try:
+                if self.chat_archive.is_archived(conv):
+                    continue
+                if sessions is not None and sessions.has(conv):
+                    continue  # a turn in flight finishes; next sweep retires it
+            except Exception:  # noqa: BLE001
+                continue
+            if meta.get("open_requests"):
+                self._delegation_requests_close(conv, None)
+            if self._archive_conv_auto(conv, "auto-one-coordinator"):
+                n += 1
+                _log(f"one-coordinator: retired {conv}")
+        return n
+
+    def _reparent_orphan_requests(self) -> List[Dict[str, Any]]:
+        """An open request whose parent conv is archived would report into
+        nothing. Hand it to the Architect, and tell it once what it now
+        owns. Returns the moved requests."""
+        find = getattr(self, "_architect_conv", None)
+        if find is None:
+            return []
+        architect = find()
+        moved: List[Dict[str, Any]] = []
+        with self._delegation_lock():
+            self._conv_meta_cache = None
+            all_meta = self._conv_meta_load() or {}
+            touched = []
+            member = str((all_meta.get(architect) or {}).get("member") or "")
+            label = f"{member}@{architect}" if member else architect
+            for conv, meta in all_meta.items():
+                if not isinstance(meta, dict) or conv == architect:
+                    continue
+                reqs = meta.get("open_requests")
+                if not isinstance(reqs, list):
+                    continue
+                for r in reqs:
+                    if not isinstance(r, dict):
+                        continue
+                    parent = str(r.get("parent_conv") or "")
+                    if not parent or parent == architect:
+                        continue
+                    try:
+                        gone = self.chat_archive.is_archived(parent)
+                    except Exception:  # noqa: BLE001
+                        gone = False
+                    if not gone:
+                        continue
+                    r["inherited_from"] = parent
+                    r["parent_conv"] = architect
+                    r["parent_label"] = label
+                    r["chain"] = []
+                    moved.append({"conv": conv, **r})
+                    if conv not in touched:
+                        touched.append(conv)
+            if touched:
+                p = self._conv_meta_path()
+                p.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(p, all_meta, sort_keys=True)
+                self._conv_meta_cache = None
+        if not moved:
+            return moved
+        lines = "\n".join(
+            f"- `{m.get('id')}` → `{m['conv']}` (was for `{m.get('inherited_from')}`)"
+            + (f" · task `{m.get('task_id')}`" if m.get("task_id") else "")
+            + f" — {' '.join(str(m.get('brief') or '').split())[:140]}"
+            for m in moved
+        )
+        text = (
+            "[inherited work] These briefs were handed out by a conv that is "
+            "now archived (one coordinator per project: the Orchestrator is "
+            "retired). Their reports come to YOU from now on:\n\n"
+            f"{lines}\n\n"
+            "Nothing to do now unless one of them is no longer wanted (then "
+            "`amend` it to stop). Handle each report as your own delegation."
+        )
+        try:
+            self.chat_dispatch(
+                {"conv": architect, "text": text, "author": "architect-wake"}
+            )
+        except Exception as e:  # noqa: BLE001
+            _log(f"inherited-work wake to {architect} failed: {e}")
+        _log(f"one-coordinator: {len(moved)} orphan request(s) passed to {architect}")
+        return moved
 
     # ── HD-1/HD-2: the general delegate-wake ─────────────────────────
     _REPORT_OUTCOMES = ("success", "partial", "failed", "blocked", "no-recipe")

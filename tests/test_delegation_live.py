@@ -107,9 +107,9 @@ def test_delegate_child_reports_and_wakes_a_custom_parent(daemon: Daemon) -> Non
     )
     assert r.status_code == 202, r.text
     child = r.json()["conv"]
-    # HD-12 — the brief goes to the member's ONE session, named for the
-    # member, not to a fresh per-errand conv.
-    assert child == "mb-developer" and r.json()["depth"] == 1
+    # BT-19 — a per-brief member (the default) gets a fresh session per
+    # brief, named for the member.
+    assert child.startswith("mb-developer-") and r.json()["depth"] == 1
     assert r.json()["reused"] is False and r.json()["open_requests"] == 1
     request_id = r.json()["request_id"]
 

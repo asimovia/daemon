@@ -178,6 +178,9 @@ _FIELD_ORDER = (
     # field: a deployer reads the deploy context, a UI agent does not.
     "context",
     "exposure",
+    # BT-19 — `single` (one session batches every brief: git-manager,
+    # deployer) or `per-brief` (a fresh session per brief, run in parallel).
+    "sessions",
     "created",
     "updated",
 )
@@ -358,6 +361,10 @@ def migrate_fm(fm: Dict[str, Any]) -> Dict[str, Any]:
     out["context"] = [str(c).strip() for c in out["context"] if str(c or "").strip()]
     for key in LEGACY_FIELDS:
         out.pop(key, None)
+    # BT-19 — the git/deploy members keep one batching session; stamping it
+    # on the card makes that visible (and editable) instead of implicit.
+    if mid in SINGLE_SESSION_DEFAULT_IDS and not str(out.get("sessions") or "").strip():
+        out["sessions"] = "single"
     return out
 
 
@@ -424,6 +431,10 @@ def validate_member(fm: Dict[str, Any]) -> None:
     exposure = str(fm.get("exposure") or "internal").strip().lower()
     if exposure not in _EXPOSURES:
         raise TeamValidationError(f"exposure must be one of {_EXPOSURES}")
+    # BT-19 — how the member takes briefs. Absent = the id's default.
+    sessions = str(fm.get("sessions") or "").strip().lower()
+    if sessions and sessions not in SESSION_MODES:
+        raise TeamValidationError(f"sessions must be one of {SESSION_MODES}")
     # GA-4 — `context` names branches of the knowledge tree
     # (`context/_index.yaml`). Validated as slugs only: whether a branch
     # EXISTS is a per-project question the briefing answers at spawn time
@@ -811,6 +822,22 @@ class TeamStore:
 #: Ordered: the canonical id first, so `resolve_system_member` prefers it
 #: on a roster that somehow has two.
 ARCHITECT_IDS = ("a01", "architect", "architect-master")
+
+#: BT-19 — how a member takes briefs. `per-brief`: each brief opens its own
+#: session, so several run in parallel. `single`: one session holds every
+#: brief and decides what collapses into one piece of work (HD-12) — right
+#: for the members that touch the shared git tree or a deploy target.
+SESSION_MODES = ("per-brief", "single")
+SINGLE_SESSION_DEFAULT_IDS = ("git-manager", "deployer")
+
+
+def member_sessions_mode(member: str, fm: Dict[str, Any]) -> str:
+    raw = str((fm or {}).get("sessions") or "").strip().lower()
+    if raw in SESSION_MODES:
+        return raw
+    return "single" if member in SINGLE_SESSION_DEFAULT_IDS else "per-brief"
+
+
 ORCHESTRATOR_IDS = ("orchestrator", "roadmap-orchestrator")
 
 
@@ -1143,6 +1170,8 @@ def _seed(
         "created": "2026-09-28",
         "updated": "2026-09-28",
     }
+    if mid in SINGLE_SESSION_DEFAULT_IDS:
+        fm["sessions"] = "single"
     SEED_FILES[mid] = serialise_member(fm, body)
 
 

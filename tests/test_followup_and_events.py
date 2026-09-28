@@ -39,7 +39,7 @@ from paths import Paths  # noqa: E402
 from runnerloop import RunnerLoopMixin  # noqa: E402
 from selfupdate import VersionWatcher  # noqa: E402
 from selfupdatesvc import SelfUpdateMixin  # noqa: E402
-from test_session_lifecycle import _Fleet, _start_pass  # noqa: E402
+from test_session_lifecycle import _Fleet  # noqa: E402
 
 DAEMON_DIR = Path(__file__).resolve().parents[1]
 
@@ -372,7 +372,7 @@ def test_delegate_sent_report_and_amended_land_in_the_parent(tmp_path: Path) -> 
     assert sent == {
         **sent,
         "conv": "a",
-        "child_conv": "mb-developer",
+        "child_conv": r["conv"],
         "member": "developer",
         "request_id": r["request_id"],
         "initiative_id": "sel",
@@ -383,56 +383,61 @@ def test_delegate_sent_report_and_amended_land_in_the_parent(tmp_path: Path) -> 
 
     f.chat_amend({"parent_conv": "a", "text": "LaLiga only, 42 clubs"})
     (am,) = _of(f, "delegate.amended")
-    assert am["conv"] == "a" and am["child_conv"] == "mb-developer"
+    assert am["conv"] == "a" and am["child_conv"] == r["conv"]
     assert am["request_id"] == r["request_id"] and am["text"] == "LaLiga only, 42 clubs"
 
     f._maybe_wake_parent_architect(
-        child_conv="mb-developer",
+        child_conv=r["conv"],
         child_agent_id=None,
         child_final_text="Loaded the 42 clubs. Seed is in db/seed.sql.",
         child_exit=0,
         child_report={"outcome": "success", "commit": "abc1234"},
     )
     (rep,) = _of(f, "delegate.report")
-    assert rep["conv"] == "a" and rep["child_conv"] == "mb-developer"
+    assert rep["conv"] == "a" and rep["child_conv"] == r["conv"]
     assert rep["member"] == "developer" and rep["request_id"] == r["request_id"]
     assert rep["request_ids"] == [r["request_id"]]
     assert rep["status"] == "success" and rep["commit"] == "abc1234"
     assert rep["summary"] == "Loaded the 42 clubs."
 
 
-def test_the_orchestrator_pass_shows_as_sent_progress_and_done(tmp_path: Path) -> None:
+def test_a_multi_task_brief_reports_progress_mid_turn(tmp_path: Path) -> None:
+    """BT-19 — a brief naming several tasks tells the member to report each
+    one as it closes, over HTTP (a ⟦report⟧ is only read at turn end); the
+    parent is woken and the request stays open."""
     f = _Fleet(tmp_path)
-    run = _start_pass(f)
-    (sent,) = _of(f, "delegate.sent")
-    assert sent["conv"] == "_onboarding_v1" and sent["member"] == "orchestrator"
-    assert sent["child_conv"] == run["conv"] and sent["request_id"] == run["request_id"]
-
-    f._maybe_wake_parent_architect(
-        child_conv=run["conv"],
-        child_agent_id=None,
-        child_final_text="",
-        child_exit=0,
-        child_report={"status": "progress", "summary": "i1 closed; i2 next."},
+    f._conv_meta_set("a", "custom", None, member="a01")
+    code, r = f.chat_delegate(
+        {
+            "parent_conv": "a",
+            "member": "developer",
+            "brief": "Do #ONB1, #OBJ1 and #DASH3.",
+        }
     )
+    assert "names 3 tasks" in f.dispatched[-1]["text"]
+    assert "/chat/progress" in f.dispatched[-1]["text"]
+    f.dispatched.clear()
+    code, res = f.chat_progress(
+        {
+            "conv": r["conv"],
+            "for": [r["request_id"]],
+            "summary": "ONB1 done: the cover works.",
+        }
+    )
+    assert code == 200 and res["request_ids"] == [r["request_id"]]
     (prog,) = _of(f, "delegate.progress")
-    assert prog == {
-        **prog,
-        "conv": "_onboarding_v1",
-        "child_conv": run["conv"],
-        "request_id": run["request_id"],
-        "summary": "i1 closed; i2 next.",
-    }
+    assert prog["conv"] == "a" and prog["summary"] == "ONB1 done: the cover works."
+    (wake,) = [d for d in f.dispatched if d.get("author") == "delegate-wake"]
+    assert wake["conv"] == "a" and "progress update" in wake["text"]
+    assert len(f._delegation_requests(r["conv"])) == 1  # still open
+    assert f.chat_progress({"conv": "nobody", "summary": "x"})[0] == 409
 
-    f._maybe_wake_parent_architect(
-        child_conv=run["conv"],
-        child_agent_id=None,
-        child_final_text="",
-        child_exit=0,
-        child_report={"status": "done", "summary": "All shipped."},
-    )
-    (rep,) = _of(f, "delegate.report")
-    assert rep["status"] == "done" and rep["member"] == "orchestrator"
+
+def test_a_single_task_brief_carries_no_progress_duty(tmp_path: Path) -> None:
+    f = _Fleet(tmp_path)
+    f._conv_meta_set("a", "custom", None, member="a01")
+    f.chat_delegate({"parent_conv": "a", "member": "developer", "brief": "Do #ONB1."})
+    assert "/chat/progress" not in f.dispatched[-1]["text"]
 
 
 def test_a_child_without_report_is_reported_as_failed(tmp_path: Path) -> None:
@@ -482,6 +487,41 @@ def test_action_target_picks_the_thing_the_tool_works_on() -> None:
     long_cmd = "curl -s " + "x" * 200
     assert len(t({"command": long_cmd})) == 80
     assert t({}) is None and t(None) is None
+
+
+def test_a_described_command_reads_as_its_description() -> None:
+    t = RunnerLoopMixin._action_target
+    got = t(
+        {"command": "bash /private/tmp/x/run.sh", "description": "Build the catalog"}
+    )
+    assert got == "Build the catalog"
+    assert t({"command": "ls", "description": "  "}) == "ls"
+
+
+class _FrameHub:
+    def __init__(self) -> None:
+        self.frames: list = []
+
+    def broadcast(self, ev: dict) -> dict:
+        self.frames.append(ev)
+        return ev
+
+
+def test_every_tool_call_is_counted_and_told_to_the_cockpit_now() -> None:
+    import time as _t
+
+    loop = _Loop()
+    loop.conv, loop.hub, loop._started_at = "mb-developer-1", _FrameHub(), _t.time() - 5
+    loop._open_tool_at = _t.monotonic()
+    for tool in ["Read", "Read", "Bash"]:
+        loop._open_tool = tool
+        loop._note_action(tool, new=True)
+        loop._note_action(tool, new=False)
+    assert loop.action_counts() == {"Read": 2, "Bash": 1}
+    last = loop.hub.frames[-1]
+    assert last["type"] == "conv.progress" and last["conv"] == "mb-developer-1"
+    assert last["action_counts"] == {"Read": 2, "Bash": 1}
+    assert last["elapsed_secs"] >= 5 and len(loop.hub.frames) == 6
 
 
 def test_current_action_uses_the_last_known_command_for_muse() -> None:

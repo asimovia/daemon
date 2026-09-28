@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from convmeta import ConvMetaMixin  # noqa: E402
 from paths import Paths  # noqa: E402
 from prompts import BriefingPipeline  # noqa: E402
-from roadmapqueue import ORCHESTRATOR_BOOTSTRAP, RoadmapQueueMixin  # noqa: E402
+from roadmapqueue import RUN_QUEUE_TEXT, RoadmapQueueMixin  # noqa: E402
 
 
 class _Hub:
@@ -79,48 +79,28 @@ INITS = [
 ]
 
 
-def test_run_stages_what_is_programmed_and_starts_the_orchestrator(
+def test_run_stages_what_is_programmed_and_hands_it_to_the_architect(
     tmp_path: Path,
 ) -> None:
     svc = _Svc(tmp_path, INITS)
-    svc._conv_meta_set(
-        "_onboarding_v1", "custom", "A001", client="muse", model="muse-spark-1.3"
-    )
-    code, res = svc.roadmap_run_http({"from_conv": "_onboarding_v1"})
+    svc._conv_meta_set("_onboarding_v1", "custom", "A001", member="a01")
+    code, res = svc.roadmap_run_http({})
     assert code == 202 and res["started"] is True
     assert res["initiatives"] == ["i1", "i3"]  # active + next, roadmap order
     body = svc.dispatched[-1]
-    assert body["conv"].startswith("roadmap-architect-")
-    assert body["agent_type"] == "roadmap-architect"
-    assert body["text"].startswith(ORCHESTRATOR_BOOTSTRAP)
-    # It runs on the caller's engine, pinned.
-    assert body["client"] == "muse" and body["model"] == "muse-spark-1.3"
-    assert body["pin_engine"] is True
+    assert body["conv"] == "_onboarding_v1" and body["text"] == RUN_QUEUE_TEXT
+    assert "agent_type" not in body
 
 
-def test_a_running_orchestrator_is_not_started_twice(tmp_path: Path) -> None:
-    svc = _Svc(tmp_path, INITS)
-    _, first = svc.roadmap_run_http({})
-    svc.chat_sessions.live.add(first["conv"])
-    code, res = svc.roadmap_run_http({"initiatives": ["i3"]})
-    assert code == 200 and res["already_running"] is True
-    assert res["conv"] == first["conv"]
-    assert len(svc.dispatched) == 1
-    # …but the queue it will re-read on its next wake did change.
-    assert svc.roadmap_queue_ids() == ["i3"]
-
-
-def test_an_idle_orchestrator_is_retired_and_a_fresh_conv_starts(
+def test_a_busy_architect_gets_the_run_merged_not_a_second_coordinator(
     tmp_path: Path,
 ) -> None:
-    """BT-10 — a new pass never inherits the previous pass's context."""
     svc = _Svc(tmp_path, INITS)
-    _, first = svc.roadmap_run_http({})
-    _, again = svc.roadmap_run_http({})
-    assert again["started"] is True
-    assert again["conv"] != first["conv"]
-    assert again["archived_previous"] == first["conv"]
-    assert svc.chat_archive.archived[first["conv"]] == "auto-new-pass"
+    svc._conv_meta_set("_onboarding_v1", "custom", "A001", member="a01")
+    svc.roadmap_run_http({})
+    svc.roadmap_run_http({"initiatives": ["i3"]})
+    assert [b["conv"] for b in svc.dispatched] == ["_onboarding_v1", "_onboarding_v1"]
+    assert svc.roadmap_queue_ids() == ["i3"]
 
 
 def test_nothing_programmed_is_a_409_not_an_empty_pass(tmp_path: Path) -> None:
@@ -144,11 +124,11 @@ def _brief(tmp_path: Path, conv: str, meta: Dict[str, Any]) -> BriefingPipeline:
     )
 
 
-def test_only_the_operators_agent_is_told_how_to_start_a_pass(tmp_path: Path) -> None:
+def test_only_the_operators_agent_is_told_how_to_run_the_queue(tmp_path: Path) -> None:
     master = _brief(
         tmp_path, "_onboarding_v1", {"member": "a01"}
     )._section_run_to_completion()
-    assert "/roadmap/run" in master and '"from_conv":"_onboarding_v1"' in master
+    assert "## Running the queue" in master and "/roadmap/queue" in master
 
     worker = _brief(
         tmp_path,

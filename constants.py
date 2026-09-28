@@ -54,4 +54,4 @@ FS_POLL_SEC = 1.5
 #     "py-X.Y.Z"  # …\n)`, and all three regexes are anchored to the
 # single-line form. bundle.py refuses to build (loud, good) — but keep the
 # comment short enough that the formatter never wants to wrap it.
-DAEMON_VERSION = "py-1.41.0"  # self-update waits for all projects; follow-ups keep engine; delegate events
+DAEMON_VERSION = "py-1.42.0"  # one coordinator; per-brief member sessions

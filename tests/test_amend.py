@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chat import ChatSessions  # noqa: E402
 from paths import Paths  # noqa: E402
 from prompts import BriefingPipeline  # noqa: E402
-from test_session_lifecycle import _Fleet, _start_pass  # noqa: E402
+from test_session_lifecycle import _Fleet, _finish  # noqa: E402
 
 
 def _delegate(f: _Fleet, parent: str, member: str, brief: str) -> Dict[str, Any]:
@@ -42,12 +42,12 @@ def test_amend_records_and_delivers_to_every_open_request(tmp_path: Path) -> Non
     code, res = _amend(f, parent_conv="a", text="LaLiga only: 42 clubs")
     assert code == 200
     assert sorted((x["conv"], x["request_id"]) for x in res["amended"]) == sorted(
-        [("mb-developer", r1["request_id"]), ("mb-deployer", r2["request_id"])]
+        [(r1["conv"], r1["request_id"]), ("mb-deployer", r2["request_id"])]
     )
-    (req,) = f._delegation_requests("mb-developer")
+    (req,) = f._delegation_requests(r1["conv"])
     assert req["amendments"][0]["text"] == "LaLiga only: 42 clubs"
     assert req["amendments"][0]["at"]
-    msg = next(d for d in f.dispatched if d["conv"] == "mb-developer")
+    msg = next(d for d in f.dispatched if d["conv"] == r1["conv"])
     assert msg["text"].startswith(
         f"[amendment from `a01@a` · request `{r1['request_id']}`]\n\nLaLiga only: 42 clubs"
     )
@@ -61,7 +61,7 @@ def test_amend_can_target_one_request(tmp_path: Path) -> None:
     r1 = _delegate(f, "a", "developer", "one")
     _delegate(f, "a", "deployer", "two")
     code, res = _amend(f, parent_conv="a", text="x", request_id=r1["request_id"])
-    assert code == 200 and [x["conv"] for x in res["amended"]] == ["mb-developer"]
+    assert code == 200 and [x["conv"] for x in res["amended"]] == [r1["conv"]]
     assert "amendments" not in f._delegation_requests("mb-deployer")[0]
 
 
@@ -74,30 +74,52 @@ def test_amend_errors(tmp_path: Path) -> None:
     assert _amend(f, parent_conv="a")[0] == 400
 
 
-def test_amend_cascades_architect_to_orchestrator_to_worker(tmp_path: Path) -> None:
-    """The real acme chain: a01 amends the pass, the Orchestrator amends
-    the developer it handed #SEL1 to — same endpoint at each level."""
+def test_amend_cascades_one_level_at_a_time(tmp_path: Path) -> None:
+    """a01 amends the developer; the developer amends the deployer it had
+    already handed the seed to — same endpoint at each level."""
     f = _Fleet(tmp_path)
-    run = _start_pass(f)
-    orch = run["conv"]
-    w = _delegate(f, orch, "developer", "#SEL1: 20 Primera clubs")
+    f._conv_meta_set("_onboarding_v1", "custom", None, member="a01")
+    dev = _delegate(f, "_onboarding_v1", "developer", "#SEL1: 20 Primera clubs")
+    dep = _delegate(f, dev["conv"], "deployer", "deploy the 20-club seed")
     code, res = _amend(f, parent_conv="_onboarding_v1", text="LaLiga only, 42 clubs")
-    assert code == 200 and res["amended"] == [
-        {"conv": orch, "request_id": run["request_id"]}
-    ]
-    code, res = _amend(f, parent_conv=orch, text="#SEL1: 42 LaLiga clubs, not 20")
-    assert code == 200 and res["amended"] == [
-        {"conv": "mb-developer", "request_id": w["request_id"]}
-    ]
+    assert res["amended"] == [{"conv": dev["conv"], "request_id": dev["request_id"]}]
+    code, res = _amend(f, parent_conv=dev["conv"], text="deploy the 42-club seed")
+    assert res["amended"] == [{"conv": "mb-deployer", "request_id": dep["request_id"]}]
+
+
+def test_an_amendment_queued_for_a_request_that_closes_is_never_delivered(
+    tmp_path: Path,
+) -> None:
+    """acme 20:45 — two amendments queued behind mb-developer's running turn
+    were delivered AFTER that turn closed the request: an "echo" turn that
+    also reported (bogus) to the Orchestrator."""
+    f = _Fleet(tmp_path)
+    f.chat_sessions = ChatSessions()
+    f._conv_meta_set("a", "custom", None, member="a01")
+    r = _delegate(f, "a", "deployer", "ship ONB1")
+    f.chat_sessions._s["mb-deployer"] = {
+        "runner": object(),
+        "pending": [],
+        "cancelled": False,
+    }
+    f.chat_sessions.queue(
+        "mb-deployer",
+        f"[amendment from `a01@a` · request `{r['request_id']}`]\n\nfullscreen",
+        author="amend:a",
+    )
+    f.chat_sessions.queue("mb-deployer", "operator: also check logs", author="operator")
+    _finish(f, "mb-deployer", {"outcome": "success", "for": [r["request_id"]]})
+    (left,) = f.chat_sessions._s["mb-deployer"]["pending"]
+    assert left == "operator: also check logs"
 
 
 def test_the_batch_view_shows_amendments(tmp_path: Path) -> None:
     f = _Fleet(tmp_path)
     f._conv_meta_set("a", "custom", None, member="a01")
     f._conv_meta_set("b", "custom", None, member="a01")
-    _delegate(f, "a", "developer", "load 20 clubs")
+    _delegate(f, "a", "deployer", "load 20 clubs")
     _amend(f, parent_conv="a", text="42 LaLiga clubs")
-    _delegate(f, "b", "developer", "something else")
+    _delegate(f, "b", "deployer", "something else")
     batch = f.dispatched[-1]["text"]
     assert (
         "load 20 clubs" in batch and "AMENDED" in batch and "42 LaLiga clubs" in batch
@@ -146,7 +168,7 @@ def test_the_architect_sees_its_in_flight_work_and_the_check_rule(
         },
     }
     text = _briefing(tmp_path, "_onboarding_v1", meta)._section_in_flight()
-    assert "`rq-abc` → `roadmap-architect-9e7`" in text and "Orchestrator pass" in text
+    assert "`rq-abc` → `roadmap-architect-9e7`" in text
     assert "LaLiga only, 42 clubs" in text
     assert "Message 1/N" in text and "`amend` that request FIRST" in text
     assert "update the task file" in text

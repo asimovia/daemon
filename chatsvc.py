@@ -60,6 +60,21 @@ class ChatMixin:
         # cockpit reconnects keep the same role.
         agent_type = body.get("agent_type")
         agent_id = body.get("agent_id")
+        # BT-19 — one coordinator per project. A turn aimed at a NEW
+        # Orchestrator conv (the cockpit's Run queue mints one) goes to the
+        # project's Architect instead; an existing one is still readable
+        # and finishes, the sweep retires it once idle.
+        if (
+            str(agent_type or "") == "roadmap-architect"
+            or conv.startswith("roadmap-architect-")
+        ) and hasattr(self, "_architect_conv"):
+            known = conv in (self._conv_meta_load() or {})
+            if not known or self.chat_archive.is_archived(conv):
+                target = self._architect_conv()
+                _log(f"chat-dispatch: {conv} is a new Orchestrator — sent to {target}")
+                conv = target
+                agent_type = None
+                body = {**body, "conv": conv, "agent_type": None}
         # py-1.10.16 — `parent_conv` (initiative `architect-wake-on-subagent`).
         # When the architect dispatches a subagent, it passes its own
         # conv id so the daemon can re-dispatch a wake turn the moment

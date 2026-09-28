@@ -46,7 +46,17 @@ class RunnerLoopMixin:
         nothing (Muse's up-front events)."""
         if not isinstance(data, dict):
             return None
-        for key in cls._ACTION_KEYS:
+        # BT-20 — a command that comes with the agent's own one-line
+        # description (claude-code's Bash) reads better as that sentence
+        # than as `/private/tmp/…/script.sh`.
+        keys = cls._ACTION_KEYS
+        if (
+            isinstance(data.get("command"), str)
+            and isinstance(data.get("description"), str)
+            and data["description"].strip()
+        ):
+            keys = ("description",)
+        for key in keys:
             v = data.get(key)
             if isinstance(v, str) and v.strip():
                 one = " ".join(v.split())
@@ -65,6 +75,50 @@ class RunnerLoopMixin:
             or getattr(self, "_last_action_target", None),
             "since": getattr(self, "_open_tool_since", None),
         }
+
+    def action_counts(self) -> Dict[str, int]:
+        """BT-20 — this turn's tool calls by tool name."""
+        return dict(getattr(self, "_action_counts", None) or {})
+
+    def _note_action(self, tool: str, *, new: bool) -> None:
+        """BT-20 — count a new tool call, then tell the cockpit right away
+        (a new call, or the target of the open one just arrived): the 30 s
+        progress tick alone made a busy agent look idle."""
+        if new:
+            counts = getattr(self, "_action_counts", None)
+            if counts is None:
+                counts = self._action_counts = {}
+            counts[tool] = counts.get(tool, 0) + 1
+        self._broadcast_action_frame()
+
+    def _broadcast_action_frame(self) -> None:
+        """BT-20 — a `conv.progress` frame NOW, same shape as the reaper's
+        tick, so the live line and trail move with every tool call."""
+        started = getattr(self, "_started_at", None)
+        if started is None:
+            return
+        tool = getattr(self, "_open_tool", None)
+        tool_at = getattr(self, "_open_tool_at", None)
+        mono = time.monotonic()
+        try:
+            self.hub.broadcast(
+                {
+                    "type": "conv.progress",
+                    "conv": self.conv,
+                    "ts": _iso_now(),
+                    "elapsed_secs": int(max(0.0, time.time() - started)),
+                    "idle_secs": 0,
+                    "phase": "tool" if tool else "streaming",
+                    "tool": tool,
+                    "tool_secs": int(mono - tool_at) if tool and tool_at else None,
+                    "current_action": self.current_action(),
+                    "action_counts": self.action_counts(),
+                    "tool_calls": int(getattr(self, "tool_calls_count", 0) or 0),
+                    "deltas": int(getattr(self, "deltas_seen", 0) or 0),
+                }
+            )
+        except Exception as e:  # noqa: BLE001 — observability never breaks a turn
+            _log(f"runner: action frame emit failed for {self.conv}: {e}")
 
     def _reader_loop(self) -> None:
         assert self.proc and self.proc.stdout
@@ -140,6 +194,7 @@ class RunnerLoopMixin:
                             not ev.name or ev.name == self._open_tool
                         ):
                             self._open_tool_target = target
+                            self._note_action(self._open_tool, new=False)
                 elif isinstance(ev, ToolUse):
                     self.tool_calls_count += 1
                     # LT-2 — remember what we are blocked in and since
@@ -151,6 +206,7 @@ class RunnerLoopMixin:
                     self._open_tool_target = self._action_target(ev.input)
                     if self._open_tool_target:
                         self._last_action_target = self._open_tool_target
+                    self._note_action(self._open_tool, self._open_tool_target, new=True)
                     # py-1.5.0 — Persist tool.use to timeline so the
                     # cockpit can replay full turn detail after a reload
                     # or a daemon restart. Previously broadcast-only,

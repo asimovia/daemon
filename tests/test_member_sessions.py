@@ -243,18 +243,45 @@ def test_a_conv_with_no_ledger_still_uses_the_legacy_parent(tmp_path: Path) -> N
 
 
 def test_delegating_back_up_your_own_chain_is_refused(tmp_path: Path) -> None:
-    """The operator's own `developer` tab IS the developer member — so a
-    deployer asked by that tab cannot hand work back to it. Both would sit
-    waiting for the other."""
+    """The operator's own `deployer` tab IS the deployer (a single-session
+    member) — so a developer asked by that tab cannot hand a deploy back to
+    it. Both would sit waiting for the other."""
     f = _Fleet(tmp_path)
-    _agent(f, "a", "developer")
-    _delegate(f, "a", "deployer", "deploy")  # a → mb-deployer
+    _agent(f, "a", "deployer")
+    _, dev = _delegate(f, "a", "developer", "fix it")  # a → mb-developer-<hex>
 
-    code, body = _delegate(f, "mb-deployer", "developer", "go fix it")
+    code, body = _delegate(f, dev["conv"], "deployer", "deploy it")
 
     assert code == 409 and body["error"] == "delegation-cycle"
     assert body["conv"] == "a"
-    assert body["chain"] == ["a", "mb-deployer"]
+    assert body["chain"] == ["a", dev["conv"]]
+
+
+def test_per_brief_members_work_in_parallel_sessions(tmp_path: Path) -> None:
+    """BT-19 — acme ran 13 tasks in series through ONE developer session.
+    A per-brief member (the default) opens a session per brief; the fan-out
+    cap bounds how many."""
+    f = _Fleet(tmp_path, {"architect": {"wave_cap": 2}})
+    _agent(f, "a", "a01")
+    _, r1 = _delegate(f, "a", "developer", "ONB1")
+    _, r2 = _delegate(f, "a", "developer", "DASH3")
+    assert r1["conv"] != r2["conv"]
+    assert r1["conv"].startswith("mb-developer-") and r2["conv"].startswith(
+        "mb-developer-"
+    )
+    assert r1["reused"] is False and r2["reused"] is False
+    code, body = _delegate(f, "a", "developer", "MRK2")
+    assert code == 429 and body["error"] == "delegation-fan-out"
+
+
+def test_the_card_decides_the_session_mode() -> None:
+    from team import member_sessions_mode
+
+    assert member_sessions_mode("deployer", {}) == "single"
+    assert member_sessions_mode("git-manager", {}) == "single"
+    assert member_sessions_mode("developer", {}) == "per-brief"
+    assert member_sessions_mode("developer", {"sessions": "single"}) == "single"
+    assert member_sessions_mode("deployer", {"sessions": "per-brief"}) == "per-brief"
 
 
 def test_a_member_with_no_session_yet_is_a_fine_target(tmp_path: Path) -> None:
@@ -262,7 +289,7 @@ def test_a_member_with_no_session_yet_is_a_fine_target(tmp_path: Path) -> None:
     _agent(f, "a", "developer")
     _delegate(f, "a", "deployer", "deploy")
     code, r = _delegate(f, "mb-deployer", "tester", "verify the deploy")
-    assert code == 202 and r["conv"] == "mb-tester" and r["depth"] == 2
+    assert code == 202 and r["conv"].startswith("mb-tester") and r["depth"] == 2
 
 
 def test_depth_is_the_length_of_the_request_chain(tmp_path: Path) -> None:

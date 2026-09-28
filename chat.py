@@ -185,6 +185,12 @@ class ChatSessions:
                 current_turn["current_action"] = act() if callable(act) else None
             except Exception:  # noqa: BLE001
                 current_turn["current_action"] = None
+            # BT-20 — the one-line summary a reconnecting cockpit shows.
+            cnt = getattr(runner, "action_counts", None)
+            try:
+                current_turn["action_counts"] = cnt() if callable(cnt) else {}
+            except Exception:  # noqa: BLE001
+                current_turn["action_counts"] = {}
             current_turn["tool_secs"] = (
                 int(mono - open_tool_at) if open_tool and open_tool_at else None
             )
@@ -248,6 +254,23 @@ class ChatSessions:
                 f"### Message {i}/{n} — from {cls._merged_label(author)}\n\n{text}"
             )
         return "\n\n".join(parts)
+
+    def drop_pending(self, conv: str, predicate: Any) -> int:
+        """BT-19 — remove queued follow-up messages `predicate(author,
+        text)` selects, re-rendering what is left. Used when the request
+        an amendment was for has just closed: delivering it afterwards
+        started a whole "this batch is an echo" turn (acme 20:45)."""
+        with self._lock:
+            sess = self._s.get(conv)
+            if not sess:
+                return 0
+            msgs = list(sess.get("pending_msgs") or [])
+            kept = [m for m in msgs if not predicate(m[0], m[1])]
+            dropped = len(msgs) - len(kept)
+            if dropped:
+                sess["pending_msgs"] = kept
+                sess["pending"] = [self._render_merged(kept)] if kept else []
+            return dropped
 
     def queue(self, conv: str, text: str, author: str = "") -> int:
         with self._lock:

@@ -280,7 +280,6 @@ class BriefingPipeline:
             # be able to rely on whatever their member card says (cards are
             # operator prose and we never rewrite them). Injected by the
             # daemon so it reaches clusters seeded long before this rule.
-            self._section_system_role(),
             self._section_member(),
             self._section_team(),
             # BT-13 — what this agent has handed out that is still open, so an
@@ -699,25 +698,28 @@ class BriefingPipeline:
             pass
         return 3
 
-    def _section_run_to_completion(self) -> str:
-        """RUN-1 — how the operator's agent hands a whole plan to the queue.
-
-        acme, 2026-09-27: the operator told the Architect "run the project
-        end to end, don't stop" and it did one long turn, ended, and waited.
-        Continuous execution belongs to the Orchestrator — it runs the queue
-        and the daemon wakes it on every report — but nothing told this agent
-        it exists or how to start it. Only the operator's own conv (the
-        coordinator, or a conv at depth 0 bound to the Architect) gets this:
-        a worker must never launch a second pass.
-        """
+    def _is_operator_agent(self) -> bool:
+        """The project's one coordinator: `_onboarding_v1`, or a conv at
+        depth 0 bound to the Architect member. Never a worker."""
         if self._is_orchestrator():
-            return ""
+            return False
+        if self.conv == "_onboarding_v1":
+            return True
         pos = self._delegation_position()
-        if pos.get("depth"):
-            return ""
+        if pos.get("depth") or pos.get("parent"):
+            return False
         from team import ARCHITECT_IDS
 
-        if self.conv != "_onboarding_v1" and pos.get("member") not in ARCHITECT_IDS:
+        return pos.get("member") in ARCHITECT_IDS
+
+    def _section_run_to_completion(self) -> str:
+        """RUN-1 / BT-19 — the Architect runs the queue itself.
+
+        acme, 2026-09-28: a separate Orchestrator ran in parallel to the
+        Architect and both briefed the same developer. There is ONE
+        coordinator now: this agent delegates the queue's READY tasks to the
+        members, is woken by each report, and keeps going."""
+        if not self._is_operator_agent():
             return ""
         port = self.daemon_port
         if not port:
@@ -728,47 +730,33 @@ class BriefingPipeline:
         base = _daemon_base_url(port)
         cluster_id = getattr(self.cluster, "id", "") or ""
         return (
-            "## Running the plan to completion\n\n"
-            "When the operator asks you to execute the roadmap (or part of it) "
-            'end to end — *"hazlo todo"*, *"no pares"*, *"run it to the '
-            'end"* — do NOT try to do it inside your own turns: a turn ends, '
-            "and then everything waits for the operator. Hand it to the "
-            "**Orchestrator**, which runs the execution queue task by task and "
-            "is woken by the daemon every time one finishes, until the queue is "
-            "empty.\n\n"
-            "1. Make sure the roadmap says what to run: the initiatives to "
-            "execute are `active`/`next`, their tasks exist and `depends_on` "
-            "orders them. That part IS your job — fix it first if it is not so.\n"
-            f"2. `POST {base}/roadmap/run` with headers `Authorization: Bearer "
-            "<token from .meshkore/credentials/portal-token>` and "
-            f"`X-MeshKore-Project: {cluster_id}`. Body:\n\n"
-            '```json\n{"from_conv":"' + self.conv + '"}\n```\n\n'
-            'Add `"initiatives": ["<id>", …]` to run only those, in that '
-            "order; without it the daemon runs the current queue, or every "
-            "active/next initiative in roadmap order. The Orchestrator inherits "
-            "your code client. `202 {conv}` = started; `200 {already_running}` "
-            "= it was running and picks up the new queue on its next wake; "
-            "`409` = nothing is active/next.\n"
-            "3. Tell the operator in one line that the Orchestrator is running "
-            "and which conv it is, then END YOUR TURN. It consults you "
-            "(`[architect-consult]`) when a decision is yours.\n\n"
-            "The pass is YOUR child: the `202` carries a `request_id`, the "
-            "Orchestrator hangs under you in the rail, and the daemon wakes YOU "
-            "with its reports — a `progress update` each time an initiative "
-            "closes, and a final one at the end of the pass or when it is "
-            'blocked on the operator. So never tell the operator "it will '
-            'notify you" or "you\'ll see it in its chat": you are the one who '
-            "tells them. On each wake, relay it in ONE sentence (a progress "
-            "update needs nothing else — end your turn); on the final report, "
-            "summarise the pass and bring up any decision it is waiting on. If the "
-            "operator changes the scope of something the pass is running, "
-            "`amend` the pass (its request is in `## In flight`) — do not wait "
-            "for its report."
+            "## Running the queue\n\n"
+            "You are the project's only coordinator. When the operator says run "
+            'it end to end — *"hazlo todo"*, *"no pares"*, the Run queue button '
+            "— you run the `## Execution queue` yourself:\n\n"
+            "1. The roadmap must say what to run (initiatives `active`/`next`, "
+            "tasks with `depends_on`). Fix that first if it does not. To stage a "
+            f"different set: `POST {base}/roadmap/queue` "
+            '`{"initiatives":["<id>",…]}` (headers `Authorization: Bearer <token '
+            "from .meshkore/credentials/portal-token>`, `X-MeshKore-Project: "
+            f"{cluster_id}`).\n"
+            "2. Delegate EVERY `READY NOW` task at once, each to the member that "
+            "fits (`## Your team`): each brief gets its own session and they run "
+            "in parallel, up to your fan-out cap. Group tasks into one brief only "
+            "when they touch the same files.\n"
+            "3. END YOUR TURN. Each report wakes you: apply it (task done / "
+            "blocked), re-read the queue — a finished task can make an earlier one "
+            "ready — and delegate what is ready now. A progress update needs one "
+            "sentence to the operator, nothing else.\n"
+            "4. Stop only when nothing is ready and nothing is in flight (then "
+            "summarise the pass: shipped / blocked / decisions), or when a "
+            "decision is genuinely the operator's. Never stop just because a turn "
+            "is long."
         )
 
     def _in_flight_requests(self) -> List[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
         """(child conv, its sidecar, request) for every open request THIS
-        conv handed out — member briefs and an Orchestrator pass alike."""
+        conv handed out."""
         try:
             all_meta = (
                 json.loads((self.paths.runtime / "conv_meta.json").read_text() or "{}")
@@ -802,10 +790,6 @@ class BriefingPipeline:
             who = f"`{conv}`" + (
                 f" ({meta.get('member')})" if meta.get("member") else ""
             )
-            if _agent_type_normalised(
-                meta.get("agent_type")
-            ) == "roadmap-architect" or conv.startswith("roadmap-architect-"):
-                who += " — the Orchestrator pass"
             task = r.get("task_id") or ""
             inits = r.get("initiatives") or []
             scope = (
@@ -823,16 +807,9 @@ class BriefingPipeline:
             + "\n".join(rows)
             + "\n\nIf the scope of any of these changes, `amend` it (`## Your team`) "
             "— the child gets it at its next step and passes it down to whatever it "
-            "delegated in turn (the Orchestrator amends its workers)."
+            "delegated in turn."
         )
-        pos = self._delegation_position()
-        from team import ARCHITECT_IDS
-
-        operator_agent = (not self._is_orchestrator()) and (
-            self.conv == "_onboarding_v1"
-            or (not pos.get("depth") and pos.get("member") in ARCHITECT_IDS)
-        )
-        if operator_agent:
+        if self._is_operator_agent():
             body += (
                 "\n\n**Before you answer, check the operator's message(s) against "
                 "this list.** If several arrived while you were working they reach "
@@ -840,8 +817,7 @@ class BriefingPipeline:
                 "requirement, not only the last. For each message that changes the "
                 "scope of something above (narrows it, widens it, changes a number, "
                 "a target, a constraint):\n"
-                "1. `amend` that request FIRST — the Orchestrator pass included; it "
-                "passes the change to the worker that holds that task;\n"
+                "1. `amend` that request FIRST;\n"
                 "2. update the task file's spec so the roadmap says the new scope;\n"
                 "3. THEN answer, saying in one line what you amended."
             )
@@ -978,13 +954,13 @@ class BriefingPipeline:
             "TURN.** Do not poll, do not sleep: when that member reports, the "
             "daemon posts a `[delegate-wake]` turn to you naming your request "
             "id, and you pick up from there.\n\n"
-            "**A member is ONE session, not one per errand.** Your brief goes "
-            "to the session that member already has — the same one every other "
-            "agent hands that role to. That is deliberate: it is how three "
-            "frontend changes become one deploy instead of three agents racing "
-            "in the same working tree. If it is mid-turn your brief merges "
-            "into its next one, so it sees the whole batch; `reused: true` "
-            "says it was already busy.\n\n"
+            "**Each brief gets its own session, so independent briefs run in "
+            "parallel** — hand out every one that is ready. The exception is "
+            "members whose card says `sessions: single` (by default the git and "
+            "deploy members): they keep ONE session that batches every brief, so "
+            "three frontend changes become one deploy; `reused: true` says your "
+            "brief joined it. A brief that names several tasks reports each one "
+            "as it closes — you are woken with a progress update.\n\n"
             f"Fan-out is capped per requester and at depth {pos['max_depth']}: "
             "a 409/429 tells you why — do that part yourself.\n\n"
             "#### `amend` — change a brief that is already in flight\n\n"
@@ -1045,23 +1021,6 @@ class BriefingPipeline:
         return self._held_requests_block() + self._child_duties_body()
 
     def _child_duties_body(self) -> str:
-        if self._is_orchestrator():
-            # BT-10 — a pass is many turns. The generic rule ("the last line
-            # of your final reply is a report; omit `for` and every request
-            # closes") would have it close its parent's request on the first
-            # turn it ends to wait for a worker.
-            return (
-                "### What you owe your parent\n\n"
-                "An agent started this pass and holds an open request on it "
-                "(named in your first message). Report to it ONLY at two "
-                'moments, as the LAST line of that turn: `status:"progress"` + a '
-                "one-sentence `summary` when an initiative closes (the request "
-                "stays open), and the final `done|blocked|partial` report at "
-                "the end of the pass or when you are blocked on an operator "
-                "decision (it closes the request). A turn that ends while your "
-                "workers run carries no report. Summaries only — never per-child "
-                "detail. Your commit trailers add `Parent: <that agent>`."
-            )
         return "### What you owe your parent\n\n" + "\n".join(
             [
                 "1. **Anchor**: you inherit your parent's `(initiative, task)` — it is stated in your brief. "
@@ -1146,66 +1105,6 @@ class BriefingPipeline:
             return True
         return self.agent_type == "roadmap-architect"
 
-    def _roster_has_orchestrator(self) -> bool:
-        """GA-6 — is there a member on this roster whose job is the queue?"""
-        try:
-            from team import ORCHESTRATOR_IDS, TeamStore, resolve_system_member
-
-            return bool(resolve_system_member(TeamStore(self.paths), ORCHESTRATOR_IDS))
-        except Exception:  # noqa: BLE001 — never break a briefing
-            return False
-
-    def _section_system_role(self) -> str:
-        """ORC3/GA-2 — the Architect's boundary, stated by the daemon.
-
-        Member cards are operator prose and the daemon must never rewrite
-        them, so the one rule the product depends on — the Architect plans
-        and does not write product code — is injected rather than authored.
-        That way it holds on clusters seeded long before the rule, and on a
-        card the operator has rephrased.
-
-        GA-2 — keyed on the bound MEMBER, not on the coordinator conv id
-        and not on an agent_type. The operator can open a second session,
-        rename the member, or delete it entirely; all three used to give
-        different answers.
-
-        GA-6 — and it is announced only when the split it describes EXISTS
-        on this roster. Unconditional was safe while every project was
-        seeded with an Orchestrator; a project whose roster is one agent
-        has nobody to dispatch to, so "you do not write product code, hand
-        it to the Orchestrator" leaves it unable to do anything at all —
-        directly under a card saying the plan and the build are both its
-        job. A boundary that contradicts the card is worse than no
-        boundary. Bring an Orchestrator back and this re-arms itself."""
-        from team import is_architect_id
-
-        if not is_architect_id(self.bound_member()):
-            return ""
-        if not self._roster_has_orchestrator():
-            return ""
-        return (
-            "## You are a SYSTEM agent — the Architect\n\n"
-            "This cluster has two system agents and you are one of them. "
-            "Your half is **the project**: its context, its roadmap, its "
-            "priorities and what the plan means. The other half — running "
-            "the plan — belongs to the **Orchestrator**.\n\n"
-            "- You own `.meshkore/context/` and `.meshkore/roadmap/`: "
-            "initiatives, tasks, their order and their dependencies. "
-            "Writing and re-ordering them IS your work.\n"
-            "- **You do not write product code.** Not a fix, not a "
-            "one-liner. Code changes are tasks, and tasks are executed by "
-            "team members through the Orchestrator, so that every change "
-            "arrives with a task, an owner, a commit and a trail. You may "
-            "read anything in the repository — reading is how you keep the "
-            "plan honest.\n"
-            "- You do not dispatch workers yourself when a queue exists: "
-            "you stage the work and let the Orchestrator run it. Hand-offs "
-            "for one-off investigations are fine.\n\n"
-            "When the operator asks you for code, the answer is a task on "
-            "the roadmap plus (if they want it now) a hand-off — never a "
-            "patch typed by you."
-        )
-
     # ── ORC1/ORC3: what the Orchestrator executes against ─────────────
     #
     # Both sections are for the member `orchestrator` only. Every other
@@ -1262,7 +1161,8 @@ class BriefingPipeline:
         return "ready", []
 
     def _section_execution_queue(self) -> str:
-        if not self._is_orchestrator():
+        coordinator = self._is_operator_agent()
+        if not (self._is_orchestrator() or coordinator):
             return ""
         daemon = getattr(self, "daemon", None)
         if daemon is None:
@@ -1290,6 +1190,8 @@ class BriefingPipeline:
             "what you remember saying earlier."
         )
         if not queued:
+            if coordinator:
+                return ""  # nothing staged: no section, no noise
             return (
                 head + "\n\n**The queue is empty.** Nothing is staged. Do not invent "
                 "a scope from the roadmap: say the queue is empty, name the "
@@ -1375,9 +1277,13 @@ class BriefingPipeline:
             "shipping before the thing being shipped works, a gate that says "
             "NO-GO — say so in ONE line, name the swap you would make, and "
             "keep going with what is ready. The operator owns the order.\n"
-            "- You do not add, split or rewrite roadmap items. If work is "
-            "missing, name it and let the Architect put it on the roadmap.\n"
-            f"- Right now: **{ready_total} task(s) are dispatchable** across "
+            + (
+                "- If work is missing, put it on the roadmap first, then delegate it.\n"
+                if coordinator
+                else "- You do not add, split or rewrite roadmap items. If work is "
+                "missing, name it and let the Architect put it on the roadmap.\n"
+            )
+            + f"- Right now: **{ready_total} task(s) are dispatchable** across "
             f"{len(queued)} queued initiative(s)."
         )
         return head + "\n\n" + "\n".join(lines) + "\n\n" + rule

@@ -107,9 +107,12 @@ def test_migration_drops_every_legacy_key_and_keeps_the_real_ones(
         "model",
         "effort",
         "context",
+        # BT-19 — the deploy member keeps one batching session, stamped.
+        "sessions",
         "created",
         "updated",
     }
+    assert fm["sessions"] == "single"
     assert fm["title"] == "Deployer"  # from `name`
     assert fm["model"] == "sonnet"
     for gone in T.LEGACY_FIELDS:

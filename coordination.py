@@ -5,11 +5,17 @@ still resolves on the combined instance -> byte-identical."""
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Dict, List, Optional, Tuple
 
 from fsatomic import atomic_write_json
 from prompts import _agent_type_normalised, _fmt_request_amendments
 from utils import _iso_now, _log
+
+
+#: BT-19 — a task id as briefs write it: `#ONB1`, `DASH3`, `SEL-2`.
+_TASK_REF_RE = re.compile(r"#?\b([A-Z]{2,}[A-Z0-9]*-?[0-9]+[a-z]?)\b")
 
 
 def _brief_first_line(brief: str) -> str:
@@ -326,13 +332,27 @@ class CoordinationMixin:
         candidates.sort(key=lambda c: (c[1], c[0]), reverse=True)
         return candidates[0][0]
 
-    def _new_member_session_name(self, member: str, all_meta: Dict[str, Any]) -> str:
+    def _member_sessions_mode(self, member: str) -> str:
+        """`single` or `per-brief`, from the member card (BT-19)."""
+        try:
+            from team import member_sessions_mode
+
+            fm = (self.team_store.team_get(member) or {}).get("frontmatter") or {}
+            return member_sessions_mode(member, fm)
+        except Exception:  # noqa: BLE001 — no card readable: the default
+            from team import member_sessions_mode
+
+            return member_sessions_mode(member, {})
+
+    def _new_member_session_name(
+        self, member: str, all_meta: Dict[str, Any], suffixed: bool = False
+    ) -> str:
         """`mb-<member>`, unless that name is already taken by an ARCHIVED
         session — reusing it would dispatch into the operator's history and
         silently resurrect a closed thread. We never delete convs, so the
         suffix is how a member gets a second life."""
         base = f"mb-{member}"
-        if base not in all_meta:
+        if base not in all_meta and not suffixed:
             return base
         import secrets
 
@@ -436,8 +456,16 @@ class CoordinationMixin:
             f"{parent_member}@{parent_conv}" if parent_member else parent_conv
         )
 
-        existing = self._member_session_conv(member)
-        conv = existing or self._new_member_session_name(member, all_meta)
+        # BT-19 — a member works on each brief in its OWN session (parallel,
+        # bounded by the fan-out cap below) unless its card says
+        # `sessions: single` — git-manager and deployer, where one session
+        # batching every brief is the point (HD-12: three frontend changes,
+        # one deploy).
+        single = self._member_sessions_mode(member) == "single"
+        existing = self._member_session_conv(member) if single else None
+        conv = existing or self._new_member_session_name(
+            member, all_meta, suffixed=not single
+        )
 
         # ── guards, computed on the REQUEST's lineage ──────────────────
         chain = self._delegation_chain(parent_conv)
@@ -532,9 +560,24 @@ class CoordinationMixin:
                 "`for`. That judgement is the reason you are a session and not a "
                 "queue.\n\n"
             )
+        # BT-19 — a brief that names several tasks reports each one as it
+        # closes. A ⟦report⟧ is read only at the END of a turn, so mid-turn
+        # progress goes over HTTP; the parent is woken without the request
+        # closing. acme: a four-task brief said nothing for 45 minutes.
+        tasks_named = sorted(set(_TASK_REF_RE.findall(brief)))
+        progress_line = (
+            f"This brief names {len(tasks_named)} tasks. Each time ONE of them is done "
+            "(committed or handed to git-manager), tell the requester right away — "
+            "don't wait for the end: `POST /chat/progress` (same host and headers "
+            f'as `/chat/delegate` in `## Your team`) with `{{"conv":"<your conv id>",'
+            f'"for":["{request_id}"],"summary":"<one sentence: which task, what now '
+            'works>"}`. Then keep going; the final ⟦report⟧ still closes the request.\n\n'
+            if len(tasks_named) >= 2
+            else ""
+        )
         text = (
             f"[delegated by `{parent_label}` · request `{request_id}`]\n\n{brief}\n\n"
-            f"{batch_line}{anchor_line}"
+            f"{batch_line}{anchor_line}{progress_line}"
             f"Commit trailers for this work: `Agent: {member}`, `Model:`, `MeshKore:`, "
             f"`Parent: {parent_label}`.\n\n"
             "When you have answered a request, end your final reply with the ⟦report⟧ "
@@ -590,6 +633,44 @@ class CoordinationMixin:
             "initiative_id": initiative_id or None,
             "task_id": task_id or None,
             **({"queued": True} if resp.get("queued") else {}),
+        }
+
+    def chat_progress(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        """BT-19 — `POST /chat/progress {conv, summary, for?}`: a member
+        tells whoever asked that one part of its brief is done, mid-turn.
+        Same effect as a `status:"progress"` ⟦report⟧ (the parent is woken,
+        the request stays open), but it does not have to end a turn."""
+        if not isinstance(body, dict):
+            return 400, {"error": "JSON object body required"}
+        conv = str(body.get("conv") or body.get("child_conv") or "").strip()
+        summary = " ".join(str(body.get("summary") or body.get("text") or "").split())
+        missing = [k for k, v in (("conv", conv), ("summary", summary)) if not v]
+        if missing:
+            return 400, {"error": "progress-missing-fields", "missing": missing}
+        pending = self._delegation_requests(conv)
+        if not pending:
+            return 409, {
+                "error": "no-open-requests",
+                "conv": conv,
+                "hint": "nobody is waiting on this conv — there is no one to tell.",
+            }
+        named = body.get("for") or (
+            [body["request_id"]] if body.get("request_id") else []
+        )
+        named = [str(x) for x in named] if isinstance(named, list) else []
+        report = {"status": "progress", "summary": summary[:300], "for": named}
+        self._wake_on_progress(
+            child_conv=conv,
+            child_agent_id=None,
+            child_final_text="",
+            child_report=report,
+            pending=pending,
+        )
+        ids = [r.get("id") for r in pending if not named or str(r.get("id")) in named]
+        return 200, {
+            "ok": True,
+            "conv": conv,
+            "request_ids": ids or [r.get("id") for r in pending],
         }
 
     def chat_amend(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

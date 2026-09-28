@@ -1,3 +1,13 @@
+## py-1.42.0 — 2026-09-29 — One coordinator: the Architect runs the queue; members work in parallel
+
+Operator, on ACME: *"un agente le encarga algo a otro, el otro se para y el primero se queda pensando y no hay dinamismo"* → *"limpia, simplifica, y asegura que a partir de ahora todos los proyectos parten del arquitect principal en la orquestración"*.
+
+- **The Orchestrator is retired (BT-19).** `/roadmap/run` (and the cockpit's Run) stages the queue and hands it to the project's Architect, which delegates straight to members; it gets the `## Execution queue` section and a short `## Running the queue`. A turn aimed at a new `roadmap-architect-*` conv is routed to the Architect. The sweep archives idle `roadmap-architect-*` convs and re-parents any open request whose parent is archived to the Architect, with one `[inherited work]` message.
+- **Parallel members.** Card key `sessions: single|per-brief` (default per-brief; `git-manager` and `deployer` single). A per-brief member gets a fresh session per brief, capped by `wave_cap` per parent, closed when it answers.
+- **Progress per task.** `POST /chat/progress {conv, summary, for?}` wakes the parent without closing the request; briefs naming several tasks ask for it after each one.
+- **You can see what a member is doing (BT-20).** Every tool call pushes a `conv.progress` frame at once (not only on the 30 s tick) carrying `action_counts` — the turn's tool calls by name, which the cockpit turns into one summary line; `current_turn` has it too. A `Bash` with a description is shown by its description, not the script path. Feature `chat.action-counts.v1`.
+- **No echoes.** Amendments still queued for a request that closes are dropped before the follow-up turn; a `success` report without a commit (git-manager teams) no longer reads as "✗ no-commit".
+
 ## py-1.41.0 — 2026-09-28 — Nothing the operator says gets lost; delegation shows in the parent's thread
 
 Operator, on ACME: *"parece que hay algo en cola que no entra"* and *"cada agente, en el momento en que deriva tareas a otros agentes, deben aparecer unas cajitas… y irme relatando sus pequeños resúmenes"*.

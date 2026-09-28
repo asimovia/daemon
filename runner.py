@@ -183,6 +183,9 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         self._open_tool_target: Optional[str] = None
         self._open_tool_since: Optional[str] = None
         self._last_action_target: Optional[str] = None
+        # BT-20 — tool calls of this turn by tool name, so the cockpit can
+        # say in one line what the turn has done so far.
+        self._action_counts: Dict[str, int] = {}
         # Set by ChatSessionReaper before it cancels, so the reader loop
         # does not ALSO post its "exited with code 143" notice: one kill
         # must produce one message, not two (observed 2026-09-23, jev-

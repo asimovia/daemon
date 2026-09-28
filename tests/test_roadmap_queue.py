@@ -188,3 +188,16 @@ def test_only_the_orchestrator_gets_the_queue(tmp_path: Path) -> None:
     bp.agent_type = "custom"
     assert bp._section_execution_queue() == ""
     assert bp._section_orchestrator_team() == ""
+
+
+def test_the_architect_gets_the_queue_when_one_is_staged(tmp_path: Path) -> None:
+    """BT-19 — the Architect runs the queue now, so it sees it."""
+    d = _Daemon(tmp_path, _snap())
+    bp = _pipeline(tmp_path, d)
+    bp.agent_type = "custom"
+    bp.conv = "_onboarding_v1"
+    assert bp._section_execution_queue() == ""  # nothing staged: no noise
+    d.roadmap_queue_set_http({"initiatives": ["data-training"]})
+    out = bp._section_execution_queue()
+    assert "READY NOW → `T-halt-contam`" in out
+    assert "put it on the roadmap first" in out

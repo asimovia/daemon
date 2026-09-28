@@ -121,6 +121,16 @@ def _runner_action(runner: Any) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _runner_counts(runner: Any) -> Dict[str, int]:
+    """BT-20 — the runner's tool calls by name, tolerant of test doubles."""
+    fn = getattr(runner, "action_counts", None)
+    try:
+        out = fn() if callable(fn) else {}
+        return out if isinstance(out, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _reaper_preview(text: str, cap: int) -> str:
     """One line, at most `cap` chars — for naming a message in a notice."""
     one = " ".join((text or "").split())
@@ -258,6 +268,7 @@ class ChatSessionReaper(ProjectSweeper):
                     # BT-16 — {tool, target, since}: what the open tool call
                     # is working on (file / command head / URL, ≤80 chars).
                     "current_action": _runner_action(runner),
+                    "action_counts": _runner_counts(runner),
                     "tool_calls": int(getattr(runner, "tool_calls_count", 0) or 0),
                     "deltas": int(getattr(runner, "deltas_seen", 0) or 0),
                 }
