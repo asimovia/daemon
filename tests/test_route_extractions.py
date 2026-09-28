@@ -68,7 +68,7 @@ class _Manager:
         self.calls.append(("list", cid))
         return [{"id": "q1"}]
 
-    def enqueue(self, cid, text):
+    def enqueue(self, cid, text, attachments=None):
         if text == "boom":
             raise ValueError("queue full")
         return {"id": "q2", "text": text}

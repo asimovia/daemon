@@ -173,7 +173,10 @@ def route_post(self, daemon):  # noqa: N802
     # The matching DELETE (remove) is handled in do_DELETE below.
     if p.startswith("/chat/conv/"):
         queued = queue_route_post(
-            daemon.chat_queue_manager, p[len("/chat/conv/") :], self._read_json_body()
+            daemon.chat_queue_manager,
+            p[len("/chat/conv/") :],
+            self._read_json_body(),
+            upload_store=getattr(daemon, "upload_store", None),
         )
         if queued is not None:
             return self._json(*queued)

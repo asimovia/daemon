@@ -168,6 +168,19 @@ class UploadStore:
             )
         return out
 
+    def local_paths(self, attachments: Optional[List[Dict[str, Any]]]) -> List[str]:
+        """ATT1 — absolute paths of saved attachments (manifest `url`s)."""
+        out: List[str] = []
+        for a in attachments or []:
+            url = str((a or {}).get("url") or "")
+            parts = url.split("/")
+            if len(parts) < 2:
+                continue
+            p = self.serve_path(parts[-2], parts[-1])
+            if p is not None:
+                out.append(str(p))
+        return out
+
     def serve_path(self, bucket: str, filename: str) -> Optional[Path]:
         """Resolve `<uploads>/<bucket>/<filename>` if it's safe to
         serve. Returns None on traversal attempts or missing file."""
@@ -238,4 +251,22 @@ def content_type_for(path: Path) -> str:
     """MIME type for a served upload, by extension; octet-stream otherwise."""
     return IMAGE_CONTENT_TYPES.get(
         path.suffix.lower().lstrip("."), "application/octet-stream"
+    )
+
+
+def prompt_with_attachments(text: str, paths: List[str]) -> str:
+    """ATT1 — the text the AGENT receives for a message with images.
+
+    Images were saved and shown in the thread but never reached the
+    model: the turn got only the text (acme, 2026-09-29 — "revisa las
+    imágenes" answered without looking). Every engine can read a file,
+    so the prompt names each image's path and asks for it to be opened.
+    The thread keeps showing the operator's own text."""
+    if not paths:
+        return text
+    lines = "\n".join(f"- {p}" for p in paths)
+    return (
+        f"{text}\n\n[The operator attached {len(paths)} image"
+        f"{'' if len(paths) == 1 else 's'} to this message. Open each one"
+        f" with your file-reading tool before answering:\n{lines}]"
     )

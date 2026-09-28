@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from prompts import _agent_type_normalised
 from team import ARCHITECT_IDS, resolve_system_member
 from teamsvc import COORDINATOR_CONV
+from uploads import prompt_with_attachments
 from utils import _debug_emit, _iso_now, _log
 
 
@@ -292,6 +293,10 @@ class ChatMixin:
                 attachments = []
         # 1) Emit + persist the user event right away.
         self._persist_user_event(conv, text, author=author, attachments=attachments)
+        # ATT1 — the agent gets the image paths; the thread keeps the text.
+        text = prompt_with_attachments(
+            text, self.upload_store.local_paths(attachments) if attachments else []
+        )
         # 2) Queue if a turn is already running for this conv.
         if self.chat_sessions.has(conv):
             pending = self.chat_sessions.queue(conv, text, author=author)

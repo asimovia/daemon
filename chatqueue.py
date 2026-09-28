@@ -116,10 +116,24 @@ class ChatQueueManager:
                     out.append(conv)
         return out
 
-    def enqueue(self, conv: str, text: str) -> Dict[str, Any]:
+    def enqueue(
+        self,
+        conv: str,
+        text: str,
+        attachments: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """ATT1 — `attachments` is the upload manifest (already saved under
+        `.meshkore/uploads/`); it travels with the item and is handed to
+        the turn when the queue flushes."""
         text = (text or "").strip()
-        if not text:
+        if not text and not attachments:
             raise ValueError("text required")
+        if not text:
+            text = (
+                "(see attached image)"
+                if len(attachments or []) == 1
+                else "(see attached images)"
+            )
         with self._lock:
             items = self._read(conv)
             item = {
@@ -129,6 +143,8 @@ class ChatQueueManager:
                 "created_at": _iso_now(),
                 "updated_at": _iso_now(),
             }
+            if attachments:
+                item["attachments"] = list(attachments)
             items.append(item)
             self._write(conv, items)
         self._broadcast("queue.item.added", conv, item)
@@ -226,8 +242,11 @@ def queue_route_get(manager: ChatQueueManager, rest: str):
     return 200, {"conv": cid, "items": manager.list(cid), "generated_at": _iso_now()}
 
 
-def queue_route_post(manager: ChatQueueManager, rest: str, body: Any):
-    """`POST /chat/conv/<id>/queue` (enqueue) and
+def queue_route_post(
+    manager: ChatQueueManager, rest: str, body: Any, upload_store: Any = None
+):
+    """`POST /chat/conv/<id>/queue` (enqueue, `{text, images?}` — images
+    like `/chat/dispatch`) and
     `POST /chat/conv/<id>/queue/<item>/{edit,move,promote}`."""
     body = body if isinstance(body, dict) else {}
     if rest.endswith("/queue"):
@@ -235,10 +254,24 @@ def queue_route_post(manager: ChatQueueManager, rest: str, body: Any):
         if not cid:
             return 400, {"error": "conv id required"}
         text = str(body.get("text") or "").strip()
-        if not text:
+        images = body.get("images") if isinstance(body.get("images"), list) else []
+        if not text and not images:
             return 400, {"error": "text required"}
+        attachments: List[Dict[str, Any]] = []
+        if images and upload_store is not None:
+            try:
+                attachments = upload_store.save_dispatch(
+                    conv=cid, images=images, ts_iso=_iso_now()
+                )
+            except Exception as e:  # noqa: BLE001 — never lose the text
+                _log(f"queue: saving attachments failed for {cid}: {e}")
+        if not text and not attachments:
+            return 400, {"error": "attachments could not be saved"}
         try:
-            return 200, {"conv": cid, "item": manager.enqueue(cid, text)}
+            return 200, {
+                "conv": cid,
+                "item": manager.enqueue(cid, text, attachments=attachments),
+            }
         except ValueError as e:
             return 400, {"error": str(e)}
     if "/queue/" not in rest:

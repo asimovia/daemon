@@ -1,3 +1,10 @@
+## py-1.42.1 — 2026-09-29 — Images reach the agent; a queued message keeps its images
+
+Operator, on ACME: an image attached to a scheduled (queued) message was gone from the queue — and, looking closer, images never reached the agent at all.
+
+- **Images reach the agent (ATT1).** `/chat/dispatch` saved images under `.meshkore/uploads/` and showed them in the thread, but the turn got only the text: "revisa las imágenes" was answered without looking. The agent's prompt now lists each image's local path and asks it to open them; the thread still shows the operator's own text.
+- **Queued messages keep their images.** `POST /chat/conv/<id>/queue` accepts `images` (same shape as dispatch), saves them and stores the manifest on the item as `attachments`; when the queue flushes, the message lands on the wall with its thumbnails and the agent gets the paths. An image-only queued message is valid. Feature `chat.queue-attachments.v1`.
+
 ## py-1.42.0 — 2026-09-29 — One coordinator: the Architect runs the queue; members work in parallel
 
 Operator, on ACME: *"un agente le encarga algo a otro, el otro se para y el primero se queda pensando y no hay dinamismo"* → *"limpia, simplifica, y asegura que a partir de ahora todos los proyectos parten del arquitect principal en la orquestración"*.

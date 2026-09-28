@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from prompts import _agent_type_from_conv_slug
 from runner import ChatRunner
+from uploads import prompt_with_attachments
 from utils import _append_timeline, _debug_emit, _log
 
 
@@ -394,7 +395,14 @@ class ChatSpawnMixin:
             # response. pop_head already broadcast queue.item.sent (cockpit
             # drops it from the queue strip); this is what makes it a real
             # user bubble. `head` has no stored author → defaults to self.identity.
-            self._persist_user_event(conv, text)
+            # ATT1 — a queued message keeps its images: shown on the wall,
+            # and their paths handed to the agent.
+            attachments = head.get("attachments") or None
+            self._persist_user_event(conv, text, attachments=attachments)
+            if attachments:
+                text = prompt_with_attachments(
+                    text, self.upload_store.local_paths(attachments)
+                )
             self._spawn_chat_turn(
                 conv,
                 text,
