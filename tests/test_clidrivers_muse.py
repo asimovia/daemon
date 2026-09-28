@@ -376,3 +376,53 @@ def test_status_events_give_a_long_turn_a_pulse():
         )
         == []
     )
+
+
+def test_tool_result_carries_what_ran_obs1():
+    """OBS-1 — Muse reports a tool's arguments only in its result. The line
+    below is a real `muse exec --json` tool.result (2026-09-28, trimmed)."""
+    text = json.dumps(
+        {
+            "chunk_id": "exec-1-1",
+            "command": "echo hola-meshkore",
+            "description": "Run echo test command",
+            "exit_code": 0,
+            "terminal_status": "completed",
+            "output": "hola-meshkore\n",
+            "truncated": False,
+        },
+        indent=2,
+    )
+    line = json.dumps(
+        {
+            "payload_type": "tool.result",
+            "payload": {
+                "kind": "tool_result",
+                "call_id": "call_x",
+                "text": text,
+                "correlation_facts": {"outcome": "success"},
+            },
+        }
+    )
+    [ev] = MuseDriver().parse_stream_line(line)
+    assert isinstance(ev, ToolResult) and ev.ok is True
+    assert ev.detail == {
+        "command": "echo hola-meshkore",
+        "exit_code": 0,
+        "status": "completed",
+        "output_tail": "hola-meshkore\n",
+    }
+
+
+def test_tool_result_without_json_text_has_no_detail():
+    line = json.dumps(
+        {
+            "payload_type": "tool.result",
+            "payload": {
+                "text": "plain words",
+                "correlation_facts": {"outcome": "error"},
+            },
+        }
+    )
+    [ev] = MuseDriver().parse_stream_line(line)
+    assert ev.ok is False and ev.detail is None

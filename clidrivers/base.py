@@ -35,6 +35,10 @@ class ToolUse:
 @dataclass
 class ToolResult:
     ok: bool
+    #: OBS-1 — what ran and how it ended, when the CLI reports it after the
+    #: fact (`command`, `exit_code`, `status`, `output_tail`). Persisted on
+    #: the timeline's `tool.result` so a stuck loop can be read back.
+    detail: Optional[Dict[str, Any]] = None
 
 
 @dataclass

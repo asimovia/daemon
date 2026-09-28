@@ -1,3 +1,10 @@
+## py-1.38.7 — 2026-09-28 — A backticked commit counts; Muse turns show what they ran
+
+Operator, the morning after ACME's first night-long Orchestrator pass: *"debía llevar trabajando 12 horas… consulta la observabilidad a ver qué ha pasado"*. It had worked all night — 15 tasks, each committed and pushed — but two things made that hard to see.
+
+- **Every task came back "✗ no-commit".** Agents write the sha in backticks ("shipped in commit `32ac6cd`") and the commit pattern (`commit[:\s]+<sha>`) never matched it, so each wake told the Orchestrator the child had not shipped and each cost a turn to overrule. The pattern now accepts a quote or backtick around the sha and the plural "commits"; the sha is still verified with `git cat-file`.
+- **Muse tool calls had no arguments on the timeline.** Muse reports a tool's arguments only in its result; the driver now keeps `command` / `exit_code` / `status` / the last 400 chars of output on `tool.result.detail`. A loop of 300-second `bash` timeouts can now be read back command by command.
+
 ## py-1.38.6 — 2026-09-27 — "Run it to the end" reaches the Orchestrator; a pinned engine travels
 
 Operator, on ACME: *"le he dicho que ejecute el proyecto de principio a fin y se para cada dos por tres… se supone que el orquestador coge las tareas por orden y las ejecuta hasta que termine"*.

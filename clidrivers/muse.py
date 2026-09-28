@@ -21,6 +21,37 @@ from typing import Any, Dict, List, Optional
 from .base import ClientDriver, Final, TextDelta, ToolResult, ToolUse
 
 
+def _tool_detail(text: Any) -> Optional[Dict[str, Any]]:
+    """OBS-1 — Muse never reports a tool's arguments up front, only in its
+    result: `{"command", "exit_code", "terminal_status", "output", ...}` as
+    JSON text. Keep the part a person debugging a stuck turn needs — which
+    command, how it ended, the last lines — and nothing bulky. acme,
+    2026-09-28: 35 minutes of 300-second `bash` calls with no way to see
+    which command kept timing out."""
+    if not isinstance(text, str) or not text.lstrip().startswith("{"):
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    out: Dict[str, Any] = {}
+    for key in ("command", "path", "file_path", "pattern", "url"):
+        v = data.get(key)
+        if isinstance(v, str) and v:
+            out[key] = v[:500]
+    if "exit_code" in data:
+        out["exit_code"] = data.get("exit_code")
+    status = data.get("terminal_status") or data.get("status")
+    if isinstance(status, str):
+        out["status"] = status
+    output = data.get("output")
+    if isinstance(output, str) and output.strip():
+        out["output_tail"] = output[-400:]
+    return out or None
+
+
 class MuseDriver(ClientDriver):
     prompt_file_stdin = True
     id = "muse"
@@ -206,7 +237,12 @@ class MuseDriver(ClientDriver):
         if kind == "tool.result":
             facts = payload.get("correlation_facts")
             if isinstance(facts, dict):
-                return [ToolResult(ok=facts.get("outcome") == "success")]
+                return [
+                    ToolResult(
+                        ok=facts.get("outcome") == "success",
+                        detail=_tool_detail(payload.get("text")),
+                    )
+                ]
         if kind == "run.output.delta":
             text = payload.get("text")
             return [TextDelta(text)] if isinstance(text, str) and text else []

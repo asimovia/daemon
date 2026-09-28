@@ -129,6 +129,11 @@ class RunnerLoopMixin:
                                 "conv": self.conv,
                                 "stream_id": self.stream_id,
                                 "ok": ev.ok,
+                                **(
+                                    {"detail": ev.detail}
+                                    if getattr(ev, "detail", None)
+                                    else {}
+                                ),
                             },
                         )
                     )

@@ -470,7 +470,12 @@ class Daemon(
     # message so the architect can't pretend it doesn't know.
     # Reset on Daemon restart — Run All sessions are bounded.
     _COMMIT_PATTERNS = (
-        re.compile(r"\bcommit[:\s]+([0-9a-f]{6,40})\b", re.IGNORECASE),
+        # 2026-09-28 (acme) — agents write the sha in backticks: "shipped
+        # in commit `32ac6cd`". The old `commit[:\s]+<sha>` never matched
+        # that, so all 15 tasks of a night-long Orchestrator pass came back
+        # "no-commit" and each cost a turn to overrule. Allow a quote or a
+        # backtick around the sha, and the plural.
+        re.compile(r"\bcommits?[:\s]+[`'\"]?([0-9a-f]{6,40})\b", re.IGNORECASE),
         re.compile(r"^\s*✓\s+task\s+\S+\s+done\b", re.IGNORECASE | re.MULTILINE),
     )
     # py-1.10.26 — Rate-limit signatures emitted by the upstream CLIs

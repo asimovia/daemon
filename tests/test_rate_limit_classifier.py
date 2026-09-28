@@ -88,3 +88,24 @@ def test_a_rate_limit_outranks_a_non_zero_exit() -> None:
 
 def test_a_plain_crash_is_still_an_error() -> None:
     assert _classify("Traceback: boom", 1) == "error"
+
+
+class _RealShas(_Classifier):
+    def _git_commit_exists(self, sha: str) -> bool:
+        return sha in {"32ac6cd", "2e3c020", "b03ae1f"}
+
+
+def test_a_backticked_commit_is_success_not_no_commit() -> None:
+    """acme, 2026-09-28: every final read "shipped in commit `32ac6cd`" and
+    every one was classified no-commit."""
+    c = _RealShas()
+    assert (
+        c._classify_subagent_final(
+            "#LC1 done — shipped in commit `32ac6cd`, pushed.", 0
+        )
+        == "success"
+    )
+    assert c._classify_subagent_final("Commits '2e3c020' and more", 0) == "success"
+    assert c._classify_subagent_final("commit: b03ae1f", 0) == "success"
+    assert c._classify_subagent_final("in commit `deadbee` (made up)", 0) == "no-commit"
+    assert c._classify_subagent_final("nothing committed this turn", 0) == "no-commit"
