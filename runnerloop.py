@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import secrets
 import time
+import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
 from clidrivers import driver_for
@@ -144,126 +145,139 @@ class RunnerLoopMixin:
                 continue
             if not line:
                 continue
-            for ev in driver.parse_stream_line(line):
-                # LT-1 — every parsed event is proof of life. Stamped
-                # before any of the per-kind handling so even an event we
-                # end up dropping (an empty delta, a buffered anchor head)
-                # still counts as the process moving.
-                self._last_progress_at = time.monotonic()
-                if isinstance(ev, TextDelta):
-                    delta = ev.text
-                    if not delta:
-                        continue
-                    self.deltas_seen += 1
-                    # LAL2 — Anchor protocol head buffering. Until the
-                    # first newline (or 4 KB) the delta is held in
-                    # `_head_buffer`; once we can decide whether it
-                    # opens with `⟦anchor⟧ {...}` we strip the marker
-                    # and forward the rest. After the head is resolved
-                    # subsequent deltas just pass through the
-                    # `⟦anchor-progress⟧` stripper.
-                    if not self._anchor_head_resolved:
-                        visible = self._resolve_anchor_head(delta)
-                        if not self._anchor_head_resolved:
-                            # Still buffering; nothing to broadcast yet.
+            # HOTFIX py-1.42.2 — one event we fail to handle must never stop
+            # this loop: if it dies, nobody drains the child's stdout, the
+            # pipe fills and the agent blocks forever with zero CPU (every
+            # turn hung that way on py-1.42.0/1 after a bad call in BT-20).
+            try:
+                for ev in driver.parse_stream_line(line):
+                    # LT-1 — every parsed event is proof of life. Stamped
+                    # before any of the per-kind handling so even an event we
+                    # end up dropping (an empty delta, a buffered anchor head)
+                    # still counts as the process moving.
+                    self._last_progress_at = time.monotonic()
+                    if isinstance(ev, TextDelta):
+                        delta = ev.text
+                        if not delta:
                             continue
-                        self._cumulative_text += visible
-                    else:
-                        self._cumulative_text += self._strip_anchor_progress(delta)
-                    now = time.monotonic()
-                    if now - last_emit_at > 0.2:
-                        last_emit_at = now
+                        self.deltas_seen += 1
+                        # LAL2 — Anchor protocol head buffering. Until the
+                        # first newline (or 4 KB) the delta is held in
+                        # `_head_buffer`; once we can decide whether it
+                        # opens with `⟦anchor⟧ {...}` we strip the marker
+                        # and forward the rest. After the head is resolved
+                        # subsequent deltas just pass through the
+                        # `⟦anchor-progress⟧` stripper.
+                        if not self._anchor_head_resolved:
+                            visible = self._resolve_anchor_head(delta)
+                            if not self._anchor_head_resolved:
+                                # Still buffering; nothing to broadcast yet.
+                                continue
+                            self._cumulative_text += visible
+                        else:
+                            self._cumulative_text += self._strip_anchor_progress(delta)
+                        now = time.monotonic()
+                        if now - last_emit_at > 0.2:
+                            last_emit_at = now
+                            self.hub.broadcast(
+                                {
+                                    "type": "chat.assistant.delta",
+                                    "author": self.identity,
+                                    "conv": self.conv,
+                                    "stream_id": self.stream_id,
+                                    "text": self._cumulative_text[:16000],
+                                    "ts": _iso_now(),
+                                }
+                            )
+                    elif isinstance(ev, ToolInput):
+                        # BT-16 — claude-code streams a tool's arguments AFTER
+                        # its start event; the full assistant message carries
+                        # them. Only the target changes: not a new call.
+                        target = self._action_target(ev.input)
+                        if target:
+                            self._last_action_target = target
+                            if self._open_tool and (
+                                not ev.name or ev.name == self._open_tool
+                            ):
+                                self._open_tool_target = target
+                                self._note_action(self._open_tool, new=False)
+                    elif isinstance(ev, ToolUse):
+                        self.tool_calls_count += 1
+                        # LT-2 — remember what we are blocked in and since
+                        # when. This is the only place that knows; the reaper
+                        # and the cockpit both read it from here.
+                        self._open_tool = ev.name or "tool"
+                        self._open_tool_at = time.monotonic()
+                        self._open_tool_since = _iso_now()
+                        self._open_tool_target = self._action_target(ev.input)
+                        if self._open_tool_target:
+                            self._last_action_target = self._open_tool_target
+                        self._note_action(self._open_tool, new=True)
+                        # py-1.5.0 — Persist tool.use to timeline so the
+                        # cockpit can replay full turn detail after a reload
+                        # or a daemon restart. Previously broadcast-only,
+                        # which made historical turns auditable only via
+                        # git log of the files the agent touched.
                         self.hub.broadcast(
-                            {
-                                "type": "chat.assistant.delta",
-                                "author": self.identity,
-                                "conv": self.conv,
-                                "stream_id": self.stream_id,
-                                "text": self._cumulative_text[:16000],
-                                "ts": _iso_now(),
-                            }
+                            _append_timeline(
+                                self.paths,
+                                {
+                                    "type": "tool.use",
+                                    "author": self.identity,
+                                    "conv": self.conv,
+                                    "stream_id": self.stream_id,
+                                    "tool": ev.name,
+                                    "input": ev.input,
+                                },
+                            )
                         )
-                elif isinstance(ev, ToolInput):
-                    # BT-16 — claude-code streams a tool's arguments AFTER
-                    # its start event; the full assistant message carries
-                    # them. Only the target changes: not a new call.
-                    target = self._action_target(ev.input)
-                    if target:
-                        self._last_action_target = target
-                        if self._open_tool and (
-                            not ev.name or ev.name == self._open_tool
-                        ):
-                            self._open_tool_target = target
-                            self._note_action(self._open_tool, new=False)
-                elif isinstance(ev, ToolUse):
-                    self.tool_calls_count += 1
-                    # LT-2 — remember what we are blocked in and since
-                    # when. This is the only place that knows; the reaper
-                    # and the cockpit both read it from here.
-                    self._open_tool = ev.name or "tool"
-                    self._open_tool_at = time.monotonic()
-                    self._open_tool_since = _iso_now()
-                    self._open_tool_target = self._action_target(ev.input)
-                    if self._open_tool_target:
-                        self._last_action_target = self._open_tool_target
-                    self._note_action(self._open_tool, self._open_tool_target, new=True)
-                    # py-1.5.0 — Persist tool.use to timeline so the
-                    # cockpit can replay full turn detail after a reload
-                    # or a daemon restart. Previously broadcast-only,
-                    # which made historical turns auditable only via
-                    # git log of the files the agent touched.
-                    self.hub.broadcast(
-                        _append_timeline(
-                            self.paths,
-                            {
-                                "type": "tool.use",
-                                "author": self.identity,
-                                "conv": self.conv,
-                                "stream_id": self.stream_id,
-                                "tool": ev.name,
-                                "input": ev.input,
-                            },
+                    elif isinstance(ev, ToolResult):
+                        self._open_tool = None
+                        self._open_tool_at = None
+                        self._open_tool_target = None
+                        self._open_tool_since = None
+                        # BT-16 — Muse names what ran only here, after the fact.
+                        done_target = self._action_target(getattr(ev, "detail", None))
+                        if done_target:
+                            self._last_action_target = done_target
+                        # py-1.5.0 — Persist tool.result too (was
+                        # broadcast-only). Pair-matched to a tool.use
+                        # via stream_id in the cockpit.
+                        self.hub.broadcast(
+                            _append_timeline(
+                                self.paths,
+                                {
+                                    "type": "tool.result",
+                                    "author": self.identity,
+                                    "conv": self.conv,
+                                    "stream_id": self.stream_id,
+                                    "ok": ev.ok,
+                                    **(
+                                        {"detail": ev.detail}
+                                        if getattr(ev, "detail", None)
+                                        else {}
+                                    ),
+                                },
+                            )
                         )
-                    )
-                elif isinstance(ev, ToolResult):
-                    self._open_tool = None
-                    self._open_tool_at = None
-                    self._open_tool_target = None
-                    self._open_tool_since = None
-                    # BT-16 — Muse names what ran only here, after the fact.
-                    done_target = self._action_target(getattr(ev, "detail", None))
-                    if done_target:
-                        self._last_action_target = done_target
-                    # py-1.5.0 — Persist tool.result too (was
-                    # broadcast-only). Pair-matched to a tool.use
-                    # via stream_id in the cockpit.
-                    self.hub.broadcast(
-                        _append_timeline(
-                            self.paths,
-                            {
-                                "type": "tool.result",
-                                "author": self.identity,
-                                "conv": self.conv,
-                                "stream_id": self.stream_id,
-                                "ok": ev.ok,
-                                **(
-                                    {"detail": ev.detail}
-                                    if getattr(ev, "detail", None)
-                                    else {}
-                                ),
-                            },
-                        )
-                    )
-                elif isinstance(ev, Final):
-                    result_text = ev.text
-                    # CU1 (py-1.13.3) — Capture token usage + cost from
-                    # the client's terminal event, when it reports one.
-                    # Stored on the runner so the finalize block below
-                    # can broadcast + accumulate after the loop exits.
-                    if ev.usage is not None:
-                        self.last_turn_usage = ev.usage
-                    if ev.cost_usd is not None:
-                        self.last_turn_cost_usd = ev.cost_usd
+                    elif isinstance(ev, Final):
+                        result_text = ev.text
+                        # CU1 (py-1.13.3) — Capture token usage + cost from
+                        # the client's terminal event, when it reports one.
+                        # Stored on the runner so the finalize block below
+                        # can broadcast + accumulate after the loop exits.
+                        if ev.usage is not None:
+                            self.last_turn_usage = ev.usage
+                        if ev.cost_usd is not None:
+                            self.last_turn_cost_usd = ev.cost_usd
+            except Exception as e:  # noqa: BLE001
+                _debug_emit(
+                    "runner.event-failed",
+                    msg=f"{self.conv}: event handling failed: {type(e).__name__}: {e}",
+                    lvl="error",
+                    conv=self.conv,
+                    data={"traceback": traceback.format_exc()[-2000:]},
+                )
         # Finalize. py-1.13.2 — `result_text` (from the Claude SDK
         # `result` event) was bypassing the anchor stripper because the
         # stripper runs delta-by-delta on `_cumulative_text`. Sweep both

@@ -1,3 +1,11 @@
+## py-1.42.2 — 2026-09-29 — Hotfix: a tool call no longer hangs the turn
+
+py-1.42.0 changed `_note_action`'s signature (BT-20) and left one call site passing the old arguments. The first tool call of every turn raised `TypeError` in the reader thread; with nobody draining the child's stdout the pipe filled, the agent blocked with zero CPU, and the reaper cancelled it 45 minutes later as "hung". On ACME the Architect's seven queued messages each burned 45 minutes that way overnight (23:23–04:40Z).
+
+- The call is fixed.
+- The reader loop now catches any failure handling one event, logs it (`runner.event-failed`, with the traceback) and keeps reading, so a bug in event handling can no longer freeze a turn.
+- New tests run real Muse and claude-code tool-call output through the actual reader loop (the unit tests only called the helper directly).
+
 ## py-1.42.1 — 2026-09-29 — Images reach the agent; a queued message keeps its images
 
 Operator, on ACME: an image attached to a scheduled (queued) message was gone from the queue — and, looking closer, images never reached the agent at all.
