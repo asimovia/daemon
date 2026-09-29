@@ -211,3 +211,12 @@ def test_merged_messages_are_labelled_one_by_one() -> None:
     assert "### Message 3/3 — from a wake from the daemon" in merged
     snap = cs.turn_snapshot("c")
     assert len(snap["queue"]) == 1  # the cockpit still sees one queued turn
+
+
+def test_cockpit_messages_are_labelled_as_the_operator() -> None:
+    """OPLBL — the cockpit sends author "architect" (the Architect IDE):
+    that is the operator, not an agent named `architect`."""
+    out = ChatSessions._render_merged([("architect", "uno"), ("delegate-wake", "dos")])
+    assert "Message 1/2 — from the operator" in out
+    assert "Message 2/2 — from a wake from the daemon" in out
+    assert "`architect`" not in out

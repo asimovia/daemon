@@ -1,3 +1,7 @@
+## py-1.42.3 — 2026-09-29 — Messages typed in the cockpit are labelled "the operator"
+
+When several messages arrive during a turn they are merged and labelled. The cockpit sends them with author `architect` (the Architect IDE), which was rendered as ``from `architect` `` — so the coordinator read the operator's requirements as if another agent had written them (ACME, 2026-09-29). They now read "from the operator"; agent authors (`delegate:`, `amend:`, wakes, crons…) keep their labels.
+
 ## py-1.42.2 — 2026-09-29 — Hotfix: a tool call no longer hangs the turn
 
 py-1.42.0 changed `_note_action`'s signature (BT-20) and left one call site passing the old arguments. The first tool call of every turn raised `TypeError` in the reader thread; with nobody draining the child's stdout the pipe filled, the agent blocked with zero CPU, and the reaper cancelled it 45 minutes later as "hung". On ACME the Architect's seven queued messages each burned 45 minutes that way overnight (23:23–04:40Z).

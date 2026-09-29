@@ -231,7 +231,10 @@ class ChatSessions:
             return f"a brief from `{a[len('delegate:') :]}`"
         if a in ("architect-wake", "delegate-wake"):
             return "a wake from the daemon"
-        if a == "architect" or any(a.startswith(p) for p in cls._AGENT_AUTHOR_PREFIXES):
+        # OPLBL — "architect" is the Architect IDE, i.e. the operator typing
+        # in the cockpit — not an agent. Labelling it `architect` made the
+        # coordinator read the operator's requirements as another agent's.
+        if any(a.startswith(p) for p in cls._AGENT_AUTHOR_PREFIXES):
             return f"`{a}`"
         return "the operator"
 
