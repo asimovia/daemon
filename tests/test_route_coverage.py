@@ -166,6 +166,8 @@ EXERCISE = [
     ("POST", "/initiative/reorder", True, {("==", "/initiative/reorder")}),
     # /verify with no spec.url → 400 (proves wired without launching a browser)
     ("POST", "/verify", True, {("==", "/verify")}),
+    # /fs/pick-folder with no prompt → 400 (proves wired without opening a dialog)
+    ("POST", "/fs/pick-folder", True, {("==", "/fs/pick-folder")}),
     # ── POST, prefix / suffix ──
     (
         "POST",

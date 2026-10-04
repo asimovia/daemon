@@ -13,6 +13,7 @@ import urllib.parse
 
 from chatqueue import queue_route_post
 from debuglog import debug_ingest_http
+from folderpick import pick_folder_http
 from quota import quota_pause_http
 from utils import _debug_emit, _iso_now
 
@@ -382,6 +383,12 @@ def route_post(self, daemon):  # noqa: N802
     # the cockpit's `chatDispatch`-shaped fetch usable.
     if p.startswith("/credentials/"):
         return self._credential_write(p[len("/credentials/") :])
+
+    # PICK1 — open the OS's native folder dialog for the Add-a-project
+    # wizard (a browser cannot read a folder's absolute path). Machine-level;
+    # blocks this worker until the operator picks or cancels.
+    if p == "/fs/pick-folder":
+        return self._json(*pick_folder_http(self._read_json_body()))
 
     # MeshKore Verify (VRF2) — run the local visual+functional verifier
     # against a public/preview URL and return evidence (shots + flows +

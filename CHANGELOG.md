@@ -1,3 +1,7 @@
+## py-1.42.4 — 2026-10-04 — "Browse…" opens the computer's folder window
+
+The Add-a-project wizard only accepted a pasted path: a browser cannot read a folder's absolute path. The daemon runs on the operator's machine, so `POST /fs/pick-folder {prompt, start?}` now opens the operating system's own folder dialog (macOS `choose folder`, Windows FolderBrowserDialog, Linux zenity/kdialog) and returns `{path}` or `{cancelled: true}`. One dialog at a time (409 while one is open); a host with no display answers 501 and the cockpit keeps the paste field. Feature `fs.pick-folder.v1`.
+
 ## py-1.42.3 — 2026-09-29 — Messages typed in the cockpit are labelled "the operator"
 
 When several messages arrive during a turn they are merged and labelled. The cockpit sends them with author `architect` (the Architect IDE), which was rendered as ``from `architect` `` — so the coordinator read the operator's requirements as if another agent had written them (ACME, 2026-09-29). They now read "from the operator"; agent authors (`delegate:`, `amend:`, wakes, crons…) keep their labels.
