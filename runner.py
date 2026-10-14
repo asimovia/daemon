@@ -152,6 +152,7 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         self.final_emitted = False
         self.cancelled = False
         self._cumulative_text = ""
+        self._emitted_len = 0  # LIVE2 — chars already broadcast as a delta
         # SRL1 (py-1.13.1) — instance attrs the snapshot reader (SRL2)
         # pulls via getattr. `started_at` is the ISO timestamp of turn
         # spawn; `deltas_seen` + `tool_calls_count` are running

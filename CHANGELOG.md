@@ -1,3 +1,7 @@
+## py-1.42.5 — 2026-10-14 — The text before a tool call is never left unsent
+
+Text deltas are throttled to one broadcast every 0.2 s, so the tail of a burst waited for the next delta. When the agent then started a long tool, that tail stayed unsent for as long as the tool ran: on ACME the Architect's message showed cut mid-marker (`…re-despliegue.⟦anchor`) for minutes while a sweep ran. The pending text is now flushed before every tool call.
+
 ## py-1.42.4 — 2026-10-04 — "Browse…" opens the computer's folder window
 
 The Add-a-project wizard only accepted a pasted path: a browser cannot read a folder's absolute path. The daemon runs on the operator's machine, so `POST /fs/pick-folder {prompt, start?}` now opens the operating system's own folder dialog (macOS `choose folder`, Windows FolderBrowserDialog, Linux zenity/kdialog) and returns `{path}` or `{cancelled: true}`. One dialog at a time (409 while one is open); a host with no display answers 501 and the cockpit keeps the paste field. Feature `fs.pick-folder.v1`.

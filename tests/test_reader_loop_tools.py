@@ -138,3 +138,32 @@ def test_a_failing_event_handler_never_stops_the_loop(
     monkeypatch.setattr(d.ChatRunner, "_note_action", boom)
     r, finals = _run("claude-code", CLAUDE_TOOL_TURN, monkeypatch, tmp_path)
     assert finals and finals[-1] == "listed"
+
+
+def _text(t: str) -> bytes:
+    return (
+        json.dumps(
+            {
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta",
+                    "delta": {"type": "text_delta", "text": t},
+                },
+            }
+        ).encode()
+        + b"\n"
+    )
+
+
+def test_text_before_a_tool_call_is_flushed_before_the_tool_runs(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """LIVE2 — the 0.2 s throttle dropped the tail of a burst; the cockpit
+    showed `…re-despliegue.⟦anchor` cut for the minutes a tool ran (acme,
+    2026-10-14). The whole text must be out before the tool starts."""
+    lines = [_text("Starting the sweep.\n"), _text(" Back soon.")] + CLAUDE_TOOL_TURN
+    r, _ = _run("claude-code", lines, monkeypatch, tmp_path)
+    deltas = [
+        e["text"] for e in r.hub.events if e.get("type") == "chat.assistant.delta"
+    ]
+    assert deltas and deltas[-1].endswith("Back soon.")

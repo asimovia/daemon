@@ -121,6 +121,20 @@ class RunnerLoopMixin:
         except Exception as e:  # noqa: BLE001 — observability never breaks a turn
             _log(f"runner: action frame emit failed for {self.conv}: {e}")
 
+    def _emit_delta(self) -> None:
+        """Broadcast the cumulative text of this turn as a delta."""
+        self._emitted_len = len(self._cumulative_text)
+        self.hub.broadcast(
+            {
+                "type": "chat.assistant.delta",
+                "author": self.identity,
+                "conv": self.conv,
+                "stream_id": self.stream_id,
+                "text": self._cumulative_text[:16000],
+                "ts": _iso_now(),
+            }
+        )
+
     def _reader_loop(self) -> None:
         assert self.proc and self.proc.stdout
         # FC-2 (daemon-centralized) — this is a DEDICATED background thread that
@@ -179,16 +193,7 @@ class RunnerLoopMixin:
                         now = time.monotonic()
                         if now - last_emit_at > 0.2:
                             last_emit_at = now
-                            self.hub.broadcast(
-                                {
-                                    "type": "chat.assistant.delta",
-                                    "author": self.identity,
-                                    "conv": self.conv,
-                                    "stream_id": self.stream_id,
-                                    "text": self._cumulative_text[:16000],
-                                    "ts": _iso_now(),
-                                }
-                            )
+                            self._emit_delta()
                     elif isinstance(ev, ToolInput):
                         # BT-16 — claude-code streams a tool's arguments AFTER
                         # its start event; the full assistant message carries
@@ -202,6 +207,12 @@ class RunnerLoopMixin:
                                 self._open_tool_target = target
                                 self._note_action(self._open_tool, new=False)
                     elif isinstance(ev, ToolUse):
+                        # LIVE2 — the 0.2 s throttle drops the tail of a
+                        # burst; flush it before the tool runs, or the
+                        # cockpit shows cut text (`⟦anchor`) for as long as
+                        # the tool takes (acme, 2026-10-14: minutes).
+                        if len(self._cumulative_text) != self._emitted_len:
+                            self._emit_delta()
                         self.tool_calls_count += 1
                         # LT-2 — remember what we are blocked in and since
                         # when. This is the only place that knows; the reaper
@@ -674,6 +685,7 @@ class RunnerLoopMixin:
         # starts from a clean slate (a NEW stream_id so the cockpit treats
         # it as a brand-new bubble rather than appending to the dead one).
         self._cumulative_text = ""
+        self._emitted_len = 0
         self._head_buffer = ""
         self._anchor_head_resolved = False
         self.deltas_seen = 0
