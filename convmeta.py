@@ -148,6 +148,57 @@ class ConvMetaMixin:
             str(pin.get("provider") or "anthropic").strip().lower(),
         )
 
+    def chat_engine_pin_http(
+        self, conv: str, body: Dict[str, Any]
+    ) -> Tuple[int, Dict[str, Any]]:
+        """ENG1 — POST /chat/conv/<id>/engine: apply the chat header's engine
+        NOW. `{client, provider?, model?}` pins it; `{clear: true}` drops the
+        pin so the member card decides again.
+
+        The header used to reach the daemon only with the operator's next
+        message, so every turn the daemon started on its own (wakes, the
+        queue, delegated children) kept the old pin: acme ran on Muse for a
+        day after the header was switched to Claude Code."""
+        conv = str(conv or "").strip()
+        if not conv or len(conv) > 200:
+            return 400, {"error": "conv required"}
+        if body.get("clear"):
+            self._conv_meta_bookkeeping(conv, engine_pin=None)
+            self.hub.broadcast({"type": "conv.engine_unpinned", "conv": conv})
+            return 200, {"conv": conv, "engine_pin": None}
+        client = str(body.get("client") or "").strip().lower()
+        if (
+            not client
+            or len(client) > 32
+            or not all(c.isalnum() or c == "-" for c in client)
+        ):
+            return 400, {"error": "client required"}
+        provider = str(body.get("provider") or "anthropic").strip().lower()[:32]
+        model = body.get("model")
+        model = str(model).strip()[:120] if isinstance(model, str) else None
+        pin = {"client": client, "provider": provider}
+        fields: Dict[str, Any] = {
+            "engine_pin": pin,
+            "client": client,
+            "provider": provider,
+        }
+        if model is not None:
+            # "" = that CLI's own default (a model from another client's
+            # catalog must not ride along onto this one).
+            fields["model"] = model or None
+        self._conv_meta_bookkeeping(conv, **fields)
+        self.hub.broadcast(
+            {
+                "type": "conv.meta_updated",
+                "conv": conv,
+                "client": client,
+                "provider": provider,
+                "engine_pin": pin,
+                **({"model": model or None} if model is not None else {}),
+            }
+        )
+        return 200, {"conv": conv, "engine_pin": pin}
+
     def _conv_meta_get_member(self, conv: str) -> Optional[str]:
         """ATM10 (agent-team) — Read the team member this conv is an INSTANCE
         of. Returns the member id (e.g. 'api-developer') or None when the

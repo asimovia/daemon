@@ -206,3 +206,44 @@ def test_under_a_foreign_pin_no_model_means_the_cli_default(tmp_path: Path) -> N
         "c1", "a01", body_agent_type=None, body_model=None, body_effort=None
     )
     assert (client, model) == ("codex", "")
+
+
+# ── ENG1 (acme, 2026-10-19) — the header switch applies at once ─────────────
+# The header's engine reached the daemon only with the operator's next
+# message; every turn the daemon started itself (wakes, queue, children)
+# kept the old Muse pin, and a day of acme work was billed to Muse.
+
+
+def test_header_switch_applies_without_a_message(tmp_path: Path) -> None:
+    svc = _svc(tmp_path)
+    svc._conv_meta_bookkeeping(
+        "c1", engine_pin={"client": "muse", "provider": "anthropic"}
+    )
+    assert _prep(svc) == ("muse", "anthropic")  # a wake, before the fix
+    code, body = svc.chat_engine_pin_http(
+        "c1", {"client": "claude-code", "model": "opus"}
+    )
+    assert code == 200 and body["engine_pin"]["client"] == "claude-code"
+    client, _p = _prep(svc)  # the next wake, no operator message in between
+    assert client == "claude-code"
+    assert any(
+        e.get("type") == "conv.meta_updated" and e.get("engine_pin")
+        for e in svc.hub.events
+    )
+
+
+def test_clearing_the_pin_gives_the_turn_back_to_the_card(tmp_path: Path) -> None:
+    svc = _svc(tmp_path)
+    svc._conv_meta_bookkeeping(
+        "c1", engine_pin={"client": "muse", "provider": "anthropic"}
+    )
+    assert svc.chat_engine_pin_http("c1", {"clear": True})[0] == 200
+    assert svc._conv_meta_get_engine_pin("c1") is None
+    assert _prep(svc)[0] == "claude-code"
+
+
+def test_a_pin_without_a_client_is_refused(tmp_path: Path) -> None:
+    svc = _svc(tmp_path)
+    assert svc.chat_engine_pin_http("c1", {})[0] == 400
+    assert svc.chat_engine_pin_http("c1", {"client": "a b; rm"})[0] == 400
+    assert svc._conv_meta_get_engine_pin("c1") is None

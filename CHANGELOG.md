@@ -1,3 +1,13 @@
+## py-1.42.6 — 2026-10-20 — The engine picked in the chat header applies at once
+
+The header's engine reached the daemon only with the operator's next message, so every turn the daemon started itself — a child reporting back, the queue, delegated children, which inherit their parent's engine — kept the old pin. On ACME the Architect was switched to Claude Code in the header but kept running on Muse for a day (billed to Meta AI), while the header showed Claude because it read the member card.
+
+- `POST /chat/conv/<id>/engine {client, provider?, model?}` pins the engine now; `{clear: true}` hands the conv back to its member card.
+- Conv summaries carry `engine_pin`, so the header can show what really runs.
+- Every `chat.assistant.final` records the `client`, `provider` and `model` that produced it.
+
+Feature `chat.engine-pin.v2`.
+
 ## py-1.42.5 — 2026-10-14 — The text before a tool call is never left unsent
 
 Text deltas are throttled to one broadcast every 0.2 s, so the tail of a burst waited for the next delta. When the agent then started a long tool, that tail stayed unsent for as long as the tool ran: on ACME the Architect's message showed cut mid-marker (`…re-despliegue.⟦anchor`) for minutes while a sweep ran. The pending text is now flushed before every tool call.

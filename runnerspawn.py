@@ -43,6 +43,11 @@ class RunnerSpawnMixin:
                     "conv": self.conv,
                     "stream_id": self.stream_id,
                     "text": text,
+                    # ENG1 — which engine produced this answer, kept with it
+                    # so "who did I pay for this?" has an answer per turn.
+                    "client": str(getattr(self, "client", None) or "claude-code"),
+                    "provider": str(getattr(self, "provider", None) or "anthropic"),
+                    "model": str(getattr(self, "model", None) or ""),
                 },
             )
         )

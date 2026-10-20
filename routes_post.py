@@ -172,6 +172,10 @@ def route_post(self, daemon):  # noqa: N802
     #   POST /chat/conv/<id>/queue/<itemId>/move    {position}  → reorder
     #   POST /chat/conv/<id>/queue/<itemId>/promote             → head
     # The matching DELETE (remove) is handled in do_DELETE below.
+    # ENG1 — POST /chat/conv/<id>/engine {client, provider?, model?} | {clear}
+    if p.startswith("/chat/conv/") and p.endswith("/engine"):
+        conv = urllib.parse.unquote(p[len("/chat/conv/") : -len("/engine")]).strip("/")
+        return self._json(*daemon.chat_engine_pin_http(conv, self._read_json_body()))
     if p.startswith("/chat/conv/"):
         queued = queue_route_post(
             daemon.chat_queue_manager,

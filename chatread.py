@@ -114,6 +114,11 @@ class ChatReadMixin:
                 # DM-CLI-02 (multi-cli-clients) — per-conv CLI-client
                 # preference; absent means claude-code.
                 "client": meta.get("client"),
+                # ENG1 — the engine the operator pinned in the chat header.
+                # It beats the member card on every turn, so the header must
+                # show it rather than the card (acme, 2026-10-19: the header
+                # read "Claude" while every turn ran on Muse).
+                "engine_pin": meta.get("engine_pin") or None,
                 # agent-team (ATM10) — the roster member this conv is bound
                 # to. Was persisted to conv_meta but never surfaced here, so
                 # the cockpit could never learn/heal a pre-existing conv's

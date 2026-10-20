@@ -192,6 +192,13 @@ EXERCISE = [
         {("startswith", "/cron/"), ("endswith", "/trigger")},
     ),
     ("POST", "/chat/conv/general/queue", True, {("startswith", "/chat/conv/")}),
+    # ENG1 — no client → 400 (proves wired without pinning anything)
+    (
+        "POST",
+        "/chat/conv/general/engine",
+        True,
+        {("startswith", "/chat/conv/"), ("endswith", "/engine")},
+    ),
     ("POST", "/runs/__probe__/cancel", True, {("startswith", "/runs/")}),
     ("POST", "/links/__probe__", True, {("startswith", "/links/")}),
     # POST /jobs {} → 400 (`command` required); stop/restart/start of an

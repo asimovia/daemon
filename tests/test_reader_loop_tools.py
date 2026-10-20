@@ -167,3 +167,21 @@ def test_text_before_a_tool_call_is_flushed_before_the_tool_runs(
         e["text"] for e in r.hub.events if e.get("type") == "chat.assistant.delta"
     ]
     assert deltas and deltas[-1].endswith("Back soon.")
+
+
+def test_a_final_records_the_engine_that_produced_it(tmp_path: Path) -> None:
+    """ENG1 — "who did I pay for this?" needs an answer per turn."""
+    r = d.ChatRunner(
+        paths=d.Paths(tmp_path),
+        cluster=object.__new__(d.Cluster),
+        hub=_Hub(),
+        identity="i",
+        conv="c",
+        prompt="p",
+        daemon=None,
+        client="muse",
+        model="opus",
+    )
+    r._emit_final("done")
+    final = [e for e in r.hub.events if e.get("type") == "chat.assistant.final"][-1]
+    assert (final["client"], final["model"]) == ("muse", "opus")
