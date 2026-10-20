@@ -173,6 +173,9 @@ def route_get(self, daemon):  # noqa: N802
     # ledger including probe history; richer than /health.quota
     # (which is just a snapshot). Auth-required because probe
     # history exposes conv ids.
+    # CCA1 — is Claude Code signed in on this machine (stored token / CLI)?
+    if p == "/clients/claude-code/auth":
+        return self._json(*daemon.claude_auth_status_http())
     if p == "/quota":
         return self._json(
             200,

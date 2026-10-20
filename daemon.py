@@ -70,6 +70,7 @@ from crud import CrudMixin  # noqa: E402
 from coordination import CoordinationMixin  # noqa: E402
 from coordwake import WakeMixin  # noqa: E402
 from pausemgr import PauseMixin  # noqa: E402
+from claudeauth import ClaudeAuthMixin  # noqa: E402
 from credapi import CredMixin  # noqa: E402
 from readapi import QueryMixin  # noqa: E402
 from snapshots import SnapshotsMixin  # noqa: E402
@@ -248,6 +249,7 @@ class Daemon(
     PauseMixin,
     WakeMixin,
     CredMixin,
+    ClaudeAuthMixin,
     CrudMixin,
     FsReadMixin,
     LifecycleMixin,

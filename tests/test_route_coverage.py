@@ -168,6 +168,20 @@ EXERCISE = [
     ("POST", "/verify", True, {("==", "/verify")}),
     # /fs/pick-folder with no prompt → 400 (proves wired without opening a dialog)
     ("POST", "/fs/pick-folder", True, {("==", "/fs/pick-folder")}),
+    # CCA1 — finish with no code → 400 (no CLI started); cancel/forget are
+    # no-ops on a clean machine; status reads only.
+    (
+        "POST",
+        "/clients/claude-code/login/finish",
+        True,
+        {("==", "/clients/claude-code/login/finish")},
+    ),
+    (
+        "POST",
+        "/clients/claude-code/login/cancel",
+        True,
+        {("==", "/clients/claude-code/login/cancel")},
+    ),
     # ── POST, prefix / suffix ──
     (
         "POST",
@@ -291,6 +305,18 @@ GUARD_ONLY = {
         "==",
         "/auth/local-token",
     ): "origin-gated local auto-unlock — exercised in test_local_token.py",
+    (
+        "==",
+        "/clients/claude-code/login/start",
+    ): "starts the real Claude Code sign-in — test_claudeauth.py",
+    (
+        "==",
+        "/clients/claude-code/auth/forget",
+    ): "would drop the machine's stored token — test_claudeauth.py",
+    (
+        "==",
+        "/clients/claude-code/auth",
+    ): "runs the real `claude auth status` — test_claudeauth.py",
 }
 
 _EXERCISED = set().union(*(c for _, _, _, c in EXERCISE)) if EXERCISE else set()

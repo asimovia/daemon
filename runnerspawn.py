@@ -147,6 +147,17 @@ class RunnerSpawnMixin:
             if provider_id == "meta":
                 args = with_meta_tool_compat(args)
             env = build_launch_env(base_env, provider_id, resolved=resolved)
+            # CCA1 — the token signed in from the cockpit (`setup-token`,
+            # one year) beats the CLI's own keychain login, which expires.
+            # Native Anthropic only: a custom endpoint has its own key.
+            if (
+                provider_id == "anthropic"
+                and daemon is not None
+                and hasattr(daemon, "resolve_claude_oauth_token")
+            ):
+                oauth = daemon.resolve_claude_oauth_token()
+                if oauth:
+                    env["CLAUDE_CODE_OAUTH_TOKEN"] = oauth
         else:
             env = base_env
             # multi-provider-agents follow-up — Codex/Gemini aren't claude-

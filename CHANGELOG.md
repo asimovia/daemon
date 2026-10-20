@@ -1,3 +1,13 @@
+## py-1.42.7 — 2026-10-20 — Sign Claude Code in from the Architect
+
+When the Claude Code CLI's own login expired, every claude-code turn answered "Failed to authenticate: OAuth session expired" and getting back meant an interactive login in a terminal and a pasted code. The daemon now drives `claude setup-token` for the cockpit:
+
+- `POST /clients/claude-code/login/start` → the sign-in page URL; `POST …/login/finish {code}` → the one-year token is stored in the machine credentials (0600, never returned over HTTP); `…/login/cancel`; `POST /clients/claude-code/auth/forget`.
+- `GET /clients/claude-code/auth` → whether a token is stored and until when, plus the CLI's own login.
+- Native-Anthropic claude-code turns get the stored token as `CLAUDE_CODE_OAUTH_TOKEN`; custom providers are untouched.
+
+Feature `clients.claude-login.v1`.
+
 ## py-1.42.6 — 2026-10-20 — The engine picked in the chat header applies at once
 
 The header's engine reached the daemon only with the operator's next message, so every turn the daemon started itself — a child reporting back, the queue, delegated children, which inherit their parent's engine — kept the old pin. On ACME the Architect was switched to Claude Code in the header but kept running on Muse for a day (billed to Meta AI), while the header showed Claude because it read the member card.

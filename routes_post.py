@@ -388,6 +388,16 @@ def route_post(self, daemon):  # noqa: N802
     if p.startswith("/credentials/"):
         return self._credential_write(p[len("/credentials/") :])
 
+    # CCA1 — sign Claude Code in from the cockpit (machine-level).
+    if p == "/clients/claude-code/login/start":
+        return self._json(*daemon.claude_login_start_http())
+    if p == "/clients/claude-code/login/finish":
+        return self._json(*daemon.claude_login_finish_http(self._read_json_body()))
+    if p == "/clients/claude-code/login/cancel":
+        return self._json(*daemon.claude_login_cancel_http())
+    if p == "/clients/claude-code/auth/forget":
+        return self._json(*daemon.claude_auth_forget_http())
+
     # PICK1 — open the OS's native folder dialog for the Add-a-project
     # wizard (a browser cannot read a folder's absolute path). Machine-level;
     # blocks this worker until the operator picks or cancels.
