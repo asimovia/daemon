@@ -1,3 +1,10 @@
+## py-1.42.8 — 2026-10-21 — The loopback certificate renews itself
+
+The bundled `daemon.meshkore.com` certificate expired on 2026-10-20. The daemon kept answering, but every browser refused it and the cockpit said "The daemon is not running" on every machine. A cert only arrived with a new daemon version, and the CDN never served the `tls/` files (it answered with the cockpit page).
+
+- At boot and on every version-watcher tick, a cert within 21 days of expiry is replaced by the published one (`<update-source>/tls/{fullchain,privkey}.pem`), only if the pair loads together and lasts longer, and the live listener takes it without a restart.
+- The renewed certificate (valid to 2027-01-19) is published next to the bundle; `tls/renew.sh` works from the split repos again and publishes it too.
+
 ## py-1.42.7 — 2026-10-20 — Sign Claude Code in from the Architect
 
 When the Claude Code CLI's own login expired, every claude-code turn answered "Failed to authenticate: OAuth session expired" and getting back meant an interactive login in a terminal and a pasted code. The daemon now drives `claude setup-token` for the cockpit:

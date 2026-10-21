@@ -14,7 +14,10 @@ from typing import Any, List, Optional
 
 from chatreaper import ChatSessionReaper
 from constants import DAEMON_VERSION
+from pathlib import Path
+
 from http_server import PoolHTTPServer, _build_tls_context
+from tlsrenew import DEFAULT_SOURCE, refresh_tls_if_expiring
 from quotaprober import QuotaProber
 from routes import make_handler
 from selfupdate import VersionWatcher
@@ -75,6 +78,22 @@ class LifecycleMixin:
             except Exception:  # noqa: BLE001
                 out = []
         return out
+
+    def _tls_source_url(self) -> str:
+        """TLS1 — where the published cert lives: next to the daemon bundle
+        this machine updates from."""
+        try:
+            d = (
+                self.cluster.data.get("daemon")
+                if isinstance(self.cluster.data, dict)
+                else None
+            )
+            u = (d or {}).get("auto_update_source")
+            if isinstance(u, str) and u.strip().startswith("https://"):
+                return u.strip()
+        except Exception:  # noqa: BLE001
+            pass
+        return DEFAULT_SOURCE
 
     def serve_forever(self) -> None:
         self._write_runtime()
@@ -164,8 +183,21 @@ class LifecycleMixin:
         # D-TLS-01 — wrap the socket with TLS when the bundle is
         # present. Cockpit uses https://daemon.meshkore.com:<port>
         # then, no mixed-content / LNA Issues.
+        # TLS1 — an expired (or nearly expired) bundled cert takes every
+        # browser down while the daemon looks healthy (2026-10-21). Fetch the
+        # published one before listening; best-effort, short timeout.
+        try:
+            refresh_tls_if_expiring(
+                Path(__file__).resolve().parent / "tls",
+                self._tls_source_url(),
+                label="boot-tls-expiry",
+                timeout=8.0,
+            )
+        except Exception as e:  # noqa: BLE001 — never block boot on this
+            _log(f"boot-tls-expiry: skipped ({e})")
         bundle = _find_tls_bundle()
         ctx = _build_tls_context(*bundle) if bundle else None
+        self._tls_ctx = ctx
         self.tls_enabled = ctx is not None
         if ctx is not None:
             # py-1.15.2 — do_handshake_on_connect=False so accept() returns

@@ -70,8 +70,12 @@ MODULES = [
     "runrotator.py",
     "storage.py",
     "uploads.py",
+    # PICK1 — native folder dialog; stdlib leaf, before routes_post.
     "folderpick.py",
-    "claudeauth.py",  # CCA1 — Claude Code sign-in from the cockpit; before routes_post + daemon.  # PICK1 — native folder dialog; stdlib leaf, before routes_post.
+    # CCA1 — Claude Code sign-in from the cockpit; before routes_post + daemon.
+    "claudeauth.py",
+    # TLS1 — loopback cert renewal; before lifecycle + selfupdate.
+    "tlsrenew.py",
     "chatqueue.py",
     "chat.py",
     "chatreaper.py",

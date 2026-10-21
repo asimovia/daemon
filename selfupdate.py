@@ -17,7 +17,10 @@ import threading
 import time
 from typing import TYPE_CHECKING, Optional
 
+from pathlib import Path
+
 from constants import DAEMON_VERSION
+from tlsrenew import refresh_tls_if_expiring, reload_live_context
 from nethttp import FetchError, fetch_head_bytes
 from utils import _debug_emit, _iso_now, _log
 
@@ -138,6 +141,16 @@ class VersionWatcher:
                     r.check_standard_drift()
             except Exception as e:
                 _log(f"version-watcher: preamble refresh raised: {e}")
+            # TLS1 — renew the loopback cert before it expires, whatever the
+            # version: an expired cert looks like a dead daemon to browsers.
+            try:
+                tls_dir = Path(__file__).resolve().parent / "tls"
+                if refresh_tls_if_expiring(
+                    tls_dir, self._source_url(), label="tls-expiry"
+                ):
+                    reload_live_context(getattr(self.daemon, "_tls_ctx", None), tls_dir)
+            except Exception as e:
+                _log(f"version-watcher: tls refresh raised: {e}")
             try:
                 if self._enabled():
                     self._check_once()
