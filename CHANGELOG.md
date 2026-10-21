@@ -1,3 +1,7 @@
+## py-1.42.10 — 2026-10-21 — The sign-in code is actually submitted
+
+Both live sign-ins after py-1.42.9 waited 60 s with no answer. The daemon wrote the code and Enter in one go; for a real code (~90 characters) Claude Code treats that as a paste and keeps the Enter inside it, so nothing was submitted (a 24-character test code did not show it). The code and Enter are now separate writes; verified against the real CLI with a 92-character code (answered in 0.8 s). On failure the daemon now logs what the CLI printed, with anything token-like masked.
+
 ## py-1.42.9 — 2026-10-21 — Claude Code sign-in from the Architect completes
 
 The first live sign-in hung on "Connecting…". `claude setup-token` ran with its output on a terminal, where its interface redraws only the characters that change, so the printed token could reach the daemon incomplete and was never recognised ("Request failed" arrived as "Requst failed"). Its output now goes through a plain pipe (the code prompt keeps a terminal for input), so the token arrives whole. A rejected code now fails at once with Claude Code's own message instead of after 60 s, and spaces or line breaks picked up when copying the code are removed.

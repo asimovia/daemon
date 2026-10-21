@@ -38,10 +38,14 @@ from utils import _log
 
 _TOKEN_DAYS = 365
 _LOGIN_TTL_S = 900  # an abandoned login is torn down after 15 min
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# CSI, OSC (links, titles), charset switches and stray control bytes.
+_ANSI_RE = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|[\x00-\x08\x0b-\x0c\x0e-\x1f]"
+)
 _OSC8_URL_RE = re.compile(r"\x1b\]8;[^;]*;(https://[^\x1b\x07]+)")
 _PLAIN_URL_RE = re.compile(r"https://claude\.(?:com|ai)/[^\s\x1b\x07]+")
-_OAUTH_TOKEN_RE = re.compile(r"sk-ant-oat\d*-[A-Za-z0-9_\-]{20,}")
+_OAUTH_TOKEN_RE = re.compile(r"sk-ant-[a-z]{2,8}\d*-[A-Za-z0-9_\-]{20,}")
+_LONG_RUN_RE = re.compile(r"[A-Za-z0-9_\-]{24,}")
 _CODE_RE = re.compile(r"^[A-Za-z0-9_\-#.]{8,512}$")
 _STATUS_TTL_S = 60.0
 _CLI_ERROR_RE = re.compile(
@@ -123,6 +127,13 @@ def find_login_url(raw: str) -> Optional[str]:
 def find_token(raw: str) -> Optional[str]:
     m = _OAUTH_TOKEN_RE.search(_clean(raw).replace("\r", "").replace("\n", ""))
     return m.group(0) if m else None
+
+
+def masked_tail(raw: str, limit: int = 1500) -> str:
+    """CCA3 — what the CLI printed, for the log: anything long enough to be a
+    token or a code becomes `abcd…(n)`; plain text stays readable."""
+    txt = _clean(raw)[-limit:]
+    return _LONG_RUN_RE.sub(lambda m: f"{m.group(0)[:4]}…({len(m.group(0))})", txt)
 
 
 def cli_error(raw: str) -> str:
@@ -321,7 +332,13 @@ class ClaudeAuthMixin:
                 self._cca_drop_session()
                 return 410, {"error": "the sign-in expired — start it again"}
             before = len(sess.buf)
-            sess.send(code + "\r")
+            # CCA3 — the code and Enter must be separate writes. In one write
+            # a long code reads as a paste and Claude Code keeps the Enter as
+            # part of it: nothing is submitted (both live attempts, 2026-10-21;
+            # a 24-character test code did not show it, a real ~90 one does).
+            sess.send(code)
+            time.sleep(0.6)
+            sess.send("\r")
 
             def outcome(buf: str) -> Optional[str]:
                 tail = buf[before:]
@@ -329,14 +346,16 @@ class ClaudeAuthMixin:
                     return find_token(tail)
                 return "!error" if cli_error(tail) else None
 
-            got = sess.pump(time.monotonic() + 60, outcome)
-            said = cli_error(sess.buf[before:])
+            got = sess.pump(time.monotonic() + 90, outcome)
+            tail_out = sess.buf[before:]
+            said = cli_error(tail_out)
             self._cca_drop_session()
         token = got if got and got != "!error" else None
         if not token:
             _log(
                 f"claude sign-in: no token ({said or 'no answer from the CLI in 60 s'})"
             )
+            _log(f"claude sign-in: CLI said after the code: {masked_tail(tail_out)!r}")
             reason = (
                 f"Claude Code said: {said}." if said else "Claude Code did not answer."
             )

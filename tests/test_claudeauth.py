@@ -161,3 +161,20 @@ def test_a_claude_code_turn_gets_the_stored_token(svc: _Svc, tmp_path: Path) -> 
     src = (Path(claudeauth.__file__).parent / "runnerspawn.py").read_text()
     assert 'env["CLAUDE_CODE_OAUTH_TOKEN"] = oauth' in src
     assert 'provider_id == "anthropic"' in src
+
+
+def test_the_code_and_enter_go_as_separate_writes(svc: _Svc, monkeypatch: Any) -> None:
+    """CCA3 — one write of a ~90-character code plus Enter is taken as a
+    paste by Claude Code and never submitted."""
+    assert svc.claude_login_start_http()[0] == 200
+    sess = ClaudeAuthMixin._cca_session
+    writes: List[str] = []
+    real = sess.send
+
+    def record(text: str) -> None:
+        writes.append(text)
+        real(text)
+
+    monkeypatch.setattr(sess, "send", record)
+    svc.claude_login_finish_http({"code": "good-code#state"})
+    assert writes == ["good-code#state", "\r"]
