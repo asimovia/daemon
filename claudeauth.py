@@ -26,7 +26,6 @@ import os
 import re
 import select
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -35,6 +34,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from clidrivers import driver_for
 from fsatomic import atomic_write_text
+from utils import _log
 
 _TOKEN_DAYS = 365
 _LOGIN_TTL_S = 900  # an abandoned login is torn down after 15 min
@@ -44,6 +44,9 @@ _PLAIN_URL_RE = re.compile(r"https://claude\.(?:com|ai)/[^\s\x1b\x07]+")
 _OAUTH_TOKEN_RE = re.compile(r"sk-ant-oat\d*-[A-Za-z0-9_\-]{20,}")
 _CODE_RE = re.compile(r"^[A-Za-z0-9_\-#.]{8,512}$")
 _STATUS_TTL_S = 60.0
+_CLI_ERROR_RE = re.compile(
+    r"(OAuth error[^\n]*|Error:[^\n]*|Invalid[^\n]*code[^\n]*)", re.I
+)
 
 
 class ClaudeOAuthStore:
@@ -122,39 +125,54 @@ def find_token(raw: str) -> Optional[str]:
     return m.group(0) if m else None
 
 
+def cli_error(raw: str) -> str:
+    """The CLI's own error line, if it printed one (never a token)."""
+    m = _CLI_ERROR_RE.search(_clean(raw))
+    return _OAUTH_TOKEN_RE.sub("[token]", m.group(1).strip())[:160] if m else ""
+
+
 class _LoginSession:
-    """One `claude setup-token` under a pseudo-terminal."""
+    """One `claude setup-token`: stdin on a pseudo-terminal (its code prompt
+    needs raw mode), stdout on a plain pipe.
+
+    CCA2 (2026-10-21) — with stdout on the terminal too, Claude Code's TUI
+    redraws only the cells that change: "Request failed" arrived as
+    "Requst failed", and the token could arrive with characters missing, so
+    the operator's sign-in hung on "Connecting…". On a pipe it writes whole
+    frames as plain text."""
 
     def __init__(self, binary: str) -> None:
         import pty
-        import struct
-        import termios
-        import fcntl
 
-        pid, fd = pty.fork()
-        if pid == 0:  # child
-            env = dict(os.environ)
-            env["BROWSER"] = "true"  # the cockpit opens the page, not the daemon
-            env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-            try:
-                os.execvpe(binary, [binary, "setup-token"], env)
-            finally:
-                os._exit(127)
-        # A wide terminal: no wrapping inside the URL or the token.
-        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 1000, 0, 0))
-        self.pid = pid
-        self.fd = fd
+        master, slave = pty.openpty()
+        env = dict(os.environ)
+        env["BROWSER"] = "true"  # the cockpit opens the page, not the daemon
+        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        try:
+            self.proc = subprocess.Popen(
+                [binary, "setup-token"],
+                stdin=slave,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                env=env,
+                cwd=str(Path.home()),
+                start_new_session=True,
+            )
+        finally:
+            os.close(slave)
+        self.pid = self.proc.pid
+        self.fd = master
+        self.out = self.proc.stdout.fileno()  # type: ignore[union-attr]
         self.started = time.monotonic()
         self.buf = ""
-        self._lock = threading.Lock()
 
     def pump(self, until: float, want) -> Optional[str]:
         """Read output until `want(buf)` returns a value or time runs out."""
         while time.monotonic() < until:
-            r, _, _ = select.select([self.fd], [], [], 0.25)
+            r, _, _ = select.select([self.out], [], [], 0.25)
             if r:
                 try:
-                    chunk = os.read(self.fd, 8192)
+                    chunk = os.read(self.out, 8192)
                 except OSError:
                     chunk = b""
                 if not chunk:
@@ -169,22 +187,30 @@ class _LoginSession:
         os.write(self.fd, text.encode("utf-8"))
 
     def close(self) -> None:
+        proc = self.proc
         try:
-            os.kill(self.pid, signal.SIGTERM)
+            proc.terminate()
         except OSError:
             pass
-        pid = self.pid
 
         def _reap() -> None:
             try:
-                os.waitpid(pid, 0)
-            except OSError:
-                pass
+                proc.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
 
         threading.Thread(target=_reap, daemon=True).start()
         try:
             os.close(self.fd)
         except OSError:
+            pass
+        try:
+            proc.stdout.close()  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001
             pass
 
 
@@ -285,7 +311,8 @@ class ClaudeAuthMixin:
     def claude_login_finish_http(
         self, body: Dict[str, Any]
     ) -> Tuple[int, Dict[str, Any]]:
-        code = str(body.get("code") or "").strip()
+        # A copied code can pick up a line break or spaces on the way.
+        code = "".join(str(body.get("code") or "").split())
         if not _CODE_RE.match(code):
             return 400, {"error": "paste the code the sign-in page showed"}
         with ClaudeAuthMixin._cca_lock:
@@ -293,13 +320,27 @@ class ClaudeAuthMixin:
             if sess is None or time.monotonic() - sess.started > _LOGIN_TTL_S:
                 self._cca_drop_session()
                 return 410, {"error": "the sign-in expired — start it again"}
+            before = len(sess.buf)
             sess.send(code + "\r")
-            token = sess.pump(time.monotonic() + 60, find_token)
+
+            def outcome(buf: str) -> Optional[str]:
+                tail = buf[before:]
+                if find_token(tail):
+                    return find_token(tail)
+                return "!error" if cli_error(tail) else None
+
+            got = sess.pump(time.monotonic() + 60, outcome)
+            said = cli_error(sess.buf[before:])
             self._cca_drop_session()
+        token = got if got and got != "!error" else None
         if not token:
-            return 502, {
-                "error": "Claude Code did not accept the code — start the sign-in again"
-            }
+            _log(
+                f"claude sign-in: no token ({said or 'no answer from the CLI in 60 s'})"
+            )
+            reason = (
+                f"Claude Code said: {said}." if said else "Claude Code did not answer."
+            )
+            return 502, {"error": f"{reason} The code was not accepted"}
         rec = self._claude_oauth_store().write(token)
         ClaudeAuthMixin._cca_status = (0.0, None)
         try:

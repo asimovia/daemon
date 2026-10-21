@@ -1,3 +1,7 @@
+## py-1.42.9 — 2026-10-21 — Claude Code sign-in from the Architect completes
+
+The first live sign-in hung on "Connecting…". `claude setup-token` ran with its output on a terminal, where its interface redraws only the characters that change, so the printed token could reach the daemon incomplete and was never recognised ("Request failed" arrived as "Requst failed"). Its output now goes through a plain pipe (the code prompt keeps a terminal for input), so the token arrives whole. A rejected code now fails at once with Claude Code's own message instead of after 60 s, and spaces or line breaks picked up when copying the code are removed.
+
 ## py-1.42.8 — 2026-10-21 — The loopback certificate renews itself
 
 The bundled `daemon.meshkore.com` certificate expired on 2026-10-20. The daemon kept answering, but every browser refused it and the cockpit said "The daemon is not running" on every machine. A cert only arrived with a new daemon version, and the CDN never served the `tls/` files (it answered with the cockpit page).
