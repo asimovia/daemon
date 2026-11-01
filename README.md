@@ -1,4 +1,4 @@
-# meshkore/daemon
+# asimovia/daemon
 
 [![Listed on MeshKore](https://meshkore.com/badge.svg)](https://meshkore.com)
 
