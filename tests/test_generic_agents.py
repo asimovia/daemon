@@ -604,3 +604,21 @@ def test_an_external_card_counts_as_the_consultant(tmp_path: Path) -> None:
         today="2026-09-28",
     )
     assert "consultant" not in store.ensure_canonical_members()
+
+
+def test_team_delete_archives_instead_of_unlinking(tmp_path: Path) -> None:
+    """2026-11-04: meshkore's operator-made `seo` card was hard-deleted by a
+    migration. A delete now moves the card to `.archive/`, recoverable."""
+    store = T.TeamStore(_P(tmp_path))
+    store.team_create({"id": "seo", "model": "opus"}, today="2026-11-04")
+    store.team_delete("seo")
+    assert "seo" not in store.ids()
+    assert (store.dir / ".archive" / "seo.md").is_file()
+    # A second delete of a same-named card never overwrites the first archive.
+    store.team_create({"id": "seo", "model": "opus"}, today="2026-11-04")
+    store.team_delete("seo")
+    assert len(list((store.dir / ".archive").glob("seo*.md"))) == 2
+
+
+def test_seo_is_not_a_retired_seed() -> None:
+    assert "seo" not in T.RETIRED_SEED_IDS

@@ -61,6 +61,7 @@ knowledge-node slugs, existence checked at spawn, not here."""
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -615,7 +616,17 @@ class TeamStore:
         # profile: deleting the Architect card removes a profile, not a
         # capability, and the operator who wants their team to be three
         # agents is not doing anything wrong.
-        p.unlink()
+        #
+        # Archived, never unlinked: a card carries prose the operator may have
+        # spent weeks on (meshkore's `seo` card was lost this way in the v36
+        # migration). `.archive/` is one `mv` from restoring it and
+        # `team_list` never looks inside a dotted subdirectory.
+        archive = self.dir / ".archive"
+        archive.mkdir(parents=True, exist_ok=True)
+        dest = archive / p.name
+        if dest.exists():
+            dest = archive / f"{p.stem}.{int(time.time())}{p.suffix}"
+        p.replace(dest)
 
     # ── seed ─────────────────────────────────────────────────────────────
     def seed_defaults(self) -> int:
@@ -965,7 +976,8 @@ RETIRED_SEED_IDS = (
     "ui-developer",
     "ui-reviewer",
     "commit-pr-reviewer",
-    "seo",
+    # NOT "seo": that card was never a seed — meshkore's operator created it
+    # (2026-08-04) and listing it here deleted it in the v36 migration.
 )
 
 #: md5 of every Architect BODY this daemon has ever written, stripped.
