@@ -1,3 +1,10 @@
+## py-1.42.11 — 2026-11-07 — Deleting a team member keeps its card
+
+A team card carries prose an operator may have spent weeks on, and deleting a member unlinked it. meshkore's own `seo` card was lost exactly this way: `seo` was listed among the retired seed ids although it was never a seed — the operator created it on 2026-08-04 — so the v36 migration hard-deleted it with no copy anywhere.
+
+- `team_delete` now moves the card to `.archive/` instead of unlinking it. It is one `mv` from being restored, and the roster never looks inside a dotted subdirectory, so an archived member stays gone from the team. Deleting a second card of the same name never overwrites the first archive.
+- `seo` leaves the retired-seed list, with a note saying why it must not come back.
+
 ## py-1.42.10 — 2026-10-21 — The sign-in code is actually submitted
 
 Both live sign-ins after py-1.42.9 waited 60 s with no answer. The daemon wrote the code and Enter in one go; for a real code (~90 characters) Claude Code treats that as a paste and keeps the Enter inside it, so nothing was submitted (a 24-character test code did not show it). The code and Enter are now separate writes; verified against the real CLI with a 92-character code (answered in 0.8 s). On failure the daemon now logs what the CLI printed, with anything token-like masked.
