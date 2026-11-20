@@ -1,0 +1,8 @@
+{
+  "description": "both audit points have a reply row",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/audits/a1.yaml": "points: [P1, P2]\nreplies:\n  - {id: P1, verdict: A, change: \"x\", where: \"src/core/main.py\"}\n  - {id: P2, verdict: R, change: \"none\", where: \"-\"}\n"
+  },
+  "expect": "passed"
+}

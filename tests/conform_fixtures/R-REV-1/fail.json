@@ -1,0 +1,9 @@
+{
+  "description": "closed MAJOR without a negative control",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    "tests/test_turns.py": "def test_answer():\n    assert True\n",
+    ".meshkore/reviews/r1.json": "{\n \"reviewer\": \"reviewer\",\n \"findings\": [\n  {\n   \"id\": \"F1\",\n   \"severity\": \"MAJOR\",\n   \"status\": \"closed\",\n   \"test\": \"tests/test_turns.py::test_answer\",\n   \"negative_control\": null\n  }\n ]\n}"
+  },
+  "expect": "failed"
+}

@@ -1,0 +1,6 @@
+{
+  "description": "capabilities declared without operates-service, multi-tenant",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {},
+  "expect": "not-applicable"
+}

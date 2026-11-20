@@ -1,0 +1,26 @@
+{
+  "description": "the inventory has zero entries",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/test-inventory.yaml": "tests: []\n",
+    ".meshkore/evidence/r-tst-1-1.json": {
+      "evidence": {
+        "check_id": "R-TST-1",
+        "check_definition_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "inputs_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "subject_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "component": "core",
+        "author_principal": "developer@conv-1",
+        "runner_id": "runner-1",
+        "result": "passed",
+        "started_at": "2026-11-01T10:00:00Z",
+        "finished_at": "2026-11-01T10:05:00Z"
+      },
+      "sign_with": "runner-1"
+    }
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

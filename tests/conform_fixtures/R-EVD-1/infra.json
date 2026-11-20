@@ -1,0 +1,11 @@
+{
+  "description": "an evidence file is not valid JSON",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/evidence/broken.json": "{not json"
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

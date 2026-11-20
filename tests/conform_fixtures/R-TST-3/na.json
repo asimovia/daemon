@@ -1,0 +1,7 @@
+{
+  "description": "R-TST-3 na: impossible",
+  "capabilities_note": "-",
+  "tree": {},
+  "expect": "impossible",
+  "reason": "applies_if is `true`: the rule applies to every component, so a not-applicable tree cannot exist."
+}

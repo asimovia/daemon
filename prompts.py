@@ -1034,7 +1034,10 @@ class BriefingPipeline:
                 "of work. Omit it and the daemon assumes you answered EVERY open request you were holding. The daemon "
                 "strips the line from the chat and posts it to whoever asked. No report = outcome `no-report` = "
                 "counted as a failure. Never claim `success` for code you committed without its real sha; when your "
-                "profile leaves commits to `git-manager`, `commit` is null and `files` lists what you changed. Do not "
+                "profile leaves commits to `git-manager`, `commit` is null and `files` lists what you changed. When you DID "
+                'commit, add `"commits":["<sha>",…]` with every sha: the daemon binds them to your session, which is '
+                "what keeps you from approving your own change (Standard §38). A reviewer adds "
+                '`"findings":{"blocker":N,"major":N,"minor":N}`. Do not '
                 "print the report object anywhere else in your reply — it is for the agents, the operator reads your prose.",
                 "3. **Commits**: your trailers are `Agent: <your member id>`, `Model:`, `MeshKore:` — and, because this "
                 "work was delegated, `Parent: <parent member id>@<parent conv>` (Standard §9.1). Name the task id in the "

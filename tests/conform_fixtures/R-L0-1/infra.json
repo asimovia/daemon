@@ -1,0 +1,11 @@
+{
+  "description": "STANDARD_VERSION is not an integer",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/STANDARD_VERSION": "forty\n"
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

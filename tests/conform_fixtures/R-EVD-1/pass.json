@@ -1,0 +1,6 @@
+{
+  "description": "one runner registered with a valid ed25519 key",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {},
+  "expect": "passed"
+}

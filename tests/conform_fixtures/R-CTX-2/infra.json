@@ -1,0 +1,12 @@
+{
+  "description": "every node is on-demand: zero nodes to measure",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/context/_index.yaml": "version: 1\nbudget: {tokens: 4500}\nnodes:\n  - {id: project, title: \"P\", load: on-demand, src: context/overview.md}\n",
+    ".meshkore/context/overview.md": "# Overview\nA fixture.\n"
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

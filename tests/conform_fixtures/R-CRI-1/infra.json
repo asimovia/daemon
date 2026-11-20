@@ -1,0 +1,11 @@
+{
+  "description": "the criteria file holds zero CRIT lines",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/context/criteria.md": "# Criteria\n\nNothing yet.\n\n## Contradictions\n\n| Criterion | Conflicts with | Since |\n|---|---|---|\n"
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

@@ -305,6 +305,14 @@ class QueryMixin:
             # daemon that HAS the endpoint from one that doesn't, rather than
             # reading a 404 as "this file needs no snapshot".
             "snapshots.v1",
+            # Standard v40 §29 — GET /conformance[?target=&full=1]: the
+            # reference evaluator over this project (data-only; the daemon
+            # never runs a component's checks). §36.4/§38 — POST /approvals
+            # records an approval bound to the author principals the daemon
+            # recorded at delegation; 409 self-approval when the approver
+            # authored a commit in the digest. GET /approvals lists them.
+            "conformance",
+            "approvals",
             # py-1.34.0 DAH2 — the GET surface is FAIL-CLOSED. `route_get` now
             # has a single global auth gate driven by the declarative
             # PUBLIC_GET_EXACT / PUBLIC_GET_PREFIXES tables, mirroring the one

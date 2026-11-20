@@ -1,0 +1,6 @@
+{
+  "description": "capabilities declared without owns-persistent-data, publishes-package",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {},
+  "expect": "not-applicable"
+}

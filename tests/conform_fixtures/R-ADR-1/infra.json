@@ -1,0 +1,9 @@
+{
+  "description": "zero decision records",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {},
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

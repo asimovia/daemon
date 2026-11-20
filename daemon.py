@@ -74,6 +74,8 @@ from claudeauth import ClaudeAuthMixin  # noqa: E402
 from credapi import CredMixin  # noqa: E402
 from readapi import QueryMixin  # noqa: E402
 from snapshots import SnapshotsMixin  # noqa: E402
+from principals import PrincipalsMixin  # noqa: E402 — v40 §29.4 principals + §36.4 approvals
+from conformsvc import ConformanceMixin  # noqa: E402 — v40 §29 GET /conformance
 from walls import WallsMixin  # noqa: E402
 from lifecycle import LifecycleMixin  # noqa: E402
 from selfupdatesvc import SelfUpdateMixin  # noqa: E402
@@ -261,6 +263,8 @@ class Daemon(
     ProvidersMixin,
     VerifyMixin,
     SnapshotsMixin,
+    PrincipalsMixin,
+    ConformanceMixin,
     WallsMixin,
     ProjectsMixin,
     RemoteControlMixin,

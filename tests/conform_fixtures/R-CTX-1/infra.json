@@ -1,0 +1,11 @@
+{
+  "description": "nodes is not a list",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/context/_index.yaml": "version: 1\nnodes: 5\n"
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

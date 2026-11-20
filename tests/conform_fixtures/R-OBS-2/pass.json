@@ -1,0 +1,10 @@
+{
+  "description": "the uncaptured flow is identified debt",
+  "capabilities_note": "component core, capabilities: [operates-service]",
+  "tree": {
+    ".meshkore/conformance.yaml": "standard: 40\ncomponents:\n  - id: core\n    capabilities: [operates-service]\n    target: L1\nrunners:\n  - id: runner-1\n    public_key: \"{{pubkey:runner-1}}\"\n",
+    ".meshkore/catalog/_flows.yaml": "flows:\n  - {from: core, to: store, via: data, captured: false}\n  - {from: core, to: core, via: call, captured: true}\n",
+    ".meshkore/baselines/uncaptured-flows.yaml": "items: [\"core->store\"]\n"
+  },
+  "expect": "passed"
+}

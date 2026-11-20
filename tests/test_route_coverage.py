@@ -115,6 +115,12 @@ EXERCISE = [
     # unknown-route fall-through, so it proves the handler ran.
     ("GET", "/snapshots", True, {("==", "/snapshots")}),
     ("GET", "/snapshots/__probe__", True, {("startswith", "/snapshots/")}),
+    # ── Standard v40 §29 / §36.4 — conformance + approvals ──
+    # /conformance answers 200, or 503 conform-/standard-unavailable on a
+    # build or machine without the evaluator or the standard: never the
+    # fall-through. /approvals lists records (200 {approvals: []}).
+    ("GET", "/conformance", True, {("==", "/conformance")}),
+    ("GET", "/approvals", True, {("==", "/approvals")}),
     ("GET", "/debug/tail", True, {("==", "/debug/tail")}),
     ("GET", "/reload", True, {("==", "/reload")}),
     ("GET", "/auth/challenge?nonce=probe", False, {("==", "/auth/challenge")}),
@@ -239,6 +245,10 @@ EXERCISE = [
     # §20 create with no `paths` → 400, and DELETE of an unknown bucket → 404.
     ("POST", "/snapshots", True, {("==", "/snapshots")}),
     ("DELETE", "/snapshots/__probe__", True, {("startswith", "/snapshots/")}),
+    # v40 — POST /approvals {} → 400 approver_principal required (wired).
+    ("POST", "/approvals", True, {("==", "/approvals")}),
+    # v40 §38 — POST /team/optional {} → 200 {available: [...]} (no write).
+    ("POST", "/team/optional", True, {("==", "/team/optional")}),
     # ── DC-5 (daemon-centralized) — global /projects API ──
     # GET no-auth (boot discovery); POST {} → 400 path-required; DELETE of an
     # unknown id → 404 unknown-project. All prove "wired" (none is the

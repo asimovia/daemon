@@ -274,6 +274,10 @@ def route_post(self, daemon):  # noqa: N802
         if not mid:
             return self._json(400, {"error": "team member id required"})
         return self._json(*daemon.team_duplicate_http(mid))
+    # v40 §38 — add opt-in cards (planner / reviewer / tester). `{}` lists
+    # what is offered; never automatic, never overwrites.
+    if p == "/team/optional":
+        return self._json(*daemon.team_seed_optional_http(self._read_json_body()))
     # ATM9: create a team member.
     if p == "/team":
         return self._json(*daemon.team_create_http(self._read_json_body()))
@@ -283,6 +287,10 @@ def route_post(self, daemon):  # noqa: N802
     # to call since v19; until now it 404'd.
     if p == "/snapshots":
         return self._json(*daemon.snapshot_create(self._read_json_body()))
+    # Standard v40 §36.4/§38 — record an independent approval; 409
+    # self-approval when the approver authored a commit in the digest.
+    if p == "/approvals":
+        return self._json(*daemon.approval_create(self._read_json_body()))
 
     # D-CRON-04: trigger + cancel a cron job.
     if p.startswith("/cron/") and p.endswith("/trigger"):

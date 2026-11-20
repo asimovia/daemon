@@ -1,0 +1,10 @@
+{
+  "description": "docs points to a missing file",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/catalog/core.yaml": "apiVersion: meshkore.com/v1\nkind: Component\nmetadata:\n  name: core\n  description: \"The fixture core.\"\nspec:\n  type: library\n  owner: team-fixture\n  lifecycle: production\n  visibility: public\n  paths: [src/core/]\n  entry: [\"src/core/main.py:run\"]\n  providesApis: []\n  consumesApis: []\n  dependsOn: []\n  data: []\n  emits: []\n  failover: {mode: none}\n  docs: docs/missing.md\n",
+    "src/core/main.py": "def run():\n    return 1\n",
+    "docs/core.md": "# core\n"
+  },
+  "expect": "failed"
+}

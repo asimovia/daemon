@@ -1,0 +1,9 @@
+{
+  "description": "the decision cites a missing initiative",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/docs/decisions/2026-01-02-use-sqlite.md": "---\nstatus: accepted\ndate: 2026-01-02\ndeciders: [owner]\ninitiative: ghost\ncomponents: [core]\n---\n# Use SQLite\n\n## Context and Problem\nx\n\n## Decision Drivers\nx\n\n## Considered Options\nx\n\n## Decision Outcome\nx\n\n## Consequences\nx\n\n## Confirmation\nChecked live on 2026-01-03.\n",
+    ".meshkore/roadmap/initiatives/init-a.md": "---\nid: init-a\ntitle: \"init-a\"\nstatus: active\nlane: fast\nrisk: {exposure: low, privilege: low, data_class: low, compatibility: low, blast_radius: low, reversibility: low}\n---\n# init-a\n"
+  },
+  "expect": "failed"
+}

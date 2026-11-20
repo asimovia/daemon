@@ -1,0 +1,8 @@
+{
+  "description": "AGENT_INSTRUCTIONS.md is missing from the layout",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/public/AGENT_INSTRUCTIONS.md": null
+  },
+  "expect": "failed"
+}

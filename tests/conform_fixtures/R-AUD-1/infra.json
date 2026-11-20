@@ -1,0 +1,11 @@
+{
+  "description": "points is not a list",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/audits/a1.yaml": "points: 3\n"
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

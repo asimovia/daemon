@@ -1,0 +1,23 @@
+{
+  "description": "trusted record (runner-1) reports failed",
+  "capabilities_note": "component core, capabilities: [publishes-public-artifacts]",
+  "tree": {
+    ".meshkore/conformance.yaml": "standard: 40\ncomponents:\n  - id: core\n    capabilities: [publishes-public-artifacts]\n    target: L1\nrunners:\n  - id: runner-1\n    public_key: \"{{pubkey:runner-1}}\"\n",
+    ".meshkore/evidence/r-dis-1-1.json": {
+      "evidence": {
+        "check_id": "R-DIS-1",
+        "check_definition_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "inputs_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "subject_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "component": "core",
+        "author_principal": "developer@conv-1",
+        "runner_id": "runner-1",
+        "result": "failed",
+        "started_at": "2026-11-01T10:00:00Z",
+        "finished_at": "2026-11-01T10:05:00Z"
+      },
+      "sign_with": "runner-1"
+    }
+  },
+  "expect": "failed"
+}

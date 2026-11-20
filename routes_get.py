@@ -465,6 +465,12 @@ def route_get(self, daemon):  # noqa: N802
     # unauthenticated peers (they are verbatim source copies).
     if p == "/snapshots":
         return self._json(*daemon.snapshot_list(q.get("limit") or 0))
+    # Standard v40 §29 — the evaluator's verdict on this project (data-only:
+    # never runs project checks). §36.4 — the approval records. Both private.
+    if p == "/conformance":
+        return self._json(*daemon.conformance(q))
+    if p == "/approvals":
+        return self._json(*daemon.approval_list())
     if p.startswith("/snapshots/"):
         rest = p[len("/snapshots/") :]
         if "/files/" in rest:

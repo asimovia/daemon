@@ -1,0 +1,8 @@
+{
+  "description": "fast lane while exposure is high, no owner approval",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/roadmap/initiatives/init-a.md": "---\nid: init-a\ntitle: \"init-a\"\nstatus: active\nlane: fast\nrisk: {exposure: high, privilege: low, data_class: low, compatibility: low, blast_radius: low, reversibility: low}\n---\n# init-a\n"
+  },
+  "expect": "failed"
+}

@@ -29,6 +29,7 @@ import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
 from team import (
+    OPTIONAL_SEED_FILES,
     SINGLE_AGENT_ID,
     STRONGEST_MODEL_ALIAS,
     TeamError,
@@ -132,6 +133,27 @@ class TeamMixin:
             member["token"] = TeamTokenStore(self.paths).ensure(mid)
         self._team_broadcast("team.created", mid)
         return 201, member
+
+    def team_seed_optional_http(
+        self, body: Dict[str, Any]
+    ) -> Tuple[int, Dict[str, Any]]:
+        """v40 §38 — `POST /team/optional {ids:[...]}` writes the requested
+        opt-in cards; without `ids` it answers the catalog (200)."""
+        if not isinstance(body, dict):
+            return 400, {"error": "JSON object body required"}
+        ids = body.get("ids")
+        available = sorted(OPTIONAL_SEED_FILES)
+        if ids in (None, [], ""):
+            return 200, {"available": available}
+        if not isinstance(ids, list):
+            return 400, {"error": "ids must be a list", "available": available}
+        try:
+            out = self.team_store.team_seed_optional([str(i) for i in ids])
+        except OSError as e:
+            return 500, {"error": f"could not write card: {e}"}
+        for mid in out["written"]:
+            self._team_broadcast("team.created", mid)
+        return (201 if out["written"] else 200), {**out, "available": available}
 
     def team_update_http(
         self, mid: str, patch: Dict[str, Any]

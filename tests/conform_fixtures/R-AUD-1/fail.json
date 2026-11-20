@@ -1,0 +1,8 @@
+{
+  "description": "P2 has no reply row",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/audits/a1.yaml": "points: [P1, P2]\nreplies:\n  - {id: P1, verdict: A, change: \"x\", where: \"y\"}\n"
+  },
+  "expect": "failed"
+}

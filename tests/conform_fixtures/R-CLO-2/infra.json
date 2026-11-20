@@ -1,0 +1,14 @@
+{
+  "description": "an initiative file is not valid UTF-8",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/docs/decisions/2026-01-02-use-sqlite.md": "---\nstatus: accepted\ndate: 2026-01-02\ndeciders: [owner]\ninitiative: init-a\ncomponents: [core]\n---\n# Use SQLite\n\n## Context and Problem\nx\n\n## Decision Drivers\nx\n\n## Considered Options\nx\n\n## Decision Outcome\nx\n\n## Consequences\nx\n\n## Confirmation\nChecked live on 2026-01-03.\n",
+    ".meshkore/roadmap/initiatives/init-a.md": {
+      "base64": "//4gbm90IHV0Zi04IMMo"
+    }
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

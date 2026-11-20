@@ -49,6 +49,7 @@ MODULES = [
     "fsatomic.py",
     "timeutil.py",
     "yamlparse.py",
+    "conform.py",  # v40 `meshkore conform` — data-only reference evaluator; deps: crypto_ed25519, yamlparse
     "timeline.py",
     "utils.py",
     "sweeper.py",  # DAH1 — ProjectSweeper base for the per-project background loops (deps: utils).
@@ -101,6 +102,8 @@ MODULES = [
     "fsread.py",
     "walls.py",
     "snapshots.py",  # Standard §20 (v19) file snapshots — DAH1; deps: fsatomic, utils, paths
+    "principals.py",  # v40 §29.4/§36.4 — author principals + approvals; deps: fsatomic, utils
+    "conformsvc.py",  # v40 §29 — GET /conformance; deps: nethttp, utils (conform imported lazily)
     "chatread.py",
     "credapi.py",
     "runnerutil.py",

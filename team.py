@@ -63,7 +63,7 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from clidrivers import driver_for, known_ids
 from fsatomic import atomic_write_text
@@ -182,6 +182,9 @@ _FIELD_ORDER = (
     # BT-19 — `single` (one session batches every brief: git-manager,
     # deployer) or `per-brief` (a fresh session per brief, run in parallel).
     "sessions",
+    # v40 §38 — the independence roles this member may take on a change:
+    # author / reviewer / tester / analyst. Optional; absent = unrestricted.
+    "can_be",
     "created",
     "updated",
 )
@@ -206,7 +209,10 @@ LEGACY_FIELDS = frozenset(
     }
 )
 
-_LIST_FIELDS = frozenset({"context"})
+_LIST_FIELDS = frozenset({"context", "can_be"})
+
+#: v40 §38 — the roles a card's `can_be` may name.
+CAN_BE_ROLES = ("author", "reviewer", "tester", "analyst")
 
 _QUOTED_FIELDS = frozenset({"title"})
 
@@ -436,6 +442,18 @@ def validate_member(fm: Dict[str, Any]) -> None:
     sessions = str(fm.get("sessions") or "").strip().lower()
     if sessions and sessions not in SESSION_MODES:
         raise TeamValidationError(f"sessions must be one of {SESSION_MODES}")
+    # v40 §38 — `can_be` is optional; when present, a list of known roles.
+    can_be = fm.get("can_be")
+    if can_be not in (None, "", []):
+        if not isinstance(can_be, list):
+            raise TeamValidationError(
+                f"can_be must be a list drawn from {CAN_BE_ROLES}"
+            )
+        for role in can_be:
+            if str(role or "").strip().lower() not in CAN_BE_ROLES:
+                raise TeamValidationError(
+                    f"can_be entry {role!r} is not one of {CAN_BE_ROLES}"
+                )
     # GA-4 — `context` names branches of the knowledge tree
     # (`context/_index.yaml`). Validated as slugs only: whether a branch
     # EXISTS is a per-project question the briefing answers at spawn time
@@ -653,6 +671,25 @@ class TeamStore:
             written += 1
         return written
 
+    def team_seed_optional(self, ids: List[str]) -> Dict[str, Any]:
+        """v40 §38 — write the requested OPT-IN cards (planner, reviewer,
+        tester). Never overwrites: an id already on the roster is skipped
+        with its reason. Returns `{"written": [...], "skipped": [...]}`."""
+        written: List[str] = []
+        skipped: List[Dict[str, str]] = []
+        for raw in ids or []:
+            mid = str(raw or "").strip()
+            if mid not in OPTIONAL_SEED_FILES:
+                skipped.append({"id": mid, "reason": "not an optional card"})
+                continue
+            if self.exists(mid):
+                skipped.append({"id": mid, "reason": "already on the roster"})
+                continue
+            self.dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self._path(mid), OPTIONAL_SEED_FILES[mid])
+            written.append(mid)
+        return {"written": written, "skipped": skipped}
+
     def migrate_to_minimal_schema(self) -> List[str]:
         """GA-1 — rewrite this project's cards into the minimal schema.
 
@@ -751,6 +788,15 @@ class TeamStore:
             f = self._path(mid)
             if not f.is_file():
                 continue
+            # v40 — `tester` is retired as a v29 seed but offered again as an
+            # opt-in card (OPTIONAL_SEED_FILES). A card carrying `can_be` is
+            # the new one, added on purpose: never archive it.
+            try:
+                fm_now, _ = split_member_file(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                fm_now = {}
+            if fm_now.get("can_be"):
+                continue
             try:
                 archive.mkdir(parents=True, exist_ok=True)
                 f.replace(archive / f.name)
@@ -805,7 +851,11 @@ class TeamStore:
                     continue
                 self._path(mid).write_text(SEED_FILES[mid], encoding="utf-8")
                 written.append(mid)
-            if self.exists(SINGLE_AGENT_ID) and SINGLE_AGENT_ID not in offered:
+            # The body upgrade is NOT gated on the offer marker: every v38
+            # project's marker already lists a01, and a shipped body must
+            # still reach each new edition (v40 §42). `body_is_shipped` is
+            # what keeps an operator's edited card untouched.
+            if self.exists(SINGLE_AGENT_ID):
                 f = self._path(SINGLE_AGENT_ID)
                 fm, body = split_member_file(f.read_text(encoding="utf-8"))
                 if body_is_shipped(body) and body.strip() != A01_BODY.strip():
@@ -950,6 +1000,11 @@ def _normalise_payload(payload: Dict[str, Any], *, today: str) -> Dict[str, Any]
         "created": str(payload.get("created") or today),
         "updated": today,
     }
+    can_be = payload.get("can_be")
+    if isinstance(can_be, list) and can_be:
+        fm["can_be"] = [str(r).strip().lower() for r in can_be if str(r or "").strip()]
+    elif can_be not in (None, "", []):
+        fm["can_be"] = can_be  # validate_member rejects it with a clear message
     return fm
 
 
@@ -993,6 +1048,8 @@ _SHIPPED_ARCHITECT_BODIES = frozenset(
         "e8aea9221315d64042e434f66632f5a8",  # pre-v29 "Architect Master"
         "d31d1ede10f0136cd4f36fc2d68f2ea1",  # v36 "Architect"
         "4b57391d65b30094be933c3f07eb671b",  # v37 "Architect Agent" (does it all)
+        "76499a928c506d2322e76468bdefbe9e",  # v37 "Architect Agent" as shipped in py-1.38.x
+        "f7393c8127132ad19a98a844b75a68b7",  # v38 "Architect Agent" — the coordinator
     }
 )
 
@@ -1012,9 +1069,10 @@ def body_is_shipped(body: str) -> bool:
 #: its own profile and slice, and the Architect keeps the plan.
 A01_BODY = """# Architect Agent
 
-You coordinate this project: you hold the plan, hand each piece of work to
-the teammate whose profile fits it, and chain the next step from their
-report.
+You orchestrate this project: you hold the plan, run each change through
+the lifecycle, hand every piece of work to the teammate whose profile fits
+it, and chain the next step from their report. You never write nor approve
+the change you orchestrate.
 
 ## Where things are
 
@@ -1023,21 +1081,36 @@ report.
   `(initiative, task)` pair; create the pair when none fits.
 - Knowledge: the context tree in `.meshkore/context/`; runbooks in
   `.meshkore/workflows/INDEX.md`.
+- Cold start: also read `.meshkore/conformance.yaml` (what each component
+  claims) and the last evidence records, so you know what is earned.
 
 ## How you work
 
+- **Pick the lane** (Standard §30) as the MAXIMUM of the risk factors —
+  exposure, privilege, data class, compatibility, blast radius,
+  reversibility. An unknown factor counts as high; only the owner can
+  downgrade a lane. `fast` builds and closes; `standard` adds a short
+  design, review and verify; `programme` runs every phase.
 - **Delegate, don't absorb.** For each step write a short brief (what,
   acceptance, where the code is), `delegate` it to the member from
   `## Your team`, and end your turn — the daemon wakes you with the report.
-  Each teammate loads its own profile and only its slice of the context;
-  your thread stays about the plan.
-- The usual chain is `developer` (build + test) → `git-manager` (commit,
+  The usual chain is `developer` (build + test) → `git-manager` (commit,
   PR or release) → `deployer` (ship + verify). Skip the steps a change does
   not need; give independent steps to different teammates at once.
-- Do small things yourself — a one-line fix, a roadmap edit, an answer.
-  Delegation is for work with its own shape.
-- The team is whoever `## Your team` lists. If it lists nobody, do the work
-  yourself.
+- **Independence.** Reviews go to a FRESH `reviewer` session briefed with
+  the spec and the code, never with the author's conclusions. Append your
+  decision to each review. Approvals come from the owner policy, never from
+  you or the author: the daemon refuses `409 self-approval` when the
+  approver authored a commit in the digest.
+- Do small things yourself — a roadmap edit, an answer. Delegation is for
+  work with its own shape. The team is whoever `## Your team` lists; if it
+  lists nobody, do the work yourself.
+
+## Before you call it done
+
+The closure rows, a clean `meshkore conform --target <edition>` on the
+integration commit, the SHA, the build, and what was and was not verified.
+Missing any of them, it is not done — say which.
 
 ## Talking to the operator
 
@@ -1158,7 +1231,75 @@ else, open the doc or the source before you answer.
 You answer the caller directly and do not delegate.
 """
 
+PLANNER_BODY = """# Planner
+
+You diagnose, design and plan; you never write code.
+
+## How you work
+
+- Diagnose first: a reproduction, or a stated hypothesis for greenfield
+  work, with `file:line` at a pinned commit.
+- Design: a short doc with the invariants, failure modes, the experiment
+  that will judge it (criteria before data) and how to recover.
+- Plan in commit-sized slices, each with its test and, where it is
+  critical, a negative control. Keep measured, proposed and not verified
+  apart.
+
+## Team
+
+You report to whoever briefed you, with the paths of what you wrote. The
+code is the developer's; the decisions are the owner's.
+"""
+
+REVIEWER_BODY = """# Reviewer
+
+You review a change independently. You start fresh, briefed with the spec
+and the code — never with the author's conclusions — and you never merge
+your own suggestions.
+
+## How you work
+
+- Review the change digest you were given against the spec sections and
+  invariants it names. Probe it; a claim you did not check is "not
+  verified", never "fine".
+- Each finding: severity (BLOCKER: breaks an invariant or silently loses
+  or duplicates input or an effect; MAJOR: fix, may proceed in parallel;
+  MINOR: fix if cheap), `file:line`, the mechanism, the required property,
+  and the test plus negative control that would prove the fix.
+- Verdict: go, go with changes, or which step cannot close without which
+  findings.
+
+## Team
+
+You report to whoever briefed you. Your ⟦report⟧ carries
+`"findings":{"blocker":N,"major":N,"minor":N}`. You suggest fixes; the
+owner decides.
+"""
+
+TESTER_BODY = """# Tester
+
+You build what proves the product works: instruments, experiments, corpora
+and reports. You never touch product code.
+
+## How you work
+
+- Instruments live outside product code and are tested themselves.
+- Run experiments against the committed definition: criteria first, then
+  data. Report before and after, and every failure as it is.
+- Keep corpora reproducible and stripped of private data.
+
+## Team
+
+You report to whoever briefed you: what ran, against which commit, the
+result and what it does not cover.
+"""
+
 SEED_FILES: Dict[str, str] = {}
+
+#: v40 §38 — OPT-IN cards. Offered (`TeamStore.team_seed_optional`,
+#: `POST /team/optional`), never written by `seed_defaults` or
+#: `ensure_canonical_members`: the base team stays the five members.
+OPTIONAL_SEED_FILES: Dict[str, str] = {}
 
 
 def _seed(
@@ -1169,6 +1310,8 @@ def _seed(
     context,
     body: str,
     exposure: str = "internal",
+    can_be=None,
+    target: Optional[Dict[str, str]] = None,
 ) -> None:
     fm = {
         "id": mid,
@@ -1184,7 +1327,9 @@ def _seed(
     }
     if mid in SINGLE_SESSION_DEFAULT_IDS:
         fm["sessions"] = "single"
-    SEED_FILES[mid] = serialise_member(fm, body)
+    if can_be:
+        fm["can_be"] = list(can_be)
+    (SEED_FILES if target is None else target)[mid] = serialise_member(fm, body)
 
 
 #: BT-1 (base-team, v38) — the team a project is born with. Five, not ten
@@ -1225,4 +1370,38 @@ _seed(
     ["overview", "product", "architecture", "glossary"],
     CONSULTANT_BODY,
     exposure="external",
+)
+
+#: v40 §38 — the opt-in roles. Each `can_be` names what the card may take
+#: on a change; the planner authors designs, never code.
+OPTIONAL_TEAM = ("planner", "reviewer", "tester")
+_seed(
+    "planner",
+    "Planner",
+    "claude-code",
+    "opus",
+    ["architecture", "constraints", "criteria"],
+    PLANNER_BODY,
+    can_be=["author", "analyst"],
+    target=OPTIONAL_SEED_FILES,
+)
+_seed(
+    "reviewer",
+    "Reviewer",
+    "claude-code",
+    "opus",
+    ["architecture", "constraints", "criteria"],
+    REVIEWER_BODY,
+    can_be=["reviewer"],
+    target=OPTIONAL_SEED_FILES,
+)
+_seed(
+    "tester",
+    "Tester",
+    "claude-code",
+    "opus",
+    ["architecture", "criteria"],
+    TESTER_BODY,
+    can_be=["tester", "analyst"],
+    target=OPTIONAL_SEED_FILES,
 )

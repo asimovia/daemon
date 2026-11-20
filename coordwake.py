@@ -112,6 +112,15 @@ class WakeMixin:
         # requester once; `parent_conv` being passed in means we are already
         # inside that loop and must not re-enter it.
         if parent_conv is None:
+            # v40 §29.4 — bind the commits this turn's ⟦report⟧ names to the
+            # session that authored them, once per turn (the per-parent
+            # re-entry below passes parent_conv and skips this).
+            bind = getattr(self, "_principal_bind_report", None)
+            if bind is not None and child_report:
+                try:
+                    bind(child_conv, child_report)
+                except Exception as e:  # noqa: BLE001 — never block a wake
+                    _log(f"principals: bind failed for {child_conv}: {e}")
             pending = self._delegation_requests(child_conv)
             # BT-10 — a `progress` report is a status line, not an answer:
             # wake whoever asked WITHOUT closing anything.
@@ -330,7 +339,9 @@ class WakeMixin:
                 "initiative it belongs to (or emit the end-of-pass summary "
                 "if nothing anywhere is ready)."
             )
-        report_block = self._format_report_block(child_report)
+        report_block = self._format_findings_line(
+            child_report
+        ) + self._format_report_block(child_report)
         wake_text = (
             f"[architect-wake] Subagent `{child_conv}`{agent_tag}{task_tag} finished{exit_tag}.\n\n"
             f"{verdict_line}\n\n"
@@ -490,6 +501,12 @@ class WakeMixin:
             commit = r.get("commit")
             if commit:
                 fields["commit"] = str(commit)[:64]
+            commits = r.get("commits")
+            if isinstance(commits, list) and commits:
+                fields["commits"] = [str(c)[:64] for c in commits[:50]]
+            findings = self._report_findings(child_report)
+            if findings is not None:
+                fields["findings"] = findings
             self._emit_delegate_event(pconv, "delegate.report", **fields)
 
     # ── BT-10 / BT-11: progress reports and sessions that close ──────
@@ -823,6 +840,43 @@ class WakeMixin:
         return cls._OUTCOME_ALIASES.get(raw, raw)
 
     @staticmethod
+    def _report_findings(report: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:
+        """v40 §38 — a reviewer's `findings: {blocker, major, minor}` as
+        non-negative counts, or None when the report carries none. Keys are
+        case-insensitive; a missing severity counts 0; garbage counts 0."""
+        raw = (report or {}).get("findings")
+        if not isinstance(raw, dict):
+            return None
+        low = {str(k).strip().lower(): v for k, v in raw.items()}
+        out: Dict[str, int] = {}
+        for sev in ("blocker", "major", "minor"):
+            v = low.get(sev, 0)
+            if isinstance(v, list):
+                v = len(v)
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                n = 0
+            out[sev] = max(0, n)
+        return out
+
+    @classmethod
+    def _format_findings_line(cls, report: Optional[Dict[str, Any]]) -> str:
+        f = cls._report_findings(report)
+        if f is None:
+            return ""
+        line = (
+            f"Review findings: {f['blocker']} BLOCKER · {f['major']} MAJOR · "
+            f"{f['minor']} MINOR."
+        )
+        if f["blocker"]:
+            line += (
+                " A BLOCKER blocks the step it names: do not close or merge until "
+                "each one is fixed with a test and a negative control, then re-reviewed."
+            )
+        return line + "\n\n"
+
+    @staticmethod
     def _format_report_block(report: Optional[Dict[str, Any]]) -> str:
         """Render the child's ⟦report⟧ as a fenced JSON block for the wake
         text, or "" when the child gave none."""
@@ -939,6 +993,7 @@ class WakeMixin:
             wake_text = (
                 f"[delegate-wake] {who}{req_tag}{task_tag} finished{exit_tag}.\n\n"
                 f"{verdict}\n\n"
+                f"{self._format_findings_line(child_report)}"
                 f"{self._format_report_block(child_report)}"
                 f"Result preview:\n{preview}\n\n"
                 "Continue your own task from here. If you still have other children "

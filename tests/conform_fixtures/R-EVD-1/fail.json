@@ -1,0 +1,8 @@
+{
+  "description": "no runner registered",
+  "capabilities_note": "component core, capabilities: []",
+  "tree": {
+    ".meshkore/conformance.yaml": "standard: 40\ncomponents:\n  - id: core\n    capabilities: []\n    target: L1\n"
+  },
+  "expect": "failed"
+}

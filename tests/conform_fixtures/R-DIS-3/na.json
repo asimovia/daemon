@@ -1,0 +1,6 @@
+{
+  "description": "the component publishes no public artifacts",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {},
+  "expect": "not-applicable"
+}

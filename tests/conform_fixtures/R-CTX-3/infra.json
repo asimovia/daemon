@@ -1,0 +1,11 @@
+{
+  "description": "zero context/*.md files exist",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/context/_index.yaml": "version: 1\nnodes:\n  - {id: project, title: \"P\", desc: \"d\", load: skeleton}\n"
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

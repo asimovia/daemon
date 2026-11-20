@@ -1,0 +1,8 @@
+{
+  "description": "approver is not the author",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/approvals/a1.json": "{\n \"change_digest\": \"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\n \"scope\": [\n  \"src/core/\"\n ],\n \"author_principal\": \"developer@conv-1\",\n \"approver_principal\": \"owner@rjj\",\n \"at\": \"2026-11-01T12:00:00Z\"\n}"
+  },
+  "expect": "passed"
+}

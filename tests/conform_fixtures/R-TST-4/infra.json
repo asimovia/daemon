@@ -1,0 +1,12 @@
+{
+  "description": "risks is not a list",
+  "capabilities_note": "component core, capabilities: [executes-external-effects]",
+  "tree": {
+    ".meshkore/conformance.yaml": "standard: 40\ncomponents:\n  - id: core\n    capabilities: [executes-external-effects]\n    target: L1\nrunners:\n  - id: runner-1\n    public_key: \"{{pubkey:runner-1}}\"\n",
+    ".meshkore/risk/core.yaml": "risks: 4\n"
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

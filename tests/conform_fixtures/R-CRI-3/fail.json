@@ -1,0 +1,9 @@
+{
+  "description": "an untested criterion is not identified debt",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/context/criteria.md": "# Criteria\n\n- **CRIT-A1 · Every turn is answered.** — since 2026-01-01 · tests tests/test_turns.py::test_answer · src/core/main.py\n- **CRIT-A2 · Replies are short.** — since 2026-01-02 · tests none · src/core/main.py\n\n## Contradictions\n\n| Criterion | Conflicts with | Since |\n|---|---|---|\n",
+    "tests/test_turns.py": "def test_answer():\n    assert True\n"
+  },
+  "expect": "failed"
+}

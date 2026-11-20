@@ -1,0 +1,13 @@
+{
+  "description": "the criteria file is not valid UTF-8",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/context/criteria.md": {
+      "base64": "//4gbm90IHV0Zi04IMMo"
+    }
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "infra"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "description": "the component does not operate a service",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/catalog/_flows.yaml": "flows:\n  - {from: core, to: store, via: data, captured: false}\n  - {from: core, to: core, via: call, captured: true}\n"
+  },
+  "expect": "not-applicable"
+}

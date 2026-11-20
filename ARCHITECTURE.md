@@ -89,6 +89,8 @@ behaviour:
 | `ProvidersMixin` (`providersvc`) | `/config/providers` + the machine-global key store + `resolve_provider` |
 | `VerifyMixin` (`verifysvc`) | `POST /verify` — local CDP run or remote A2A verify agent |
 | `SnapshotsMixin` (`snapshots`) | Standard §20 file snapshots: `POST/GET/DELETE /snapshots*` |
+| `PrincipalsMixin` (`principals`) | Standard v40 §29.4/§36.4/§38: author principal recorded at delegation, report commits bound in `.runtime/principals.jsonl`, `POST/GET /approvals` (409 `self-approval`) |
+| `ConformanceMixin` (`conformsvc`) | Standard v40 §29: `GET /conformance` — runs the data-only evaluator (`conform`, imported lazily) against the cached `standard.json#method`; never runs project checks |
 | `ProjectsMixin` (`projectsapi`) | `/projects` — the GLOBAL project registry (adopt / create / unregister) |
 | `RemoteControlMixin` (`remotectl`) | `/remote/token` — the machine-level remote-control credential (CPL-2) |
 | `StateManager` (`state.py`) | the FS-poll loop (a held object, not a mixin) |
@@ -137,6 +139,10 @@ behaviour:
 - `tests/test_wsframe.py` — the frame codec: every length boundary masked and
   unmasked, mask symmetry, the payload ceiling refused before the body is
   read, control opcodes, fragmentation, truncation.
+- `tests/test_v40_governance.py` — v40: principal recorded at delegation and
+  bound on report, `409 self-approval`, unbound commits reported, `can_be`,
+  reviewer `findings` reaching the parent, opt-in cards never auto-added,
+  `/conformance` claimed-vs-met over a stub evaluator.
 - `tests/test_initiative_reconcile.py` — a task closed as `cancelled` must not
   hold its initiative open, and an initiative whose tasks were ALL abandoned
   must not archive as `done`.

@@ -1,0 +1,8 @@
+{
+  "description": "the cited test does not exist",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/context/criteria.md": "# Criteria\n\n- **CRIT-A1 · Every turn is answered.** — since 2026-01-01 · tests tests/test_turns.py::test_answer · src/core/main.py\n\n## Contradictions\n\n| Criterion | Conflicts with | Since |\n|---|---|---|\n"
+  },
+  "expect": "failed"
+}

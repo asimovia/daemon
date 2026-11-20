@@ -1,0 +1,9 @@
+{
+  "description": "an acknowledgement log exists but cannot be judged from files",
+  "capabilities_note": "component core, capabilities: [publishes-public-artifacts]",
+  "tree": {
+    ".meshkore/conformance.yaml": "standard: 40\ncomponents:\n  - id: core\n    capabilities: [publishes-public-artifacts]\n    target: L1\nrunners:\n  - id: runner-1\n    public_key: \"{{pubkey:runner-1}}\"\n",
+    ".meshkore/disclosure/acks.jsonl": "{\"at\": \"2026-11-01\", \"rule\": \"private-terms\", \"reason\": \"ok\"}\n"
+  },
+  "expect": "not-assessed"
+}

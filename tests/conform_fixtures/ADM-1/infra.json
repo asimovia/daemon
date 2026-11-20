@@ -1,0 +1,25 @@
+{
+  "description": "only a self-reported record: signed by a key that is not a registered runner",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/evidence/adm-1-1.json": {
+      "evidence": {
+        "check_id": "ADM-1",
+        "check_definition_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "inputs_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "subject_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "component": "core",
+        "author_principal": "developer@conv-1",
+        "runner_id": "runner-1",
+        "result": "passed",
+        "started_at": "2026-11-01T10:00:00Z",
+        "finished_at": "2026-11-01T10:05:00Z"
+      },
+      "sign_with": "rogue"
+    }
+  },
+  "expect": "not-assessed",
+  "expect_modifiers": [
+    "self-reported"
+  ]
+}

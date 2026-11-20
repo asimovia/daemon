@@ -1,0 +1,8 @@
+{
+  "description": "a done initiative carries closure rows 1-9",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/roadmap/initiatives/init-a.md": "---\nid: init-a\ntitle: \"init-a\"\nstatus: done\nlane: fast\nrisk: {exposure: low, privilege: low, data_class: low, compatibility: low, blast_radius: low, reversibility: low}\n---\n# init-a\n\n## Closure\n\n| Row | What | Status |\n|---|---|---|\n| 1 | row 1 | done |\n| 2 | row 2 | done |\n| 3 | row 3 | done |\n| 4 | row 4 | done |\n| 5 | row 5 | done |\n| 6 | row 6 | done |\n| 7 | row 7 | done |\n| 8 | row 8 | done |\n| 9 | row 9 | done |\n"
+  },
+  "expect": "passed"
+}

@@ -517,6 +517,9 @@ class CoordinationMixin:
             "task_id": task_id or None,
             "chain": chain,
             "at": _iso_now(),
+            # v40 §29.4 — the per-member session that will author this work.
+            # Commits its ⟦report⟧ names are bound to it (principals.py).
+            "author_principal": f"{member}@{conv}",
         }
         ledger = self._delegation_request_add(conv, request, spawned=not existing)
         if existing:
@@ -534,7 +537,12 @@ class CoordinationMixin:
                 conv = self._new_member_session_name(
                     member, self._conv_meta_load() or {}
                 )
+                request["author_principal"] = f"{member}@{conv}"
                 ledger = self._delegation_request_add(conv, request, spawned=True)
+        author_principal = f"{member}@{conv}"
+        record_principal = getattr(self, "_record_author_principal", None)
+        if record_principal is not None:
+            record_principal(conv, author_principal)
         others = [r for r in ledger if str(r.get("id")) != request_id]
 
         anchor_line = (
@@ -630,6 +638,7 @@ class CoordinationMixin:
             "open_requests": len(ledger),
             "depth": len(chain),
             "parent_conv": parent_conv,
+            "author_principal": author_principal,
             "initiative_id": initiative_id or None,
             "task_id": task_id or None,
             **({"queued": True} if resp.get("queued") else {}),

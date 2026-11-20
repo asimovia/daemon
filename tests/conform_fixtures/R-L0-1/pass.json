@@ -1,0 +1,6 @@
+{
+  "description": "pinned v40 with the v39 layout",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {},
+  "expect": "passed"
+}

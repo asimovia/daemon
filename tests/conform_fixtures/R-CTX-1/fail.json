@@ -1,0 +1,9 @@
+{
+  "description": "two nodes share an id",
+  "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
+  "tree": {
+    ".meshkore/context/_index.yaml": "version: 1\nbudget: {model: any, tokens: 4500}\nnodes:\n  - {id: project, title: \"Project\", desc: \"The fixture project\", load: skeleton}\n  - {id: project.overview, parent: project, title: \"Overview\", desc: \"What it is\", load: pinned, src: context/overview.md}\n  - {id: project, title: \"Again\", desc: \"dup\", load: on-demand}\n",
+    ".meshkore/context/overview.md": "# Overview\nA fixture.\n"
+  },
+  "expect": "failed"
+}
