@@ -1,3 +1,12 @@
+## py-1.43.0 — 2026-11-20 — Standard v40: the engineering method
+
+The daemon implements the daemon side of MeshKore Standard v40 (§29–§43).
+
+- `conform.py`: the reference evaluator `meshkore conform`. Data-only — it reads files and evidence records and never runs project code. It evaluates against the project's pinned edition (`--target` = preview), earns levels strictly, reports staged admission rules as `would-deny`, and trusts evidence only from registered ed25519 runner keys. Ships with per-rule fixtures (pass/fail/na/infra) for all 57 rules.
+- `GET /conformance`: claimed vs met per component (`?full=1` per rule, `?target=N` preview). The rule registry is read from a cached copy of the published `standard.json`.
+- Independence: delegation records the member's `author_principal`; commits listed in a report are bound to it; `POST /approvals` refuses `409 self-approval` when the approver authored a commit in the digest; `GET /approvals` lists records.
+- Team: optional `can_be` field; reviewer `findings` carried to the parent; opt-in `planner`, `reviewer`, `tester` cards through `POST /team/optional`; the Architect body follows §42, and unedited shipped bodies are upgraded.
+
 ## py-1.42.11 — 2026-11-07 — Deleting a team member keeps its card
 
 A team card carries prose an operator may have spent weeks on, and deleting a member unlinked it. meshkore's own `seo` card was lost exactly this way: `seo` was listed among the retired seed ids although it was never a seed — the operator created it on 2026-08-04 — so the v36 migration hard-deleted it with no copy anywhere.
