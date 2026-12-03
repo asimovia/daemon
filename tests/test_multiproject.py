@@ -463,3 +463,31 @@ def test_register_same_cluster_id_elsewhere_is_rejected(daemon, tmp_path: Path) 
     # The live entry still points at the original folder.
     health = daemon.get("/health", headers={"X-MeshKore-Project": a_id}).json()
     assert health["cluster_id"] == a_id
+
+
+@pytest.mark.cluster("populated")
+def test_unknown_project_is_an_error_not_the_home_project(daemon) -> None:
+    """INC-4 — a named but unregistered project id answers 404 instead of
+    silently reading and writing the default project. No id still means the
+    default; machine-level routes ignore the id."""
+    bogus = {**daemon.auth, "X-MeshKore-Project": "totally-bogus-xyz"}
+    a_id = daemon.get("/projects").json()["default"]
+
+    r = daemon.get("/state", headers=bogus)
+    assert r.status_code == 404, r.text
+    assert r.json()["error"] == "unknown_project"
+
+    # A write must not land anywhere.
+    r = daemon.post("/chat/dispatch", headers=bogus, json={"text": "hi", "conv": "inc4"})
+    assert r.status_code == 404, r.text
+    convs = daemon.get("/chat/convs", headers=daemon.auth).text
+    assert "inc4" not in convs
+
+    # The query-string form is held to the same rule.
+    assert daemon.get("/state?project=totally-bogus-xyz", headers=daemon.auth).status_code == 404
+
+    # Negative controls: no id → default project; a known id → served;
+    # machine routes ignore an unknown id.
+    assert daemon.get("/state", headers=daemon.auth).status_code == 200
+    assert daemon.get("/state", headers={**daemon.auth, "X-MeshKore-Project": a_id}).status_code == 200
+    assert daemon.get("/projects", headers=bogus).status_code == 200

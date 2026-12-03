@@ -44,6 +44,33 @@ from routes_post import route_post
 from constants import MAX_BODY_BYTES
 from utils import _debug_emit, _iso_now, _log  # DM7
 
+# INC-4 — routes that serve the machine, not a project: they answer whatever
+# X-MeshKore-Project says (registering a project sends its id before it is
+# registered).
+_MACHINE_ROUTES = (
+    "/projects",
+    "/health",
+    "/info",
+    "/auth/",
+    "/clients",
+    "/config/providers",
+    "/remote/",
+    "/fs/pick-folder",
+    "/self-update",
+    "/restart",
+    "/shutdown",
+    "/debug/",
+)
+
+
+def _is_machine_route(raw_path: str) -> bool:
+    path = urllib.parse.urlparse(raw_path).path or "/"
+    for r in _MACHINE_ROUTES:
+        base = r.rstrip("/")
+        if path == base or path.startswith(base + "/"):
+            return True
+    return False
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -384,6 +411,24 @@ def make_handler(daemon: Any):
                     _proj = urllib.parse.parse_qs(_qs).get("project", [None])[0]
                 except Exception:
                     _proj = None
+            # INC-4 — a project id that is named but not registered is an
+            # error, never the home project: a typo'd or stale id used to
+            # read, and WRITE (dispatch, log, anchors, timeline), into the
+            # wrong cluster. No id at all still means the default project.
+            # Machine-level routes ignore the id.
+            if _proj and not _is_machine_route(self.path) and not daemon._registry.has(_proj):
+                try:
+                    self._json(
+                        404,
+                        {
+                            "error": "unknown_project",
+                            "project": _proj[:128],
+                            "hint": "GET /projects lists the projects this daemon serves",
+                        },
+                    )
+                except Exception:
+                    pass
+                return
             daemon._set_req_project(_proj)
             try:
                 fn()
