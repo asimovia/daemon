@@ -231,7 +231,7 @@ class JobsRegistry(_PollingRegistry):
         if not path.exists():
             return
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001 — corrupt state must not block boot
             _log(f"jobs: cannot read {path.name} ({exc}) — starting from empty state")
             return
@@ -307,7 +307,7 @@ class JobsRegistry(_PollingRegistry):
         if mt is not None and mt == self._mtime:
             return False
         try:
-            defs, errs = _validate_jobs_block(parse_simple_yaml(path.read_text()))
+            defs, errs = _validate_jobs_block(parse_simple_yaml(path.read_text(encoding="utf-8")))
         except Exception as exc:  # noqa: BLE001 — a bad file must not kill the watcher
             _log(f"jobs.yaml: parse error — {exc}")
             return False
@@ -500,7 +500,7 @@ class JobsRegistry(_PollingRegistry):
                 rel = v[len("file:") :]
                 full = Path(rel) if os.path.isabs(rel) else (self.paths.root / rel)
                 try:
-                    env[k] = full.read_text().strip()
+                    env[k] = full.read_text(encoding="utf-8").strip()
                 except OSError as e:
                     _log(f"jobs env: cannot read {full}: {e}")
             elif v.startswith("$"):

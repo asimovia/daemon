@@ -82,7 +82,7 @@ class QuotaState:
     def _load(self) -> Dict[str, Any]:
         try:
             if self.path.exists():
-                raw = json.loads(self.path.read_text() or "{}")
+                raw = json.loads(self.path.read_text(encoding="utf-8") or "{}")
                 if isinstance(raw, dict) and "by_key" in raw:
                     return raw
         except Exception as e:

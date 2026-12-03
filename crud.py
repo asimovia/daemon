@@ -181,7 +181,7 @@ class CrudMixin:
                 body_md,
             ]
         )
-        target.write_text(frontmatter)
+        target.write_text(frontmatter, encoding="utf-8")
         self.state_manager.rebuild(broadcast=True)
         return 201, {"id": tid, "path": str(target.relative_to(self.paths.root))}
 
@@ -195,13 +195,13 @@ class CrudMixin:
         path = self._find_task(tid)
         if not path:
             return 404, {"error": f"task {tid} not found"}
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         new = re.sub(r"^status:\s*\S+\s*$", f"status: {to}", text, count=1, flags=re.M)
         if new == text:
             new = re.sub(
                 r"^---\s*$\n", f"---\nstatus: {to}\n", text, count=1, flags=re.M
             )
-        path.write_text(new)
+        path.write_text(new, encoding="utf-8")
         self.state_manager.rebuild(broadcast=True)
         return 200, {
             "id": tid,
@@ -233,7 +233,7 @@ class CrudMixin:
             f"# Declared via POST /agents on {_iso_now()}\n"
             f"id: {aid}\n"
             f"kind: {kind}\n"
-            f"permissions: {permissions}\n"
+            f"permissions: {permissions}\n", encoding="utf-8"
         )
         self.state_manager.rebuild(broadcast=True)
         return 201, {"id": aid, "path": str(target.relative_to(self.paths.root))}

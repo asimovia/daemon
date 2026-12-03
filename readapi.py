@@ -432,7 +432,7 @@ class QueryMixin:
         out = []
         for yml in sorted(self.paths.agents_dir.glob("*.yaml")):
             try:
-                data = parse_simple_yaml(yml.read_text())
+                data = parse_simple_yaml(yml.read_text(encoding="utf-8"))
             except OSError:
                 continue
             pid_file = runtime_agents / f"{yml.stem}.pid"
@@ -440,7 +440,7 @@ class QueryMixin:
             online = False
             if pid_file.exists():
                 try:
-                    pid = int(pid_file.read_text().strip())
+                    pid = int(pid_file.read_text(encoding="utf-8").strip())
                     # Crude liveness check — os.kill(pid, 0) raises if no such pid
                     os.kill(pid, 0)
                     online = True

@@ -53,7 +53,7 @@ def build_state(paths: Paths, cluster: Cluster) -> Dict[str, Any]:
                     if md.name.startswith("_"):
                         continue
                     try:
-                        text = md.read_text(errors="replace")
+                        text = md.read_text(errors="replace", encoding="utf-8")
                     except OSError:
                         continue
                     fm = parse_frontmatter(text)
@@ -114,7 +114,7 @@ def build_state(paths: Paths, cluster: Cluster) -> Dict[str, Any]:
             if md.name in ("INDEX.md", "README.md"):
                 continue
             try:
-                text = md.read_text(errors="replace")
+                text = md.read_text(errors="replace", encoding="utf-8")
             except OSError:
                 continue
             fm = parse_frontmatter(text)
@@ -136,7 +136,7 @@ def build_state(paths: Paths, cluster: Cluster) -> Dict[str, Any]:
     if paths.initiatives.exists():
         for md in paths.initiatives.glob("*.md"):
             try:
-                text = md.read_text(errors="replace")
+                text = md.read_text(errors="replace", encoding="utf-8")
             except OSError:
                 continue
             fm = parse_frontmatter(text)

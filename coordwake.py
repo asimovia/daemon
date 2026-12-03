@@ -44,7 +44,7 @@ class WakeMixin:
                     break
             if task_path is None:
                 return []
-            raw = task_path.read_text(errors="replace")
+            raw = task_path.read_text(errors="replace", encoding="utf-8")
             front = parse_frontmatter(raw)
             deps_raw = front.get("depends_on") if isinstance(front, dict) else None
             if not deps_raw:

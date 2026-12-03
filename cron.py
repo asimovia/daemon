@@ -273,7 +273,7 @@ class CronRunner:
                 rel = v[len("file:") :]
                 full = Path(rel) if os.path.isabs(rel) else (self.paths.root / rel)
                 try:
-                    env[k] = full.read_text().strip()
+                    env[k] = full.read_text(encoding="utf-8").strip()
                 except OSError as e:
                     _log(f"cron env: cannot read {full}: {e}")
             elif v.startswith("$"):

@@ -297,7 +297,7 @@ class StateIntegrityChecker:
                 ),
             }
         try:
-            text = cov_path.read_text(errors="replace")
+            text = cov_path.read_text(errors="replace", encoding="utf-8")
         except OSError:
             return None
         # Detect placeholders in the Coverage column of pipe-tables.
@@ -334,7 +334,7 @@ class StateIntegrityChecker:
         if not ctx_path.exists():
             return None
         try:
-            ctx_text = ctx_path.read_text(errors="replace")
+            ctx_text = ctx_path.read_text(errors="replace", encoding="utf-8")
         except OSError:
             return None
         haystack_parts: List[str] = []
@@ -343,7 +343,7 @@ class StateIntegrityChecker:
             + self.project.initiative_files()
         ):
             try:
-                haystack_parts.append(f.read_text(errors="replace"))
+                haystack_parts.append(f.read_text(errors="replace", encoding="utf-8"))
             except OSError:
                 pass
         haystack_lower = "\n".join(haystack_parts).lower()
@@ -387,7 +387,7 @@ class StateIntegrityChecker:
     @staticmethod
     def _read_id(path: Any) -> Optional[str]:
         try:
-            text = path.read_text(errors="replace")
+            text = path.read_text(errors="replace", encoding="utf-8")
         except OSError:
             return None
         fm = parse_frontmatter(text)
@@ -397,7 +397,7 @@ class StateIntegrityChecker:
     @staticmethod
     def _read_field(path: Any, key: str) -> Optional[str]:
         try:
-            text = path.read_text(errors="replace")
+            text = path.read_text(errors="replace", encoding="utf-8")
         except OSError:
             return None
         fm = parse_frontmatter(text)

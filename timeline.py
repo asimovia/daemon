@@ -37,7 +37,7 @@ def _read_timeline_file(path: Any) -> List[Dict[str, Any]]:
             with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
                 lines = fh.read().splitlines()
         else:
-            lines = path.read_text(errors="replace").splitlines()
+            lines = path.read_text(errors="replace", encoding="utf-8").splitlines()
     except OSError:
         return []
     out: List[Dict[str, Any]] = []

@@ -70,7 +70,7 @@ class ChatArchive:
         if not self._path.exists():
             return
         try:
-            raw = json.loads(self._path.read_text())
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
             if isinstance(raw, dict) and isinstance(raw.get("archived"), dict):
                 self._data = raw
                 self._data.setdefault("version", self.SCHEMA_VERSION)

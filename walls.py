@@ -74,7 +74,7 @@ class WallsMixin:
             return out
         for p in sorted(d.glob("*.md")):
             try:
-                fm = parse_frontmatter(p.read_text(errors="replace"))
+                fm = parse_frontmatter(p.read_text(errors="replace", encoding="utf-8"))
             except OSError:
                 continue
             iid = fm.get("id")
@@ -110,7 +110,7 @@ class WallsMixin:
         if not path.exists():
             return 404, {"error": "unknown initiative", "id": iid}
         try:
-            fm = parse_frontmatter(path.read_text(errors="replace"))
+            fm = parse_frontmatter(path.read_text(errors="replace", encoding="utf-8"))
         except OSError as e:
             return 500, {"error": f"read failed: {e}"}
 

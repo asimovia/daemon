@@ -163,7 +163,7 @@ class AnchorProgressMixin:
             _log(f"anchor-progress: task {tid} not found on disk (conv {conv})")
             return
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             today = _iso_now()[:10]
             new = re.sub(
                 r"^status:\s*\S+\s*$",
@@ -187,7 +187,7 @@ class AnchorProgressMixin:
                 new = re.sub(
                     r"(---\s*$)", f"updated: {today}\n\\1", new, count=1, flags=re.M
                 )
-            path.write_text(new)
+            path.write_text(new, encoding="utf-8")
         except Exception as e:
             _log(f"anchor-progress: write failed for task {tid}: {e}")
             return
@@ -243,7 +243,7 @@ class AnchorProgressMixin:
             path = self._find_task(tid)
             if not path:
                 return
-            text = path.read_text(errors="replace")
+            text = path.read_text(errors="replace", encoding="utf-8")
             fm = parse_frontmatter(text)
             status = str(fm.get("status") or "").strip().lower()
             now = _iso_now()
@@ -291,8 +291,8 @@ class AnchorProgressMixin:
                 facts = _resolution_facts(files, commits, total_tokens)
                 if facts:
                     body += f"\n\n{facts}"
-                text2 = path.read_text(errors="replace")
-                path.write_text(_upsert_body_section(text2, "Resolution", body))
+                text2 = path.read_text(errors="replace", encoding="utf-8")
+                path.write_text(_upsert_body_section(text2, "Resolution", body), encoding="utf-8")
                 self.state_manager.rebuild(broadcast=True)
                 return
 
@@ -326,8 +326,8 @@ class AnchorProgressMixin:
             facts = _resolution_facts(files, commits, total_tokens)
             if facts:
                 body += f"\n\n{facts}"
-            text2 = path.read_text(errors="replace")  # re-read after fm patch
-            path.write_text(_upsert_body_section(text2, "Resolution", body))
+            text2 = path.read_text(errors="replace", encoding="utf-8")  # re-read after fm patch
+            path.write_text(_upsert_body_section(text2, "Resolution", body), encoding="utf-8")
             self.state_manager.rebuild(broadcast=True)
         except Exception as e:
             _log(f"_persist_task_resolution failed for {conv}: {e}")

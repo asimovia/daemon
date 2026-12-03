@@ -97,7 +97,7 @@ class RunStore:
         if not fp.exists():
             return
         try:
-            data = json.loads(fp.read_text())
+            data = json.loads(fp.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 return
             runs = data.get("runs")

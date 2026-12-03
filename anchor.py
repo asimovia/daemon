@@ -63,7 +63,7 @@ class AnchorMixin:
         the file out of `log/` into the live folder and flips a closed status
         back to `active`. Returns (resolved_path, changed); changed=False (a
         true no-op) for an initiative that's already live and not closed."""
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         in_log = (
             path.parent.name == "log" and path.parent.parent == self.paths.initiatives
         )
@@ -101,13 +101,13 @@ class AnchorMixin:
         target = self.paths.initiatives / f"{init_id}.md"
         if in_log:
             self.paths.initiatives.mkdir(parents=True, exist_ok=True)
-            target.write_text(new)
+            target.write_text(new, encoding="utf-8")
             try:
                 path.unlink()
             except Exception as e:
                 _log(f"anchor: failed to remove archived {path}: {e}")
         else:
-            path.write_text(new)
+            path.write_text(new, encoding="utf-8")
         _log(
             f"anchor: reactivated initiative #{init_id} "
             f"(was status={cur or '?'}{', archived in log/' if in_log else ''})"
@@ -326,7 +326,7 @@ class AnchorMixin:
             "_Body will be filled in by the agent or operator in subsequent turns._\n"
         )
         self.paths.initiatives.mkdir(parents=True, exist_ok=True)
-        target.write_text(self._fm_dump(fm) + "\n" + body)
+        target.write_text(self._fm_dump(fm) + "\n" + body, encoding="utf-8")
         return True, "", iid, fm
 
     def _anchor_create_task(
@@ -370,7 +370,7 @@ class AnchorMixin:
         )
         tasks_dir = self.paths.modules_dir / category / "tasks"
         tasks_dir.mkdir(parents=True, exist_ok=True)
-        (tasks_dir / f"{tid}.md").write_text(self._fm_dump(fm) + "\n" + body)
+        (tasks_dir / f"{tid}.md").write_text(self._fm_dump(fm) + "\n" + body, encoding="utf-8")
         return True, "", tid, fm
 
     def _fm_dump(self, fm: Dict[str, Any]) -> str:

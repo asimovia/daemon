@@ -37,7 +37,7 @@ class ConvMetaMixin:
         if mtime is not None and cache is not None and cache[0] == mtime:
             return cache[1]
         try:
-            data = json.loads(p.read_text() or "{}") or {}
+            data = json.loads(p.read_text(encoding="utf-8") or "{}") or {}
         except Exception:
             return {}
         if mtime is not None:

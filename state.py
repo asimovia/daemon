@@ -153,7 +153,7 @@ class StateManager:
         # Persist state.json so the legacy Node tooling can also read it.
         try:
             self.paths.roadmap_dir.mkdir(parents=True, exist_ok=True)
-            self.paths.state_json.write_text(json.dumps(self._state, indent=2))
+            self.paths.state_json.write_text(json.dumps(self._state, indent=2), encoding="utf-8")
         except OSError:
             pass
         if broadcast:

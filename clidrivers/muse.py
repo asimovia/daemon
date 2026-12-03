@@ -104,7 +104,7 @@ class MuseDriver(ClientDriver):
             win_default = config / "muse/auth.json"
         path = Path(os.environ.get("MUSE_AUTH_PATH") or win_default)
         try:
-            record = json.loads(path.read_text())
+            record = json.loads(path.read_text(encoding="utf-8"))
             meta = record.get("providers", {}).get("meta", {})
             if not isinstance(meta, dict):
                 return False

@@ -364,7 +364,7 @@ class LifecycleMixin:
         try:
             if (
                 self.paths.pid_file.exists()
-                and self.paths.pid_file.read_text().strip() == str(os.getpid())
+                and self.paths.pid_file.read_text(encoding="utf-8").strip() == str(os.getpid())
             ):
                 self.paths.pid_file.unlink()
         except OSError:
@@ -372,7 +372,7 @@ class LifecycleMixin:
         try:
             if (
                 self.paths.port_file.exists()
-                and self.paths.port_file.read_text().strip() == str(self.port)
+                and self.paths.port_file.read_text(encoding="utf-8").strip() == str(self.port)
             ):
                 self.paths.port_file.unlink()
         except OSError:
@@ -380,5 +380,5 @@ class LifecycleMixin:
 
     def _write_runtime(self) -> None:
         self.paths.runtime.mkdir(parents=True, exist_ok=True)
-        self.paths.pid_file.write_text(str(os.getpid()))
-        self.paths.port_file.write_text(str(self.port))
+        self.paths.pid_file.write_text(str(os.getpid()), encoding="utf-8")
+        self.paths.port_file.write_text(str(self.port), encoding="utf-8")

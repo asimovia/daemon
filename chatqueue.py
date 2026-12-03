@@ -48,7 +48,7 @@ class ChatQueueManager:
         if not p.exists():
             return []
         try:
-            data = json.loads(p.read_text())
+            data = json.loads(p.read_text(encoding="utf-8"))
             items = data.get("items")
             return list(items) if isinstance(items, list) else []
         except (OSError, json.JSONDecodeError):
@@ -107,7 +107,7 @@ class ChatQueueManager:
                 return out
             for p in sorted(qdir.glob("*.json")):
                 try:
-                    data = json.loads(p.read_text())
+                    data = json.loads(p.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
                     continue
                 conv = data.get("conv")

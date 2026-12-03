@@ -444,7 +444,7 @@ class Chrome:
             if self.proc and self.proc.poll() is not None:
                 raise CDPError(f"browser exited early (code {self.proc.returncode})")
             try:
-                lines = f.read_text().splitlines()
+                lines = f.read_text(encoding="utf-8").splitlines()
             except OSError:
                 lines = []
             if len(lines) >= 2 and lines[0].strip().isdigit():
@@ -738,7 +738,7 @@ def verify(
         "out_dir": str(out),
         "ms": _now_ms() - started,
     }
-    (out / "report.json").write_text(json.dumps(payload, indent=2))
+    (out / "report.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return payload
 
 
@@ -846,7 +846,7 @@ def _main(argv: List[str]) -> int:
     args = ap.parse_args(argv)
 
     if args.spec:
-        spec = json.loads(Path(args.spec).read_text())
+        spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
     elif args.url:
         spec = {"url": args.url}
     else:

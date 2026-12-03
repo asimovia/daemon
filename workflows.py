@@ -71,7 +71,7 @@ class WorkflowsRegistry(_PollingRegistry):
             if not m:
                 continue
             try:
-                text = fp.read_text()
+                text = fp.read_text(encoding="utf-8")
             except OSError:
                 continue
             fm, _body = _split_frontmatter(text)
@@ -121,7 +121,7 @@ class WorkflowsRegistry(_PollingRegistry):
             if not _WF_FILE_RE.match(fp.name):
                 continue
             try:
-                text = fp.read_text()
+                text = fp.read_text(encoding="utf-8")
             except OSError:
                 return None
             fm, body = _split_frontmatter(text)
@@ -148,7 +148,7 @@ class WorkflowsRegistry(_PollingRegistry):
                 if not m or m.group(1) != wid:
                     continue
                 try:
-                    text = fp.read_text()
+                    text = fp.read_text(encoding="utf-8")
                 except OSError:
                     continue
                 fm, _ = _split_frontmatter(text)

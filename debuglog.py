@@ -51,7 +51,7 @@ class DebugLog:
         # Touch the file so subsequent appends never hit ENOENT mid-write.
         if not self.path.exists():
             try:
-                self.path.write_text("")
+                self.path.write_text("", encoding="utf-8")
             except OSError:
                 pass
         # py-1.10.21 — Trim once on boot. A long-running daemon that

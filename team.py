@@ -833,7 +833,7 @@ class TeamStore:
             marker = self.paths.runtime / "team-offered-v38.json"
             offered = set()
             if marker.exists():
-                offered = set(json.loads(marker.read_text() or "[]") or [])
+                offered = set(json.loads(marker.read_text(encoding="utf-8") or "[]") or [])
             # Nothing to offer on a roster that was never seeded at all —
             # seed_defaults owns that case and writes the full team.
             if not (self.dir.exists() and any(self.dir.glob("*.md"))):

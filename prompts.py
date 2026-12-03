@@ -643,7 +643,7 @@ class BriefingPipeline:
         try:
             meta = (
                 json.loads(
-                    (self.paths.runtime / "conv_meta.json").read_text() or "{}"
+                    (self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8") or "{}"
                 ).get(self.conv)
                 or {}
             )
@@ -681,7 +681,7 @@ class BriefingPipeline:
         try:
             meta = (
                 json.loads(
-                    (self.paths.runtime / "conv_meta.json").read_text() or "{}"
+                    (self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8") or "{}"
                 ).get(self.conv)
                 or {}
             )
@@ -724,7 +724,7 @@ class BriefingPipeline:
         port = self.daemon_port
         if not port:
             try:
-                port = int(self.paths.port_file.read_text().strip())
+                port = int(self.paths.port_file.read_text(encoding="utf-8").strip())
             except (OSError, ValueError):
                 port = 5570
         base = _daemon_base_url(port)
@@ -759,7 +759,7 @@ class BriefingPipeline:
         conv handed out."""
         try:
             all_meta = (
-                json.loads((self.paths.runtime / "conv_meta.json").read_text() or "{}")
+                json.loads((self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8") or "{}")
                 or {}
             )
         except Exception:  # noqa: BLE001
@@ -862,7 +862,7 @@ class BriefingPipeline:
         port = self.daemon_port
         if not port:
             try:
-                port = int(self.paths.port_file.read_text().strip())
+                port = int(self.paths.port_file.read_text(encoding="utf-8").strip())
             except (OSError, ValueError):
                 port = 5570
         base = _daemon_base_url(port)
@@ -1351,7 +1351,7 @@ class BriefingPipeline:
         port = self.daemon_port
         if not port:
             try:
-                port = int(self.paths.port_file.read_text().strip())
+                port = int(self.paths.port_file.read_text(encoding="utf-8").strip())
             except (OSError, ValueError):
                 port = 5570
         # py-1.10.14 — single source of truth for the in-prompt base URL.
@@ -1487,7 +1487,7 @@ class BriefingPipeline:
 
                 mp = self.paths.runtime / "conv_meta.json"
                 if mp.is_file():
-                    meta = (_json.loads(mp.read_text() or "{}") or {}).get(
+                    meta = (_json.loads(mp.read_text(encoding="utf-8") or "{}") or {}).get(
                         self.conv
                     ) or {}
             except Exception:
@@ -1538,7 +1538,7 @@ class BriefingPipeline:
             mem_path = self.paths.agents_dir / "_types" / self.agent_type / "memory.md"
             if not mem_path.exists():
                 return ""
-            txt = mem_path.read_text(errors="replace").strip()
+            txt = mem_path.read_text(errors="replace", encoding="utf-8").strip()
             if not txt:
                 return ""
             # Cap to ~4 KB so this section never dominates the briefing.
@@ -1714,7 +1714,7 @@ class BriefingPipeline:
         ctx = self.paths.docs_dir / "context.md"
         if ctx.exists():
             try:
-                size = len(ctx.read_text(errors="replace"))
+                size = len(ctx.read_text(errors="replace", encoding="utf-8"))
                 if size > 0:
                     return size
             except OSError:
@@ -1725,7 +1725,7 @@ class BriefingPipeline:
             if self.paths.timeline_dir.exists():
                 for f in sorted(self.paths.timeline_dir.glob("*.jsonl")):
                     try:
-                        for line in f.read_text(errors="replace").splitlines():
+                        for line in f.read_text(errors="replace", encoding="utf-8").splitlines():
                             try:
                                 ev = json.loads(line)
                             except json.JSONDecodeError:
@@ -1791,7 +1791,7 @@ class BriefingPipeline:
         port = self.daemon_port
         if not port:
             try:
-                port = int(self.paths.port_file.read_text().strip())
+                port = int(self.paths.port_file.read_text(encoding="utf-8").strip())
             except (OSError, ValueError):
                 port = 5570
         return _daemon_base_url(port)

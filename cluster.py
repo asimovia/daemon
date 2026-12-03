@@ -107,7 +107,7 @@ def _patch_frontmatter(fp: "Path", patch: Dict[str, Any]) -> bool:
     reverted from done → active).
 
     Returns True iff the file was actually rewritten."""
-    text = fp.read_text(errors="replace")
+    text = fp.read_text(errors="replace", encoding="utf-8")
     m = _FM_RE.match(text)
     if not m:
         # No frontmatter to patch — refuse rather than corrupt.

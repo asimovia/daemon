@@ -208,7 +208,7 @@ class LinksRegistry(_PollingRegistry):
         if mt is not None and mt == self._mtime:
             return False
         try:
-            text = self.paths.links_yaml.read_text()
+            text = self.paths.links_yaml.read_text(encoding="utf-8")
             data = parse_simple_yaml(text)
             mods, errs = _validate_links_block(data)
             marks, berrs = _validate_bookmarks_block(data)
@@ -256,11 +256,11 @@ class LinksRegistry(_PollingRegistry):
         # Make sure the file exists with a baseline
         if not self.paths.links_yaml.exists():
             self.paths.links_yaml.parent.mkdir(parents=True, exist_ok=True)
-            self.paths.links_yaml.write_text("version: 1\nmodules: []\n")
+            self.paths.links_yaml.write_text("version: 1\nmodules: []\n", encoding="utf-8")
         # Reread → merge → write. We round-trip through parse_simple_yaml +
         # a minimal serializer below so we don't depend on PyYAML.
         try:
-            data = parse_simple_yaml(self.paths.links_yaml.read_text())
+            data = parse_simple_yaml(self.paths.links_yaml.read_text(encoding="utf-8"))
         except Exception as exc:
             return False, f"current links.yaml unparseable: {exc}"
         mods = data.get("modules")
@@ -300,9 +300,9 @@ class LinksRegistry(_PollingRegistry):
     def _read_data(self) -> Tuple[Optional[Dict[str, Any]], str]:
         if not self.paths.links_yaml.exists():
             self.paths.links_yaml.parent.mkdir(parents=True, exist_ok=True)
-            self.paths.links_yaml.write_text("version: 1\nmodules: []\n")
+            self.paths.links_yaml.write_text("version: 1\nmodules: []\n", encoding="utf-8")
         try:
-            return parse_simple_yaml(self.paths.links_yaml.read_text()), ""
+            return parse_simple_yaml(self.paths.links_yaml.read_text(encoding="utf-8")), ""
         except Exception as exc:  # noqa: BLE001
             return None, f"current links.yaml unparseable: {exc}"
 

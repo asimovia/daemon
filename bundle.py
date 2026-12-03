@@ -312,10 +312,10 @@ def bundle() -> Path:
     ``<here>/tls/`` next to its own ``__file__``; the publisher in DM6
     must copy (not link) for the public CDN."""
     DIST.mkdir(parents=True, exist_ok=True)
-    src_text = SRC.read_text()
+    src_text = SRC.read_text(encoding="utf-8")
     # DA-CONST-01 — DAEMON_VERSION moved to the leaf constants.py; read it
     # from there for the early 8 KB version marker the VersionWatcher reads.
-    version = _extract_version((ROOT / "constants.py").read_text())
+    version = _extract_version((ROOT / "constants.py").read_text(encoding="utf-8"))
     # ── EARLY version marker (py-1.14.10) ──────────────────────────────
     # The VersionWatcher detects new releases by HTTP Range-fetching only
     # the FIRST 8 KB of the published bundle and parsing `^DAEMON_VERSION`.
@@ -336,7 +336,7 @@ def bundle() -> Path:
     for mod in MODULES:
         for f in _expand_module(mod):
             rel = f.relative_to(ROOT)
-            body = f.read_text()
+            body = f.read_text(encoding="utf-8")
             parts.append(
                 f"\n\n# ── inlined from daemon/{rel} (DM3+ bundle) ─────────────────────────\n"
             )
@@ -347,7 +347,7 @@ def bundle() -> Path:
         "\n\n# ── inlined from daemon/daemon.py — main module ──────────────────────\n"
     )
     parts.append(_strip_sibling_imports(_strip_shebang(src_text)))
-    OUT.write_text("".join(parts))
+    OUT.write_text("".join(parts), encoding="utf-8")
     _refuse_on_symbol_collisions(OUT)
     OUT.chmod(0o755)
     tls_link = DIST / "tls"
@@ -375,7 +375,7 @@ def _refuse_on_symbol_collisions(out_path: Path) -> None:
     import ast as _ast
     from collections import defaultdict
 
-    tree = _ast.parse(out_path.read_text())
+    tree = _ast.parse(out_path.read_text(encoding="utf-8"))
     seen: "dict[str, list[int]]" = defaultdict(list)
     for node in tree.body:
         if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
@@ -435,11 +435,11 @@ def _sign_bundle(out_path: Path) -> None:
         sys.path.insert(0, str(ROOT))
     from crypto_ed25519 import ed25519_publickey, ed25519_sign  # noqa: E402
 
-    seed = bytes.fromhex(key_file.read_text().strip())
+    seed = bytes.fromhex(key_file.read_text(encoding="utf-8").strip())
     pub = ed25519_publickey(seed)
     sig = ed25519_sign(out_path.read_bytes(), seed, pub)
     sig_path = out_path.with_name(out_path.name + ".sig")
-    sig_path.write_text(base64.b64encode(sig).decode("ascii") + "\n")
+    sig_path.write_text(base64.b64encode(sig).decode("ascii") + "\n", encoding="utf-8")
     print(
         f"bundle.py: signed → {sig_path.name} (release pubkey {pub.hex()[:16]}…)",
         file=sys.stderr,
