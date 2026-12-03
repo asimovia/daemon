@@ -1,3 +1,12 @@
+## Unreleased (next: py-1.44.0) — Standard v42 privacy, untrusted external asks, Windows boot
+
+Ready for W9 on the release machine: bump `constants.py` to py-1.44.0, date this heading, then bundle and sign.
+
+- Agent instructions (PRIV-2, standard v42 §17.7): `refresh_from_remote` refuses a fetched preamble that lacks a required section (Privacy & publication, commit attribution, initiative anchoring, logs, clean repo root), keeps the previous block and broadcasts `agent_instructions.missing_section`. The required list comes from `standard.json`, with a built-in fallback. The offline fallback preamble carries the v42 privacy rules, and new projects pin standard 42.
+- External asks (SEC-INJ-1): text that reaches a team through `/team/ask` from outside is fenced with a random tag and marked as untrusted input, with caps on attached documents (8) and their size (20 000 characters each). Only the remote branch forwards context documents.
+- Projects (INC-4): a request naming a project the daemon does not serve gets `404 unknown_project` instead of silently landing in the home project. Machine-level routes are unaffected.
+- Windows (GH1-WINBOOT): every text read and write names `encoding="utf-8"`, so the daemon boots on Windows without `PYTHONUTF8=1`. `tests/test_text_io_encoding.py` keeps it that way.
+
 ## py-1.43.0 — 2026-11-20 — Standard v40: the engineering method
 
 The daemon implements the daemon side of MeshKore Standard v40 (§29–§43).
