@@ -63,7 +63,7 @@ from utils import _log
 # The standard version this daemon build targets. Used only as the
 # OFFLINE fallback — `init` prefers the live published version so a fresh
 # cluster is always born at the current standard, never frozen behind.
-DEFAULT_STANDARD_VERSION = 26
+DEFAULT_STANDARD_VERSION = 42
 
 _PREAMBLE_URL = "https://api.meshkore.com/v1/standard/agent-instructions.md"
 _VERSION_URL = "https://api.meshkore.com/v1/standard/version"
@@ -164,6 +164,17 @@ def _fallback_preamble() -> str:
         "> refresh tick. Until then: this project follows the MeshKore standard\n"
         "> (<https://meshkore.com/standard>). Read `.meshkore/public/RESOURCES.md`\n"
         "> and the standard before doing substantial work in this repo.\n"
+        "\n"
+        "## Privacy & publication (mandatory, §44–§45, v42)\n\n"
+        "1. Write records generically: the decision, the rule and the test that\n"
+        "   guards it, in plain technical language.\n"
+        "2. No personal data, no attribution, no saga: no names, emails, home\n"
+        "   paths, machine ids or IPs; roles and placeholders instead.\n"
+        "3. Secrets only in the private project repo (`.meshkore/credentials/`);\n"
+        "   a record names the file, never the value.\n"
+        "4. Public repos get sanitised content only; run the pre-publish privacy\n"
+        "   check before every push to one.\n"
+        "5. Keep a clean repo root: docs, plans and reports go under `.meshkore/`.\n"
     )
 
 

@@ -12,7 +12,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from paths import Paths  # noqa: E402
-from render import _TARGETS, AgentInstructionsRenderer  # noqa: E402
+from render import (  # noqa: E402
+    _REQUIRED_SECTION_MARKERS,
+    _TARGETS,
+    AgentInstructionsRenderer,
+    missing_required_sections,
+)
 
 
 class _DummyHub:
@@ -84,6 +89,7 @@ def test_refresh_replaces_preamble_preserves_operator(tmp_path: Path) -> None:
     r = AgentInstructionsRenderer(paths, _DummyHub())
     new_preamble = "# Canonical preamble v2\n\nRule 1.\nRule 2.\nRule 3 (new).\n"
     r._fetch_canonical = lambda: new_preamble  # type: ignore[assignment]
+    r._required_markers = lambda: []  # type: ignore[assignment]  # PRIV-2 tests below
     changed = r.refresh_from_remote()
     r.shutdown()
     assert changed is True
@@ -126,3 +132,41 @@ def test_no_drift_when_current(tmp_path: Path) -> None:
     r._fetch_standard_version = lambda: None  # type: ignore[assignment]
     assert r.check_standard_drift() is False
     r.shutdown()
+
+
+# ── PRIV-2: required sections (standard v42, §17.7, HR-28) ─────────────
+
+_FULL = "# Canonical\n\n" + "\n\n".join(f"## {m}\n\nrule." for m in _REQUIRED_SECTION_MARKERS) + "\n"
+
+
+def test_missing_sections_are_reported_case_insensitively() -> None:
+    assert missing_required_sections(_FULL, _REQUIRED_SECTION_MARKERS) == []
+    assert missing_required_sections(_FULL.upper(), _REQUIRED_SECTION_MARKERS) == []
+    without = _FULL.replace("## Privacy & publication", "## Something else")
+    assert missing_required_sections(without, _REQUIRED_SECTION_MARKERS) == ["Privacy & publication"]
+
+
+def test_refresh_refuses_a_preamble_without_a_required_section(tmp_path: Path) -> None:
+    paths = _build_cluster(tmp_path, std_version=42)
+    hub = _DummyHub()
+    r = AgentInstructionsRenderer(paths, hub)
+    r._required_markers = lambda: list(_REQUIRED_SECTION_MARKERS)  # type: ignore[assignment]
+    before = (paths.public / "AGENT_INSTRUCTIONS.md").read_text(encoding="utf-8")
+
+    r._fetch_canonical = lambda: _FULL.replace("Privacy & publication", "Notes")  # type: ignore[assignment]
+    assert r.refresh_from_remote() is False
+    assert (paths.public / "AGENT_INSTRUCTIONS.md").read_text(encoding="utf-8") == before, "previous block kept"
+    assert {"type": "agent_instructions.missing_section", "missing": ["Privacy & publication"]} in hub.events
+
+    # Negative control: the complete preamble is taken.
+    r._fetch_canonical = lambda: _FULL  # type: ignore[assignment]
+    assert r.refresh_from_remote() is True
+    r.shutdown()
+    assert "## Privacy & publication" in (paths.public / "AGENT_INSTRUCTIONS.md").read_text(encoding="utf-8")
+
+
+def test_offline_fallback_preamble_carries_the_privacy_rules() -> None:
+    from scaffold import DEFAULT_STANDARD_VERSION, _fallback_preamble
+
+    assert DEFAULT_STANDARD_VERSION >= 42
+    assert missing_required_sections(_fallback_preamble(), ["Privacy & publication"]) == []

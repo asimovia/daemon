@@ -41,6 +41,8 @@ class _Paths:
 def _renderer(root: Path) -> AgentInstructionsRenderer:
     r = AgentInstructionsRenderer(_Paths(root), _Hub())
     r._fetch_canonical = lambda: PREAMBLE  # type: ignore[method-assign]
+    # Not about the required-section check (test_render.py covers it); no network.
+    r._required_markers = lambda: []  # type: ignore[method-assign]
     return r
 
 
