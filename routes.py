@@ -710,7 +710,7 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
 # a forced shutdown (kill -9). On a normal boot ChatSessions is empty
 # in memory, so the sweep is a no-op — defense in depth.
 #
-# Field-reported 2026-06-10 (IKA cluster, py-1.12.10): master conv had
+# Field-reported 2026-06-10 (py-1.12.10): master conv had
 # been stuck `live: true` for 2.5+ days because a subprocess ended
 # without the runner's done.set() being reached. Operator: "el daemon
 # debería gestionar eso, los usuarios no sabrán hacerlo ni deberían."

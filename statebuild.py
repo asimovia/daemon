@@ -328,7 +328,7 @@ def _reconcile_initiative_archive(
     py-1.10.15 (forward): active → done when ALL tasks done.
     py-1.12.4 (BACKWARD): done → active when ANY task is not done.
       Closes the bug where the architect prematurely set
-      `status: done` on a partial initiative (operator field report
+      `status: done` on a partial initiative (field report
       2026-05-31: Visual identity v2 archived with 5/7 done). The
       cockpit was showing the initiative as DONE in the archived
       view despite 2 tasks still pending. The architect's prompt

@@ -37,7 +37,7 @@ def _classify(text: str, exit_code: int = 0) -> str:
     return _Classifier()._classify_subagent_final(text, exit_code)
 
 
-# ── the incident (charms-wallet, 2026-09-16) ───────────────────────────
+# ── the incident (wallet-app, 2026-09-16) ───────────────────────────
 
 ANSWER_ABOUT_RATE_LIMITS = (
     "**Maestro: cero dependencias.** No aparece en ningún fichero del repo.\n\n"

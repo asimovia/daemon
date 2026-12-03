@@ -27,7 +27,7 @@ class ChatQueueManager:
     with the in-memory view. Auto-flush is invoked by the daemon after
     `ChatRunner._read_stream` finalises — pops head + spawns next turn.
 
-    Operator field report 2026-06-10: the cockpit was calling
+    Field report 2026-06-10: the cockpit was calling
     `POST /chat/conv/<id>/queue` for explicit enqueue and getting 404s
     because these endpoints were never actually shipped despite the
     py-1.12.12 release note. This class + the routes close that gap."""

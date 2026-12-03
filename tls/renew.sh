@@ -40,6 +40,10 @@ CREDS_INI="$WORK_DIR/cloudflare-credentials.ini"
 printf 'dns_cloudflare_api_token = %s\n' "$(cat "$TOKEN_FILE")" > "$CREDS_INI"
 chmod 600 "$CREDS_INI"
 
+# ACME account contact: CERTBOT_EMAIL env var (not committed). The
+# account already registered under $WORK_DIR/certbot is reused either way.
+if [ -n "${CERTBOT_EMAIL:-}" ]; then EMAIL_ARGS=(--email "$CERTBOT_EMAIL"); else EMAIL_ARGS=(--register-unsafely-without-email); fi
+
 "$CERTBOT_BIN" certonly \
   --dns-cloudflare \
   --dns-cloudflare-credentials "$CREDS_INI" \
@@ -47,7 +51,7 @@ chmod 600 "$CREDS_INI"
   -d 'daemon.meshkore.com' \
   -d '*.daemon.meshkore.com' \
   --agree-tos \
-  --email <redacted-email> \
+  "${EMAIL_ARGS[@]}" \
   --non-interactive \
   --config-dir "$WORK_DIR/certbot" \
   --work-dir "$WORK_DIR/certbot/work" \

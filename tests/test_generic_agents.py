@@ -1,10 +1,8 @@
 """test_generic_agents.py — GA-1..GA-4: the team in its minimal expression.
 
-The operator's verdict on the old model (2026-09-26): "esta fórmula de
-tener un arquitecto, un orquestrador del roadmap, luego un agente que hace
-el deploy, un agente que hace el developer de la API… al final se llena la
-lista de agentes y confunden al usuario", and "cuantas menos cosas para
-definir un agente mejor".
+Rationale (2026-09-26): a roster of many fixed roles (architect, roadmap
+orchestrator, deployer, API developer…) fills the agent list and confuses
+users; the fewer things needed to define an agent, the better.
 
 So: eighteen frontmatter keys became six, eight agent_types became one, ten
 seeded members became five, and the thing that makes an agent specialised
@@ -368,7 +366,7 @@ def _pre_ga6_roster(tmp_path: Path) -> "_P":
 
 
 def test_the_roster_collapses_to_the_one_agent(tmp_path: Path) -> None:
-    """GA-6 — "que cada proyecto nuestro solo tenga uno ya"."""
+    """GA-6 — every project starts with exactly one agent."""
     p = _pre_ga6_roster(tmp_path)
     store = T.TeamStore(p)
 

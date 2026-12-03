@@ -436,7 +436,7 @@ class ChatSessions:
         this sweep the slot would stay forever — the conv would show
         `live: true`, every subsequent /chat/dispatch would silently
         queue, and the operator's chat would look dead. Field-reported
-        2026-06-10 (IKA cluster: master conv stuck live for >2 days)."""
+        2026-06-10 (master conv stuck live for >2 days)."""
         reaped: List[Tuple[str, str]] = []
         with self._lock:
             convs = list(self._s.keys())

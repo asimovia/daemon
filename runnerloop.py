@@ -490,7 +490,7 @@ class RunnerLoopMixin:
             #   - Any conv WITHOUT parent_conv and not prefixed work-
             #     (= the operator opened it manually, keep it open)
             #
-            # Operator field report 2026-06-06: "garantizar que cuando
+            # Field report 2026-06-06: "garantizar que cuando
             # se lanzan agentes que hacen tareas se cierran. Si el
             # usuario quiere abrir tres a mano y dejarlos ahí no hay
             # problema." This matches the rule exactly: dispatched →

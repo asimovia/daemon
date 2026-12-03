@@ -88,7 +88,7 @@ def test_anchor_regex_tolerates_ascii_and_cjk_brackets() -> None:
     """py-1.14.10 — LLMs routinely render the canonical ⟦ ⟧ as ASCII
     `[anchor]` / `[[anchor]]` (or CJK 【anchor】). The parser must accept
     all of them or the marker leaks into chat AND the roadmap never lights
-    up. Operator field report 2026-06-13 (globex showed `[anchor]`)."""
+    up. Field report 2026-06-13 (globex showed `[anchor]`)."""
     import sys
     from pathlib import Path
 

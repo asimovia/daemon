@@ -125,7 +125,7 @@ class ChatReadMixin:
                 # member binding (only conv-creation-time local state), and
                 # `member` was silently omitted from EVERY dispatch on such
                 # a conv — defeating per-member model/client/provider
-                # (operator field report 2026-07-13: switching a member's
+                # (field report 2026-07-13: switching a member's
                 # provider had zero effect on its long-lived system conv).
                 "member": meta.get("member"),
                 # multi-provider-agents (MPV1) — surfaced for symmetry with

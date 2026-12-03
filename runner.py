@@ -225,7 +225,7 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
     # the marker (a) was never parsed → no init/task creation, no conv_meta,
     # no live roadmap painting, AND (b) was never stripped → the raw
     # `[anchor] {...}` line leaked into the chat bubble. Both symptoms, one
-    # cause. Operator field report 2026-06-13 (globex: `[anchor]` visible in
+    # cause. Field report 2026-06-13 (globex: `[anchor]` visible in
     # chat + spinner never lit on the roadmap). We keep instructing the
     # canonical ⟦ ⟧ in the briefing but accept every common rendering here.
     _ANCHOR_OPEN = r"(?:⟦|〚|【|\[\[?)"  # ⟦  〚  【  [[  [

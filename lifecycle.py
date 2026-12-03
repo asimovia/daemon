@@ -241,8 +241,8 @@ class LifecycleMixin:
         # whose subprocess exited without runner.done.set() (leaving the
         # conv stuck `live: true`) and for slots running past the
         # hard-timeout. Broadcasts conv.activity {live: false} on reap.
-        # Initiative: stuck-live recovery (operator field report
-        # 2026-06-10, IKA cluster).
+        # Initiative: stuck-live recovery (field report
+        # 2026-06-10).
         self.chat_session_reaper = ChatSessionReaper(self)
         self.chat_session_reaper.start()
         try:

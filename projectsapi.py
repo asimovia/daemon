@@ -316,7 +316,7 @@ class ProjectsMixin:
         # `register_root()` below silently overwrites `_roots[pid]`, so adding
         # a second entry for an already-served folder (or a second folder
         # carrying an already-registered cluster id) corrupts the first entry
-        # instead of warning. Operator field report 2026-09-12 (umbrella/hooli).
+        # instead of warning. Field report 2026-09-12 (umbrella/hooli).
         try:
             resolved = root.expanduser().resolve()
         except Exception:  # noqa: BLE001 — unresolvable path falls through

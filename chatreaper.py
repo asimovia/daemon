@@ -9,7 +9,7 @@ alive-pid check comes first", but that check belongs to Phase 1 and
 never ran here. So a turn streaming a tool call every five seconds and
 a turn deadlocked since minute two were killed identically, at 30:00.
 
-The operator's demo-clone developer hit it twelve times in three days.
+A long-running developer turn hit it repeatedly.
 The clearest instance: conv `general-09222211` emitted a `tool.result`
 at 00:00:35.077Z and was cancelled at 00:00:36.904Z as "alive but going
 nowhere" — 1.8 seconds of "nowhere". The turn was supervising an
@@ -514,7 +514,7 @@ class ChatSessionReaper(ProjectSweeper):
         # current turn). Flushing a head re-registers on_idle, so the
         # chain resumes. Runs on the boot sweep (resumes queues stranded
         # by the update) and every tick (safety net). Operator field
-        # report 2026-06-13 (IKA cluster): queue stuck at 2 WAITING after
+        # report 2026-06-13 (a client cluster): queue stuck at 2 WAITING after
         # the daemon was updated mid-session.
         try:
             flushed = self.daemon._flush_idle_chat_queues()
