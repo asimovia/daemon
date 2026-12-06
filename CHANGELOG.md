@@ -1,6 +1,4 @@
-## Unreleased (next: py-1.44.0) — Standard v42 privacy, untrusted external asks, Windows boot
-
-Ready for W9 on the release machine: bump `constants.py` to py-1.44.0, date this heading, then bundle and sign.
+## py-1.44.0 — 2026-12-05 — Standard v42 privacy, untrusted external asks, Windows boot
 
 - Agent instructions (PRIV-2, standard v42 §17.7): `refresh_from_remote` refuses a fetched preamble that lacks a required section (Privacy & publication, commit attribution, initiative anchoring, logs, clean repo root), keeps the previous block and broadcasts `agent_instructions.missing_section`. The required list comes from `standard.json`, with a built-in fallback. The offline fallback preamble carries the v42 privacy rules, and new projects pin standard 42.
 - External asks (SEC-INJ-1): text that reaches a team through `/team/ask` from outside is fenced with a random tag and marked as untrusted input, with caps on attached documents (8) and their size (20 000 characters each). Only the remote branch forwards context documents.
