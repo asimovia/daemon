@@ -7,7 +7,7 @@
 
 which is not an allowlist — `*.pages.dev` is a public hosting domain where any
 third party can deploy a page in a minute. Combined with the GET routes that
-carry no auth (`/state`, `/chat/snapshot`, `/chat/conv/<id>/messages`), that let
+carry no auth (`/agents`, `/chat/snapshot`, `/chat/conv/<id>/messages`), that let
 ANY pages.dev site the operator happened to visit read this project's state and
 chat transcripts cross-origin. The loopback bind is not a perimeter against
 this: the operator's browser is itself on loopback.
@@ -74,13 +74,13 @@ def test_preflight_follows_the_same_rule(daemon: Daemon) -> None:
     the actual request would — otherwise the browser is told the call is
     allowed and only discovers otherwise on the real request."""
     ok = daemon.client.options(
-        daemon.base + "/state", headers={"Origin": "https://architect.meshkore.com"}
+        daemon.base + "/agents", headers={"Origin": "https://architect.meshkore.com"}
     )
     assert ok.headers.get("access-control-allow-origin") == (
         "https://architect.meshkore.com"
     )
     bad = daemon.client.options(
-        daemon.base + "/state", headers={"Origin": "https://evil.pages.dev"}
+        daemon.base + "/agents", headers={"Origin": "https://evil.pages.dev"}
     )
     assert "access-control-allow-origin" not in bad.headers
 

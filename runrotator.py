@@ -26,7 +26,7 @@ class TimelineRotator:
         self.age_days = age_days
         # py-1.16.1 (D-STORE-RETENTION-01) — delete archived .gz this many
         # days AFTER rotation. 0 = never delete (opt-in): auto-pruning chat
-        # history requires an explicit cluster.yaml `storage.retention_days`.
+        # history requires an explicit cluster config `storage.retention_days`.
         # Effective history ≈ age_days + delete_days.
         self.delete_days = delete_days
         self._stop = threading.Event()
@@ -36,8 +36,7 @@ class TimelineRotator:
         self._stop.set()
 
     def _loop(self) -> None:
-        # Run once at boot (after a brief delay so we don't fight with
-        # the cluster's first state.json rebuild), then every hour.
+        # Run once shortly after boot, then every hour.
         if self._stop.wait(60.0):
             return
         while True:

@@ -70,14 +70,11 @@ ANONYMOUS_OK = {
     # is gated on EXACT cockpit origins inside the handler — stricter than
     # _need_auth, not weaker — and is not in the exercise table.)
     #
-    # ── project state + roadmap ──
-    # Public since the Node era; the cockpit paints the board before the
-    # operator pastes a token.
-    ("GET", "/state"),
-    ("GET", "/state/cluster"),
+    # ── roadmap ──
+    # The cockpit paints the live board before the operator pastes a token.
+    # (Project data itself — /project — needs the portal token.)
     ("GET", "/roadmap/live"),
-    # ORC2 — the execution queue: ordered initiative ids, the same class of
-    # content as /state (which already publishes every initiative and task).
+    # ORC2 — the execution queue: ordered initiative ids.
     # It carries no secret and the cockpit paints the queue wall before the
     # operator pastes a token. WRITING it is gated (POST is not listed here).
     ("GET", "/roadmap/queue"),
@@ -86,25 +83,10 @@ ANONYMOUS_OK = {
     ("GET", "/storage/usage"),
     ("GET", "/projects"),
     #
-    # ── registries ──
-    # Deployment links + workflow runbooks. Repo content that travels with the
-    # repo anyway (§2.2 commits public/, docs/, modules/).
-    ("GET", "/links"),
-    ("GET", "/links/__probe__"),
-    # JL-4 — bookmarks are a SECTION of the same links.yaml, so they inherit
-    # its reachability: committed project URLs, no secrets. (Writing one still
-    # needs the portal token — POST/DELETE are gated like every other write.)
-    ("GET", "/links/bookmarks"),
-    ("GET", "/workflows"),
-    ("GET", "/workflows/__probe__"),
-    ("GET", "/protocols"),
-    ("GET", "/protocols/__probe__"),
-    #
     # ── team ──
-    # Roster frontmatter only: the member TOKEN is added to the payload solely
+    # One member's fields: the member TOKEN is added to the payload solely
     # when the caller presents the portal token (TEG-1). The A2A card is public
     # metadata by definition and 404s for internal/unknown members.
-    ("GET", "/team"),
     ("GET", "/team/__probe__"),
     ("GET", "/team/__probe__/.well-known/agent.json"),
     # (GET /team/requests/<rid> is NOT here: it is MEMBER-token gated inside

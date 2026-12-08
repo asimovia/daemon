@@ -2,22 +2,22 @@
 """
 MeshKore daemon — pure-Python, stdlib only.
 
-Runs in any folder that already has a `.meshkore/` tree. Binds the first
-free port in 5570–5589, serves the architect (HTTP + WebSocket), and
-rebuilds state.json from the markdown filesystem on demand or on file
-change.
+Runs in any project folder (one whose `.meshkore/project.db` exists). Binds
+the first free port in 5570–5589 and serves the architect (HTTP + WebSocket).
+The project's data is read and written only through the project's own tool
+(`.meshkore/tool/meshkore.py`, see storesvc.py); the daemon adds the
+runtime around it: chat turns, the execution queue, crons, jobs, snapshots.
 
 No pip, no venv, no Node. Designed for any Python ≥ 3.8 on macOS / Linux
 / Windows. Drop into `.meshkore/scripts/daemon.py` and run:
 
     python3 .meshkore/scripts/daemon.py
 
-To scaffold a brand-new cluster authoritatively (folder layout +
-cluster.yaml + AGENT_INSTRUCTIONS + per-CLI files + starter task +
-.gitignore, all matching the standard version this daemon targets), run
-once before the first launch:
+To create a brand-new project (the store, its cluster config, preamble,
+base team, starter task, rendered agent files and .gitignore), run once
+before the first launch:
 
-    python3 .meshkore/scripts/daemon.py init --name "My Project" [--desc "…"] [--id slug] [--force]
+    python3 .meshkore/scripts/daemon.py init --name "My Project" [--desc "…"] [--id slug]
 
 Distinguishing properties (vs the legacy meshcore binary):
 
@@ -28,18 +28,13 @@ Distinguishing properties (vs the legacy meshcore binary):
   rail lists the PROJECTS it serves (not one daemon per project).
 - Stoppable from the architect — `POST /shutdown` with the bearer token
   ends the process gracefully.
-- Read-mostly today (state + reload + events). Heavy actions (agent
-  dispatch, AI runners) belong to a richer Node daemon; this Python
-  daemon is the canonical entry for L0–L3 read paths.
-
 Endpoints:
 
-    GET  /health                  no auth; basic identity
-    GET  /state                   no auth (read-only); built from FS
-    GET  /reload                  auth; rebuild + broadcast
+    GET  /health                  no auth; identity (cluster id/name/type, version)
+    GET  /project[/<view>]        the project's data (the tool's read commands)
+    POST /project                 any tool command ({argv, stdin?})
     POST /shutdown                auth; graceful exit
-    GET  /events                  WebSocket; heartbeats + state.rebuilt
-    GET  /agents                  no auth; agents/*.yaml summary
+    GET  /events                  WebSocket; heartbeats + project.changed
 
 The token lives in `.meshkore/credentials/portal-token`. If it doesn't
 exist on first run we generate one (mode 0600).
@@ -74,9 +69,9 @@ from claudeauth import ClaudeAuthMixin  # noqa: E402
 from credapi import CredMixin  # noqa: E402
 from readapi import QueryMixin  # noqa: E402
 from snapshots import SnapshotsMixin  # noqa: E402
+from storesvc import ProjectStoreMixin  # noqa: E402
 from principals import PrincipalsMixin  # noqa: E402 — v40 §29.4 principals + §36.4 approvals
 from conformsvc import ConformanceMixin  # noqa: E402 — v40 §29 GET /conformance
-from walls import WallsMixin  # noqa: E402
 from lifecycle import LifecycleMixin  # noqa: E402
 from selfupdatesvc import SelfUpdateMixin  # noqa: E402
 from teamsvc import TeamMixin  # noqa: E402 — agent-team /team surface (ATM9/10/5)
@@ -95,7 +90,6 @@ from bootstrap import (  # noqa: E402,F401 — re-exported for main()/Daemon + t
     _ensure_token,
     _hostname_default,
     _last_runtime_port,
-    _migrate_cluster_daemon_block,
     _pick_port,
     _probe_cluster_id,
     _registry_read,
@@ -119,14 +113,12 @@ from prompts import (  # noqa: E402,F401 — F401: re-exported for callers/tests
     _agent_type_from_conv_slug,
     _agent_type_normalised,
 )
-from registries import (  # noqa: E402,F401 — F401: _split_frontmatter re-exported
-    _split_frontmatter,
-)
 from runner import ChatRunner  # noqa: E402,F401 — re-exported as daemon.ChatRunner
 from runnerutil import (  # noqa: E402,F401 — _session_id_for_conv re-exported for tests
     _session_id_for_conv,
 )
 from scaffold import ScaffoldError, scaffold_cluster  # noqa: E402
+from storesvc import is_project  # noqa: E402
 from bootupdate import _boot_self_update_if_needed  # noqa: E402,F401
 from selfupdate import VersionWatcher  # noqa: E402,F401
 from utils import (  # noqa: E402
@@ -142,7 +134,6 @@ from utils import (  # noqa: E402
 # "re-exports keep call sites stable" rule (ARCHITECTURE.md) depend on this.
 from cluster import Cluster  # noqa: E402,F401 — re-exported (built in projectctx)
 from chat import ChatSessions  # noqa: E402,F401 — re-exported (built in projectctx)
-from state import StateManager  # noqa: E402,F401 — re-exported (built in projectctx)
 from quota import QuotaState  # noqa: E402,F401 — re-exported (built in projectctx)
 from runs import RunStore  # noqa: E402,F401 — re-exported (built in projectctx)
 from runrotator import TimelineRotator  # noqa: E402,F401 — re-exported (projectctx)
@@ -152,11 +143,9 @@ from storage import (  # noqa: E402,F401 — re-exported (built in projectctx)
     StorageReport,
 )
 from uploads import UploadStore  # noqa: E402,F401 — re-exported (built in projectctx)
-from workflows import WorkflowsRegistry  # noqa: E402,F401 — re-exported (projectctx)
 from render import (  # noqa: E402,F401 — re-exported (built in projectctx)
     AgentInstructionsRenderer,
 )
-from registries import LinksRegistry  # noqa: E402,F401 — re-exported (projectctx)
 
 # ───────────────────────────────────────────────────────────────────────
 # Configuration
@@ -176,29 +165,17 @@ from registries import LinksRegistry  # noqa: E402,F401 — re-exported (project
 # Sibling imports moved to the top of the file; the bundler strips
 # them and inlines the modules in dependency order.
 
-# Max number of timeline events to surface in /state.timeline.recent_events.
-# The architect needs these to rebuild chat history + task lifecycle on
-# every reload — without them, conv history vanishes from the cockpit
-# even though the JSONL files on disk are intact. Bound to keep state.json
-# small enough to serve cheaply; everything older is still readable from
-# the per-day JSONL files in .meshkore/timeline/.
-TIMELINE_RECENT_LIMIT = 500
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
 # Paths — moved to daemon/paths.py (DM3, py-1.12.25)
 
 
 # ───────────────────────────────────────────────────────────────────────
 # Cron scheduler — schema (D-CRON-01)
 #
-# Job definitions live in `cluster.yaml.crons:` (committed, travels with
-# the repo). Runtime state lives in `.meshkore/.runtime/crons.json`
+# Job definitions live in the cluster config's `crons:` (committed with the
+# project). Runtime state lives in `.meshkore/.runtime/crons.json`
 # (gitignored, per-machine). Only the daemon whose `device_id` matches
-# `cluster.yaml.crons_owner` fires jobs; peers tick + emit
-# `cron.would_have_fired` events. See
-# `.meshkore/docs/conventions/cluster-yaml-crons.md` for the full
-# schema reference and `.meshkore/docs/architecture/daemon.md` for the
-# tick-loop diagram.
+# the config's `crons_owner` fires jobs; peers tick + emit
+# `cron.would_have_fired` events.
 
 # Allowed values — typed as plain string sets so we keep stdlib-only.
 _CRON_RUN_STATUSES = frozenset(
@@ -230,16 +207,6 @@ _CRON_RUN_STATUSES = frozenset(
 # stable attribute for callers and tests.
 
 
-# ───────────────────────────────────────────────────────────────────────
-# Cluster + state
-
-
-# ───────────────────────────────────────────────────────────────────────
-# Links + Protocols registries relocated to registries.py (DM-modularize-3).
-# daemon.py re-imports LinksRegistry / ProtocolsRegistry / _split_frontmatter
-# near the top.
-
-
 class Daemon(
     AnchorMixin,
     AnchorProgressMixin,
@@ -263,9 +230,9 @@ class Daemon(
     ProvidersMixin,
     VerifyMixin,
     SnapshotsMixin,
+    ProjectStoreMixin,
     PrincipalsMixin,
     ConformanceMixin,
-    WallsMixin,
     ProjectsMixin,
     RemoteControlMixin,
     RoadmapQueueMixin,
@@ -311,9 +278,7 @@ class Daemon(
         self._registry = ProjectRegistry(
             hub=self._global_hub, identity=self.identity, daemon=self
         )
-        boot_ctx = ProjectContext(
-            paths, hub=self._global_hub, identity=self.identity, daemon=self
-        )
+        boot_ctx = ProjectContext(paths, hub=self._global_hub, identity=self.identity)
         # Key the boot project by its cluster id (its stable project_id).
         self._registry.add_built(boot_ctx.cluster.id, boot_ctx, default=True)
         self._ctx = boot_ctx
@@ -326,6 +291,8 @@ class Daemon(
         # against the default (boot) project; idempotent (skips when already
         # bound). Best-effort — never blocks startup.
         self._team_backfill_onboarding()
+        # Member engine edits (via the tool) re-stamp the convs bound to them.
+        self._team_watch_engines(boot_ctx.cluster.id)
 
         # Port depends on the (migrated + reloaded) cluster inside the ctx.
         self.port = _pick_port(
@@ -396,8 +363,8 @@ class Daemon(
         return self._resolve_ctx().cluster
 
     @property
-    def state_manager(self):
-        return self._resolve_ctx().state_manager
+    def store_watcher(self):
+        return self._resolve_ctx().store_watcher
 
     @property
     def chat_sessions(self):
@@ -432,20 +399,8 @@ class Daemon(
         return self._resolve_ctx().timeline_rotator
 
     @property
-    def links_registry(self):
-        return self._resolve_ctx().links_registry
-
-    @property
     def jobs_registry(self):
         return self._resolve_ctx().jobs_registry
-
-    @property
-    def workflows_registry(self):
-        return self._resolve_ctx().workflows_registry
-
-    @property
-    def protocols_registry(self):
-        return self._resolve_ctx().protocols_registry
 
     @property
     def instructions_renderer(self):
@@ -457,9 +412,8 @@ class Daemon(
 
     @property
     def team_store(self):
-        # Initiative `agent-team` (ATM2/ATM9) — per-project TeamStore, seeded
-        # on ProjectContext construction. Resolves to the current request's
-        # project like every other per-project store.
+        # Initiative `agent-team` — per-project TeamStore (the store's
+        # members). Resolves to the current request's project.
         return self._resolve_ctx().team_store
 
     # ── class-level pattern tables shared by the mixins ────────────────
@@ -518,7 +472,7 @@ class Daemon(
     )
 
     # py-1.12.16+: graceful-drain default. Configurable via
-    # `cluster.yaml.daemon.shutdown_grace_secs` (int, 0 = no drain).
+    # the cluster config's `daemon.shutdown_grace_secs` (int, 0 = no drain).
     # Read by LifecycleMixin.request_shutdown.
     DEFAULT_SHUTDOWN_GRACE_SECS = 30
 
@@ -550,7 +504,6 @@ def _parse_args(argv: List[str]) -> Dict[str, Any]:
         "name": None,
         "id": None,
         "desc": None,
-        "force": False,
     }
     # Leading `init` subcommand — authoritative first-boot scaffolder.
     if argv and argv[0] == "init":
@@ -590,10 +543,6 @@ def _parse_args(argv: List[str]) -> Dict[str, Any]:
             out["desc"] = argv[i + 1]
             i += 2
             continue
-        if a == "--force":
-            out["force"] = True
-            i += 1
-            continue
         # Positional default = root
         if not out["root"]:
             out["root"] = Path(a)
@@ -621,53 +570,49 @@ def main() -> None:
                 name,
                 description=args["desc"],
                 cluster_id=args["id"],
-                force=args["force"],
             )
         except ScaffoldError as e:
-            # Already scaffolded + no --force → GRACEFUL no-op (exit 0), so the
-            # operator's "init … ; launch" one-liner is safe to paste twice and
-            # a chained `&&` launch isn't broken by a non-zero exit. This is
-            # what kills the old "do you want --force?" question.
-            print(f"\n✓ Cluster already scaffolded — skipping init ({e}).\n")
-            raise SystemExit(0)
+            if is_project(args["root"]):
+                # Already a project → graceful no-op (exit 0), so the
+                # operator's "init … ; launch" one-liner is safe to paste twice.
+                print(f"\n✓ Project already exists — skipping init ({e}).\n")
+                raise SystemExit(0)
+            raise SystemExit(f"\n init refused: {e}\n")
         print(
-            f"\n✓ MeshKore cluster scaffolded at {paths.meshkore}"
+            f"\n✓ MeshKore project created at {paths.meshkore}"
             f"\n  Launch the daemon from the repo root:"
             f"\n    python3 .meshkore/scripts/daemon.py\n"
         )
         raise SystemExit(0)
 
     paths = Paths(args["root"])
-    # Auto-scaffold on first boot (py-1.27.2). A project where the coding
-    # agent DOWNLOADED the daemon (`.meshkore/scripts/`) but never ran `init`
-    # has a `.meshkore/` dir yet no `cluster.yaml`. Rather than error, finish
-    # the scaffold here so the operator's SINGLE launch command bootstraps
-    # everything — the agent only ever runs `curl` (no executing downloaded
-    # code → no agent safety prompt). The display name defaults to the folder
-    # name; the operator can refine it in cluster.yaml. If `.meshkore/` does
-    # not exist AT ALL, we're being run from the wrong directory → refuse
-    # (don't scatter a cluster into a random folder).
-    if not paths.cluster_yaml.exists():
-        if paths.meshkore.exists():
-            _log("first boot: cluster.yaml absent — auto-scaffolding cluster")
-            try:
-                scaffold_cluster(args["root"], args["root"].resolve().name)
-            except ScaffoldError:
-                pass  # raced with another writer; cluster.yaml now present
-        else:
+    # Auto-create on first boot: a folder where the coding agent downloaded
+    # the daemon (`.meshkore/scripts/`) but never ran `init` becomes a project
+    # here, so the operator's SINGLE launch command bootstraps everything. No
+    # `.meshkore/` at all means the wrong directory → refuse. A `.meshkore/`
+    # that still holds an unmigrated tree is refused too: that needs the
+    # tool's `migrate`, not a fresh store.
+    if not is_project(paths.root):
+        if not paths.meshkore.exists():
             raise SystemExit(
                 f"\n .meshkore/ not found at {paths.meshkore}."
-                "\n   Run this script from a repo that already has a .meshkore/ tree"
-                "\n   (or where the daemon was downloaded to .meshkore/scripts/),"
-                "\n   or pass --root <path>. See https://meshkore.com/standard.\n"
+                "\n   Run this script from a project folder (or where the daemon was"
+                "\n   downloaded to .meshkore/scripts/), or pass --root <path>."
+                "\n   See https://meshkore.com/standard.\n"
             )
+        _log("first boot: no project.db — creating the project")
+        try:
+            scaffold_cluster(args["root"], args["root"].resolve().name)
+        except ScaffoldError as e:
+            if not is_project(paths.root):
+                raise SystemExit(f"\n cannot start: {e}\n")
     # py-1.10.22 — Boot self-update. Pulls auto_update_source from the
     # CDN before the listener opens; if the CDN serves a newer
     # DAEMON_VERSION, atomic-swaps daemon.py and re-execs us. This is
     # what prevents the "stale daemon silently breaks Run All" failure
     # mode where an operator-spawned cluster keeps running py-1.10.13
     # forever (architect-wake hook absent → architect stuck idle).
-    # Opt-out per-cluster via `cluster.yaml.daemon.auto_update_on_boot: false`.
+    # Opt-out per-cluster via the cluster config's `daemon.auto_update_on_boot: false`.
     _boot_self_update_if_needed(paths, args)
     daemon = Daemon(paths, identity=args["identity"], requested_port=args["port"])
 

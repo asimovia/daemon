@@ -49,7 +49,7 @@ class SelfUpdateMixin:
                 "convs": active,
                 "hint": "POST /chat/cancel for each conv first, then retry.",
             }
-        # 2. Resolve the download source. cluster.yaml takes precedence
+        # 2. Resolve the download source. The cluster config takes precedence
         #    over the optional `url` in the body — operator config wins.
         cfg_src = None
         try:

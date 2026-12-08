@@ -1,13 +1,10 @@
 {
-  "description": "the criteria file is not valid UTF-8",
+  "description": "R-CRI-2 infra: impossible",
   "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
-  "tree": {
-    ".meshkore/context/criteria.md": {
-      "base64": "//4gbm90IHV0Zi04IMMo"
-    }
-  },
-  "expect": "not-assessed",
+  "tree": {},
+  "expect": "impossible",
   "expect_modifiers": [
     "infra"
-  ]
+  ],
+  "reason": "Edition 43: documents are text rows of project.db; a body that is not valid UTF-8 cannot be stored."
 }

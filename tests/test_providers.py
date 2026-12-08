@@ -23,7 +23,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -38,13 +37,6 @@ from providers import (  # noqa: E402
     provider_models,
 )
 from providersvc import ProviderKeyStore, ProvidersMixin  # noqa: E402
-from team import (  # noqa: E402
-    TeamValidationError,
-    _normalise_payload,
-    serialise_member,
-    split_member_file,
-    validate_member,
-)
 
 
 # ── registry ─────────────────────────────────────────────────────────────
@@ -263,47 +255,6 @@ def test_client_key_file_is_also_0600(tmp_path: Path) -> None:
     p = ProviderKeyStore(d.global_ledger)._path("gemini")
     assert p.is_file()
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
-
-
-# ── team schema: the `provider` field ──────────────────────────────────────
-
-
-def test_normalise_defaults_provider_to_anthropic() -> None:
-    fm = _normalise_payload({"id": "zx", "kind": "profile"}, today="2026-07-09")
-    assert fm["provider"] == "anthropic"
-
-
-def test_normalise_accepts_zai_provider() -> None:
-    fm = _normalise_payload(
-        {"id": "zx", "kind": "profile", "provider": "ZAI", "model": "glm-4.6"},
-        today="2026-07-09",
-    )
-    assert fm["provider"] == "zai"
-    validate_member(fm)  # must not raise
-
-
-def test_validate_rejects_unknown_provider() -> None:
-    fm = _normalise_payload({"id": "zx", "kind": "profile"}, today="2026-07-09")
-    fm["provider"] = "openai"
-    with pytest.raises(TeamValidationError):
-        validate_member(fm)
-
-
-def test_provider_roundtrips_through_serialise() -> None:
-    fm = _normalise_payload(
-        {"id": "zx", "kind": "profile", "provider": "zai", "model": "glm-4.6"},
-        today="2026-07-09",
-    )
-    text = serialise_member(fm, "body\n")
-    parsed, _ = split_member_file(text)
-    assert parsed["provider"] == "zai"
-
-
-def test_absent_provider_validates_as_anthropic() -> None:
-    # A pre-MPV1 member file has no `provider` key at all — must still pass.
-    fm = _normalise_payload({"id": "zx", "kind": "profile"}, today="2026-07-09")
-    del fm["provider"]
-    validate_member(fm)  # no raise; treated as anthropic
 
 
 # ── spawn-level env injection for Codex/Gemini client keys ────────────────

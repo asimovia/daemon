@@ -32,7 +32,7 @@ are never exposed to unauthenticated peers):
     GET    /snapshots/<bucket>/files/<repo-rel-path>     raw file body
     DELETE /snapshots/<bucket>                           operator cleanup
 
-Config: `cluster.yaml#snapshots.{enabled,retention_days}` (true / 7).
+Config: cluster config `snapshots.{enabled,retention_days}` (true / 7).
 Limits: 50 files per bucket, 5 MB per file — anything over is recorded in the
 manifest as `skipped` rather than silently dropped, so a reader can tell "we
 chose not to copy this" from "this was never mentioned".
@@ -49,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fsatomic import atomic_write_json
+from storesvc import store_log
 from utils import _iso_now, _log
 
 MAX_FILES_PER_BUCKET = 50
@@ -94,14 +95,14 @@ class SnapshotsMixin:
 
     # ── config ──────────────────────────────────────────────────────────
     def _snapshots_config(self) -> Tuple[bool, int]:
-        """`(enabled, retention_days)` from cluster.yaml, with the standard's
+        """`(enabled, retention_days)` from the cluster config, with the standard's
         defaults when the block is absent or malformed."""
         block = None
         try:
             data = self.cluster.data
             if isinstance(data, dict):
                 block = data.get("snapshots")
-        except Exception:  # noqa: BLE001 — a bad cluster.yaml must not break the route
+        except Exception:  # noqa: BLE001 — a bad cluster config must not break the route
             block = None
         if not isinstance(block, dict):
             return True, DEFAULT_RETENTION_DAYS
@@ -155,7 +156,7 @@ class SnapshotsMixin:
         if not enabled:
             return 403, {
                 "error": "snapshots_disabled",
-                "hint": "set cluster.yaml snapshots.enabled: true",
+                "hint": "set snapshots.enabled: true in the cluster config (`meshkore.py config set cluster`)",
             }
         if not isinstance(body, dict):
             return 400, {"error": "JSON object body required"}
@@ -321,11 +322,8 @@ class SnapshotsMixin:
             for f in copied:
                 lines.append(f"  - `{f['path']}` ({f['size']} B)\n")
             lines.append(f"- restore: `GET /snapshots/{manifest['id']}/files/<path>`\n")
-            log_file = self.paths.log_dir / f"{day}.md"
-            log_file.parent.mkdir(parents=True, exist_ok=True)
-            # Append-only, per §6 — never rewrite a past entry.
-            with open(log_file, "a", encoding="utf-8") as fh:
-                fh.write("".join(lines))
+            # The project diary (journal.db), through the tool — append-only.
+            store_log(self.paths.root, "".join(lines).strip(), day=day)
         except Exception as e:  # noqa: BLE001
             _log(f"snapshots: daily-log append failed: {e}")
 

@@ -13,6 +13,7 @@ operator's own convs never close themselves.
 
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,11 +21,13 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conftest import STANDARD_TOOL, store_call  # noqa: E402
 from convmeta import ConvMetaMixin  # noqa: E402
 from coordination import CoordinationMixin  # noqa: E402
 from coordwake import WakeMixin  # noqa: E402
 from paths import Paths  # noqa: E402
 from roadmapqueue import RUN_QUEUE_TEXT, RoadmapQueueMixin  # noqa: E402
+from storesvc import store_init  # noqa: E402
 
 
 class _Archive:
@@ -62,14 +65,16 @@ class _Hub:
         self.events.append(ev)
 
 
-class _State:
-    def state(self) -> Dict[str, Any]:
-        return {
-            "initiatives": [
-                {"id": "i1", "status": "active"},
-                {"id": "i2", "status": "next"},
-            ]
-        }
+def _seed(root: Path) -> None:
+    """Two programmed initiatives in project.db, written through the project tool."""
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    store_init(root, "test")
+    for iid, status in (("i1", "active"), ("i2", "next")):
+        store_call(
+            root, "new", "initiatives", f"id={iid}", f"title={iid}", f"status={status}"
+        )
 
 
 class _Team:
@@ -79,13 +84,13 @@ class _Team:
 
 class _Fleet(CoordinationMixin, WakeMixin, ConvMetaMixin, RoadmapQueueMixin):
     def __init__(self, root: Path) -> None:
+        _seed(root)
         self.paths = Paths(root)
         self.paths.runtime.mkdir(parents=True, exist_ok=True)
         self.cluster = SimpleNamespace(data={}, id="test")
         self.hub = _Hub()
         self.chat_archive = _Archive()
         self.chat_sessions = _Sessions()
-        self.state_manager = _State()
         self.team_store = _Team()
         self.dispatched: List[Dict[str, Any]] = []
         self.ledger_at_dispatch: Dict[str, List[Dict[str, Any]]] = {}

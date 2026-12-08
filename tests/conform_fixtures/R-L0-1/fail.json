@@ -1,8 +1,8 @@
 {
-  "description": "AGENT_INSTRUCTIONS.md is missing from the layout",
+  "description": "the cluster config row has no id",
   "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
   "tree": {
-    ".meshkore/public/AGENT_INSTRUCTIONS.md": null
+    ".meshkore/public/cluster.yaml": "version: 1\n"
   },
   "expect": "failed"
 }

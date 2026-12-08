@@ -1,24 +1,25 @@
 """anchor.py — AnchorMixin: the live-anchor-loop handler.
 
-Phase 2 of daemon-architecture-v2 — methods MOVED VERBATIM off the Daemon
-god-class into a mixin (Daemon inherits it). `self.*` still resolves on the
-combined instance, so behaviour is byte-identical. Handles ⟦anchor⟧ markers:
-create/resolve initiative+task, progress/rejected/missing, conv-activity
-broadcast.
+Handles ⟦anchor⟧ markers: resolve or create the (initiative, task) pair in
+the project store (through the project tool, storesvc.py), reactivate a
+closed initiative an agent resumed, persist the anchor on the conv and
+broadcast `conv.anchored`.
 """
 
 from __future__ import annotations
 
 import json
-import re
-from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 # BT-15 — module-level on purpose: the bundle strips sibling imports, so an
 # aliased local `from fsatomic import atomic_write_json as _x` left `_x`
 # undefined in production (`name '_atomic_write_json' is not defined`).
 from fsatomic import atomic_write_json
+from storesvc import StoreError, store_json, store_rows
 from utils import _debug_emit, _iso_now, _log
+
+# Initiative statuses that close it; anchoring new work reopens it.
+_CLOSED = ("done", "cancelled")
 
 
 class AnchorMixin:
@@ -35,84 +36,27 @@ class AnchorMixin:
         prompt (prompts.py) handles it by telling the agent to emit the slug."""
         return str(raw or "").strip().lstrip("#").lower()
 
-    def _resolve_init_path(self, init_id: str) -> Optional[Path]:
-        """py-1.24.2 (AS2) — find an initiative `.md` by slug across BOTH the
-        live folder AND the archive (`initiatives/log/`, where superseded /
-        closed work-streams are moved by the split/close protocol). Returns
-        the live path first, then the archived path, else None.
+    def _store_row(self, kind: str, rid: str) -> Optional[Dict[str, Any]]:
+        """The `kind` row with id `rid` (fields, no body), or None."""
+        rows = store_rows(self.paths.root, kind, id=rid)
+        return rows[0] if rows else None
 
-        Searching the archive is what lets an agent REUSE-and-extend an old
-        story (e.g. re-opening a `web-redesign`) instead of being forced to
-        mint a near-duplicate when the original is archived. The reuse vs.
-        new-story JUDGEMENT stays the agent's (prompts.py decision chain);
-        this only makes the archived slug resolvable so the decision is
-        possible at all."""
-        live = self.paths.initiatives / f"{init_id}.md"
-        if live.exists():
-            return live
-        archived = self.paths.initiatives / "log" / f"{init_id}.md"
-        if archived.exists():
-            return archived
-        return None
+    def _task_exists(self, tid: str) -> bool:
+        return self._store_row("tasks", tid) is not None
 
-    def _reactivate_init(self, path: Path, init_id: str) -> Tuple[Path, bool]:
-        """py-1.24.2 (AS2) — an agent anchored real work to an ARCHIVED
-        initiative (sitting in `initiatives/log/`) or one marked
-        done/superseded. Reuse-and-extend: bring it back into the live
-        roadmap so the resumed work shows up where the operator looks. Moves
-        the file out of `log/` into the live folder and flips a closed status
-        back to `active`. Returns (resolved_path, changed); changed=False (a
-        true no-op) for an initiative that's already live and not closed."""
-        text = path.read_text(encoding="utf-8")
-        in_log = (
-            path.parent.name == "log" and path.parent.parent == self.paths.initiatives
+    def _reactivate_init(self, init: Dict[str, Any]) -> bool:
+        """py-1.24.2 (AS2) — an agent anchored real work to a closed
+        initiative. Reuse-and-extend: reopen it so the resumed work shows up
+        where the operator looks. False (a no-op) when it is already open."""
+        cur = str(init.get("status") or "")
+        if cur not in _CLOSED:
+            return False
+        store_json(
+            self.paths.root,
+            ["set", init["id"], "status=active", f"reactivated={_iso_now()[:10]}"],
         )
-        m = re.search(r"^status:\s*(\S+)\s*$", text, flags=re.M)
-        cur = (m.group(1) if m else "").strip().lower()
-        closed = cur in {"done", "superseded", "archived"}
-        if not in_log and not closed:
-            return path, False
-        today = _iso_now()[:10]
-        new = text
-        if closed:
-            new = re.sub(
-                r"^status:\s*\S+\s*$", "status: active", new, count=1, flags=re.M
-            )
-            if new == text:
-                new = re.sub(
-                    r"^---\s*$\n", "---\nstatus: active\n", new, count=1, flags=re.M
-                )
-        if re.search(r"^updated:\s*\S+\s*$", new, flags=re.M):
-            new = re.sub(
-                r"^updated:\s*\S+\s*$", f"updated: {today}", new, count=1, flags=re.M
-            )
-        if re.search(r"^reactivated:", new, flags=re.M):
-            new = re.sub(
-                r"^reactivated:\s*\S+\s*$",
-                f"reactivated: {today}",
-                new,
-                count=1,
-                flags=re.M,
-            )
-        else:
-            new = re.sub(
-                r"^---\s*$\n", f"---\nreactivated: {today}\n", new, count=1, flags=re.M
-            )
-        target = self.paths.initiatives / f"{init_id}.md"
-        if in_log:
-            self.paths.initiatives.mkdir(parents=True, exist_ok=True)
-            target.write_text(new, encoding="utf-8")
-            try:
-                path.unlink()
-            except Exception as e:
-                _log(f"anchor: failed to remove archived {path}: {e}")
-        else:
-            path.write_text(new, encoding="utf-8")
-        _log(
-            f"anchor: reactivated initiative #{init_id} "
-            f"(was status={cur or '?'}{', archived in log/' if in_log else ''})"
-        )
-        return target, True
+        _log(f"anchor: reactivated initiative #{init['id']} (was status={cur})")
+        return True
 
     def _handle_anchor(self, conv: str, payload: Dict[str, Any], *, raw: str) -> None:
         """Resolve the anchor payload to (init_id, task_id), creating
@@ -144,7 +88,7 @@ class AnchorMixin:
 
         is_new_init = False
         is_new_task = False
-        init_path: Optional[Path] = None
+        init_row: Optional[Dict[str, Any]] = None
         init_frontmatter: Optional[Dict[str, Any]] = None
         task_frontmatter: Optional[Dict[str, Any]] = None
 
@@ -164,12 +108,12 @@ class AnchorMixin:
                     conv, f"invalid initiative slug: {init_id!r}", raw=raw
                 )
                 return
-            # py-1.24.2 (AS2) — resolve across live + archive (initiatives/log/)
-            # so an archived story can be reused-and-extended, not just active ones.
-            init_path = self._resolve_init_path(init_id)
-            if init_path is None:
+            # py-1.24.2 (AS2) — any status resolves, so a closed story can be
+            # reused-and-extended, not just active ones.
+            init_row = self._store_row("initiatives", init_id)
+            if init_row is None:
                 self._handle_anchor_rejected(
-                    conv, f"initiative #{init_id} not found on disk", raw=raw
+                    conv, f"initiative #{init_id} not found", raw=raw
                 )
                 return
         else:
@@ -184,9 +128,8 @@ class AnchorMixin:
                     raw=raw,
                 )
                 return
-            # py-1.24.2 (AS2) — same live + archive resolution as the `i` branch.
-            init_path = self._resolve_init_path(init_id)
-            if init_path is None:
+            init_row = self._store_row("initiatives", init_id)
+            if init_row is None:
                 self._handle_anchor_rejected(
                     conv,
                     f"initiative #{init_id} (from new_t.initiative) not found",
@@ -211,9 +154,9 @@ class AnchorMixin:
                     conv, f"invalid task id: {task_id!r}", raw=raw
                 )
                 return
-            if not self._find_task(task_id):
+            if not self._task_exists(task_id):
                 self._handle_anchor_rejected(
-                    conv, f"task #{task_id} not found on disk", raw=raw
+                    conv, f"task #{task_id} not found", raw=raw
                 )
                 return
         else:
@@ -222,13 +165,12 @@ class AnchorMixin:
             )
             return
 
-        # --- Reuse-and-extend: if the agent anchored real work to an
-        #     ARCHIVED / superseded initiative, bring it back into the live
-        #     roadmap (move out of log/ + flip status to active). py-1.24.2. ---
+        # --- Reuse-and-extend: if the agent anchored real work to a closed
+        #     initiative, reopen it (status → active). py-1.24.2. ---
         init_reactivated = False
-        if not is_new_init and init_path is not None:
+        if not is_new_init and init_row is not None:
             try:
-                _, init_reactivated = self._reactivate_init(init_path, init_id)
+                init_reactivated = self._reactivate_init(init_row)
             except Exception as e:
                 _log(f"anchor: reactivate failed for #{init_id}: {e}")
 
@@ -278,17 +220,11 @@ class AnchorMixin:
         except Exception as e:
             _log(f"conv.anchored broadcast failed for {conv}: {e}")
 
-        if is_new_init or is_new_task or init_reactivated:
-            try:
-                self.state_manager.rebuild(broadcast=True)
-            except Exception as e:
-                _log(f"state rebuild after anchor failed: {e}")
-
     def _anchor_create_init(
         self, payload: Dict[str, Any], conv: str
     ) -> Tuple[bool, str, str, Dict[str, Any]]:
-        """Validate + write `.meshkore/roadmap/initiatives/<id>.md`.
-        Returns (ok, error_msg, id, frontmatter_dict)."""
+        """Validate + create the initiative row. Returns (ok, error_msg, id,
+        fields)."""
         iid = str(payload.get("id") or "").strip()
         if not self._INIT_SLUG_RE.match(iid):
             return (
@@ -297,25 +233,20 @@ class AnchorMixin:
                 "",
                 {},
             )
-        target = self.paths.initiatives / f"{iid}.md"
-        if target.exists():
+        if self._store_row("initiatives", iid) is not None:
             return False, f"initiative #{iid} already exists", iid, {}
         title = str(payload.get("title") or iid).strip()
         oneliner = str(payload.get("oneliner") or "").strip()
         modules = payload.get("modules") or []
         if not isinstance(modules, list) or not modules:
             modules = ["general"]
-        priority = str(payload.get("priority") or "medium")
-        today = _iso_now()[:10]
         fm = {
             "id": iid,
             "title": title,
             "status": "active",
-            "priority": priority,
+            "priority": str(payload.get("priority") or "medium"),
             "oneliner": oneliner,
-            "modules": list(modules),
-            "created": today,
-            "updated": today,
+            "modules": [str(m) for m in modules],
             "owner": self.identity,
             "created_by": "live-anchor-loop",
             "created_by_conv": conv,
@@ -325,15 +256,13 @@ class AnchorMixin:
             f"{oneliner or '_New initiative created by an agent on first anchor._'}\n\n"
             "_Body will be filled in by the agent or operator in subsequent turns._\n"
         )
-        self.paths.initiatives.mkdir(parents=True, exist_ok=True)
-        target.write_text(self._fm_dump(fm) + "\n" + body, encoding="utf-8")
-        return True, "", iid, fm
+        return self._anchor_new("initiatives", fm, body)
 
     def _anchor_create_task(
         self, payload: Dict[str, Any], init_id: str, conv: str
     ) -> Tuple[bool, str, str, Dict[str, Any]]:
-        """Validate + write `.meshkore/modules/<m>/tasks/<id>.md`.
-        Returns (ok, error_msg, id, frontmatter_dict)."""
+        """Validate + create the task row (module = the anchor's `category`).
+        Returns (ok, error_msg, id, fields)."""
         tid = str(payload.get("id") or "").strip()
         if not self._TASK_ID_RE.match(tid):
             return (
@@ -342,24 +271,23 @@ class AnchorMixin:
                 "",
                 {},
             )
-        if self._find_task(tid):
+        if self._task_exists(tid):
             return False, f"task #{tid} already exists", tid, {}
-        category = str(payload.get("category") or "general").strip().replace("/", "")
-        if not category:
-            category = "general"
+        module = str(payload.get("category") or "general").strip().replace("/", "")
+        if not module:
+            module = "general"
         title = str(payload.get("title") or tid).strip()
         depends_on = payload.get("depends_on") or []
-        today = _iso_now()[:10]
         fm = {
             "id": tid,
             "title": title,
             "status": "active",
             "owner": self.identity,
-            "category": category,
+            "module": module,
             "initiative": init_id,
-            "depends_on": list(depends_on) if isinstance(depends_on, list) else [],
-            "created": today,
-            "updated": today,
+            "depends_on": [str(d) for d in depends_on]
+            if isinstance(depends_on, list)
+            else [],
             "created_by": "live-anchor-loop",
             "created_by_conv": conv,
         }
@@ -368,31 +296,23 @@ class AnchorMixin:
             "_New task — created by an agent on anchor._\n\n"
             "Detail will be filled in by the agent during execution.\n"
         )
-        tasks_dir = self.paths.modules_dir / category / "tasks"
-        tasks_dir.mkdir(parents=True, exist_ok=True)
-        (tasks_dir / f"{tid}.md").write_text(self._fm_dump(fm) + "\n" + body, encoding="utf-8")
-        return True, "", tid, fm
+        return self._anchor_new("tasks", fm, body)
 
-    def _fm_dump(self, fm: Dict[str, Any]) -> str:
-        """Render a frontmatter dict as the YAML subset our parser
-        round-trips (see parse_simple_yaml). Strings quoted only when
-        they contain colon, comma, hash, or leading whitespace."""
-        out = ["---"]
-        for k, v in fm.items():
-            if isinstance(v, list):
-                inner = ", ".join(
-                    json.dumps(x) if isinstance(x, str) else str(x) for x in v
-                )
-                out.append(f"{k}: [{inner}]")
-            elif isinstance(v, bool):
-                out.append(f"{k}: {'true' if v else 'false'}")
-            elif isinstance(v, (int, float)):
-                out.append(f"{k}: {v}")
-            else:
-                s = str(v)
-                if any(c in s for c in ":,#") or s != s.strip():
-                    out.append(f"{k}: {json.dumps(s)}")
-                else:
-                    out.append(f"{k}: {s}")
-        out.append("---")
-        return "\n".join(out)
+    def _anchor_new(
+        self, kind: str, fm: Dict[str, Any], body: str
+    ) -> Tuple[bool, str, str, Dict[str, Any]]:
+        argv = (
+            ["new", kind]
+            + [
+                f"{k}={json.dumps(v) if isinstance(v, list) else v}"
+                for k, v in fm.items()
+            ]
+            + [f"body={body}"]
+        )
+        try:
+            row = store_json(self.paths.root, argv)
+        except StoreError as e:
+            return False, str(e), fm["id"], {}
+        fm["created"] = row.get("created")
+        fm["updated"] = row.get("updated")
+        return True, "", fm["id"], fm

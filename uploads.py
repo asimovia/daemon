@@ -24,7 +24,7 @@ class UploadStore:
     manifest record that the daemon embeds in the matching chat.user
     timeline event, so the cockpit can render thumbnails on next
     hydrate. Retention is bounded by
-    `cluster.yaml.uploads.retention_days` (default 30); a sweep runs
+    cluster config `uploads.retention_days` (default 30); a sweep runs
     opportunistically on every save.
 
     File-name shape:

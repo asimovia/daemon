@@ -9,10 +9,10 @@ holds everything rooted in ONE project's `.meshkore/` folder.
 Boundary:
 - GLOBAL (stays on `Daemon`, NOT here): hub, identity, token, port, the
   HTTP server, VersionWatcher, daemon_version, the stop/serve runtime.
-- PER-PROJECT (here): paths, cluster, state_manager, chat_sessions,
+- PER-PROJECT (here): paths, cluster, store_watcher, chat_sessions,
   chat_queue_manager, upload_store, storage_report, quota, runs,
-  chat_archive, timeline_rotator, links_registry, jobs_registry, workflows_registry
-  (+ protocols_registry alias), instructions_renderer, cron_scheduler.
+  chat_archive, timeline_rotator, jobs_registry, instructions_renderer,
+  cron_scheduler, team_store.
 
 DC-1 keeps exactly ONE context on the Daemon and aliases its attributes
 (`self.paths = ctx.paths`, …) so every mixin keeps reading `self.<attr>`
@@ -20,8 +20,9 @@ unchanged — zero behaviour change, parity-protected. DC-2 turns this into
 a registry keyed by project_id; DC-4 switches handlers to `ctx.<attr>` and
 drops the aliases.
 
-Depends on GLOBAL services passed in by the Daemon: `hub`, `identity`, and
-a `daemon` backref (only for `state_manager.bind_daemon`).
+Depends on GLOBAL services passed in by the Daemon: `hub` and `identity`.
+The project's data is its store (§46): this context only holds the daemon's
+own per-project runtime around it.
 """
 
 from __future__ import annotations
@@ -30,7 +31,6 @@ from typing import Any
 
 from cluster import Cluster
 from hub import ProjectHub
-from state import StateManager
 from chat import ChatSessions
 from chatqueue import ChatQueueManager
 from uploads import UploadStore
@@ -38,35 +38,23 @@ from storage import ChatArchive, StorageReport
 from quota import QuotaState
 from runs import RunStore
 from runrotator import TimelineRotator
-from registries import LinksRegistry
 from jobs import JobsRegistry
-from workflows import WorkflowsRegistry
 from render import AgentInstructionsRenderer
 from cronsched import CronScheduler
 from team import TeamStore
-from bootstrap import _migrate_cluster_daemon_block
+from storesvc import StoreWatcher
 from paths import Paths
 from utils import _log
 
 
 class ProjectContext:
-    """All state bound to ONE project's `.meshkore/` tree.
+    """All daemon state bound to ONE project's `.meshkore/` folder.
 
-    Construction order mirrors the legacy `Daemon.__init__` exactly (cluster
-    + daemon-block migration first, then the stores that depend on it), so
-    the golden-master / parity tests stay byte-identical.
-    """
+    The cluster config is read first; everything else depends on it."""
 
-    def __init__(self, paths: Paths, *, hub: Any, identity: str, daemon: Any) -> None:
+    def __init__(self, paths: Paths, *, hub: Any, identity: str) -> None:
         self.paths = paths
         self.cluster = Cluster(paths)
-        # Standard v7 migration: ensure a `daemon:` block in cluster.yaml.
-        # Idempotent; re-parse so cluster.data reflects the write.
-        try:
-            _migrate_cluster_daemon_block(paths)
-            self.cluster.reload()
-        except Exception as e:  # noqa: BLE001 — migration is best-effort
-            _log(f"daemon-block migration skipped: {e}")
 
         # DC-6 — every per-project component broadcasts through this proxy, so
         # each event it emits is tagged with this project's id. The cockpit's
@@ -75,9 +63,8 @@ class ProjectContext:
         self.project_hub = ProjectHub(hub, self.cluster.id)
         phub = self.project_hub
 
-        self.state_manager = StateManager(paths, self.cluster, phub)
-        # Backref for future cross-system reads (bound after both exist).
-        self.state_manager.bind_daemon(daemon)
+        # Any write to the store (daemon, agent CLI, git) → `project.changed`.
+        self.store_watcher = StoreWatcher(paths, self.cluster, phub)
 
         self.chat_sessions = ChatSessions()
         self.chat_queue_manager = ChatQueueManager(paths, phub)
@@ -87,7 +74,7 @@ class ProjectContext:
         self.runs = RunStore(paths, phub)
         self.chat_archive = ChatArchive(paths)
 
-        # Archive retention: cluster.yaml `storage.retention_days` (0/absent
+        # Archive retention: cluster config `storage.retention_days` (0/absent
         # = keep forever).
         _storage_cfg = (
             self.cluster.data.get("storage")
@@ -100,34 +87,19 @@ class ProjectContext:
             _retention_days = 0
         self.timeline_rotator = TimelineRotator(paths, delete_days=_retention_days)
 
-        self.links_registry = LinksRegistry(paths, phub)
         # Initiative `jobs-and-links` (JL-1) — long-running processes the
         # daemon owns. Construction reconciles `.runtime/jobs.json` against
         # the live process table; it never auto-starts anything.
         self.jobs_registry = JobsRegistry(paths, phub)
-        self.workflows_registry = WorkflowsRegistry(paths, phub)
-        # Back-compat alias for callers still using the pre-2026-06-21 name.
-        self.protocols_registry = self.workflows_registry
         self.instructions_renderer = AgentInstructionsRenderer(paths, phub)
         self.cron_scheduler = CronScheduler(paths, self.cluster, phub, identity)
 
-        # Initiative `agent-team` (ATM2) — the team roster. TeamStore is pure
-        # per-project FS state at `.meshkore/team/`. On boot, seed the canonical
-        # 8-member default team iff the folder is missing/empty (idempotent —
-        # operator edits + deletions survive a restart). No secrets are written;
-        # the roster travels with the repo (v27 git contract).
+        # Initiative `agent-team` — the team roster is the store's `members`
+        # table; TeamStore reads it. TEG-1: every member with `exposure:
+        # external` gets a bearer token in `credentials/team-tokens.yaml`.
+        # Idempotent: an existing token is never rotated here (rotation is an
+        # explicit endpoint).
         self.team_store = TeamStore(paths)
-        try:
-            n = self.team_store.seed_defaults()
-            if n:
-                _log(f"team: seeded {n} default member(s) into {paths.team_dir}")
-        except Exception as e:  # noqa: BLE001 — seeding is best-effort
-            _log(f"team seed skipped: {e}")
-        # TEG-1 (team-external-gateway) — mint bearer tokens for members
-        # seeded/marked `exposure: external` (the default `consultant`) into
-        # `.meshkore/credentials/team-tokens.yaml`. Idempotent: an existing
-        # token is NEVER rotated here (rotation is an explicit endpoint);
-        # internal members are never touched. Secrets stay out of team/.
         try:
             from teamext import TeamTokenStore
 

@@ -2,9 +2,9 @@
 
 Two halves:
 
-* **Unit** — `JobsRegistry` driven directly against a tmp cluster, with a
-  fake hub. This is where the interesting behaviour lives: the file/runtime
-  storage split, the boot reconcile (no phantom `running` after a restart),
+* **Unit** — `JobsRegistry` driven directly against a tmp project store,
+  with a fake hub. This is where the interesting behaviour lives: the
+  definitions/runtime split (record `public/jobs.yaml` vs `.runtime/jobs.json`), the boot reconcile (no phantom `running` after a restart),
   and killing the process TREE rather than just the shell.
 * **Wire** — the four endpoints the cockpit contract names, exercised over
   HTTP against a real daemon: `GET /jobs`, `POST /jobs`,
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -23,10 +24,11 @@ from typing import Any, Dict, List
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from jobs import JobsRegistry, _pid_is_our_session_leader  # noqa: E402
+from jobs import JOBS_RECORD, JobsRegistry, _pid_is_our_session_leader  # noqa: E402
 from paths import Paths  # noqa: E402
+from storesvc import store_init  # noqa: E402
 
-from conftest import Daemon  # noqa: E402
+from conftest import STANDARD_TOOL, Daemon, store_call  # noqa: E402
 
 
 class FakeHub:
@@ -40,8 +42,22 @@ class FakeHub:
         return [e.get("type") for e in self.events]
 
 
+def _project(root: Path) -> None:
+    if (root / ".meshkore" / "project.db").exists():
+        return
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    store_init(root, "jobs")
+
+
+def _defs_text(root: Path) -> str:
+    """The committed definitions: the body of record `public/jobs.yaml`."""
+    return store_call(root, "show", JOBS_RECORD)["body"]
+
+
 def _registry(tmp_path: Path) -> tuple[JobsRegistry, FakeHub, Paths]:
-    (tmp_path / ".meshkore" / "public").mkdir(parents=True, exist_ok=True)
+    _project(tmp_path)
     paths = Paths(tmp_path)
     hub = FakeHub()
     return JobsRegistry(paths, hub), hub, paths
@@ -60,13 +76,14 @@ def _wait(pred, timeout: float = 10.0) -> bool:
 
 
 def test_definitions_are_committable_and_state_is_runtime(tmp_path: Path) -> None:
-    """JL-1 step 1: the command goes to public/jobs.yaml (travels with the
-    repo); the pid goes to .runtime/jobs.json (per-machine, gitignored)."""
+    """JL-1 step 1: the command goes to the record `public/jobs.yaml` in
+    project.db (travels with the repo); the pid goes to .runtime/jobs.json
+    (per-machine, gitignored)."""
     reg, _hub, paths = _registry(tmp_path)
     code, body = reg.create({"id": "sleeper", "command": "sleep 30", "name": "Sleeper"})
     assert code == 201, body
     try:
-        yaml = paths.jobs_yaml.read_text()
+        yaml = _defs_text(tmp_path)
         assert "id: sleeper" in yaml and 'command: "sleep 30"' in yaml
         assert "pid:" not in yaml, "runtime state must never reach the committed file"
         state = json.loads(paths.jobs_state_path.read_text())
@@ -99,7 +116,7 @@ def test_create_start_stop_restart_delete_cycle(tmp_path: Path) -> None:
         code, body = reg.delete("sleeper")
         assert code == 200 and body["deleted"] is True
         assert reg.get("sleeper") is None
-        assert "sleeper" not in paths.jobs_yaml.read_text()
+        assert "sleeper" not in _defs_text(tmp_path)
         assert "jobs.updated" in hub.types()
     finally:
         reg.shutdown()
@@ -137,10 +154,15 @@ def test_boot_reconcile_marks_dead_jobs_stopped_and_never_restarts(
 ) -> None:
     """JL-1 step 4 — a daemon restart must not leave phantom `running` rows,
     and must not silently re-grab a port by auto-starting anything."""
-    (tmp_path / ".meshkore" / "public").mkdir(parents=True, exist_ok=True)
+    _project(tmp_path)
     (tmp_path / ".meshkore" / ".runtime").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".meshkore" / "public" / "jobs.yaml").write_text(
-        "version: 1\njobs:\n  - id: ghost\n    name: Ghost\n    command: sleep 60\n"
+    store_call(
+        tmp_path,
+        "new",
+        "records",
+        f"id={JOBS_RECORD}",
+        "kind=public",
+        "body=version: 1\njobs:\n  - id: ghost\n    name: Ghost\n    command: sleep 60\n",
     )
     # A pid that is certainly not a live session leader.
     (tmp_path / ".meshkore" / ".runtime" / "jobs.json").write_text(

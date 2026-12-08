@@ -79,7 +79,6 @@ CRON = {
     "identity": str,
     "tick_sec": NUM,
 }
-LOG = {"entries": list}
 SNAPSHOT = {
     "convs": list,
     "paused_agent_types": dict,
@@ -107,19 +106,11 @@ CONV_SUMMARY = {
     "msg_count": int,
 }
 RUNS = {"runs": list, "count": int}
-CONTEXT = {
-    "exists": bool,
-    "root": str,
-    "total_words": int,
-    "token_estimate": NUM,
-    "budget_tokens": int,
-    "over_budget": bool,
-    "warnings": list,
-    "tree": list,
-}
-LINKS = {"modules": list}
-PROTOCOLS = {"protocols": list}
-WALLS = {"active": list, "next": list, "backlog": list, "archived": list}
+# Standard §46 — the project store's views (the project tool's JSON).
+PROJECT_BASE = {"text": str, "chars": int, "pinned": list}
+PROJECT_QUERY = {"table": str, "total": int, "results": list}
+TASK_ROW = {"id": str, "rev": int, "status": str, "title": (str, NoneType)}
+PROJECT_READY = {"total": int, "results": list}
 
 # (path, top_spec, list_field, item_spec)
 CONTRACT = [
@@ -127,14 +118,12 @@ CONTRACT = [
     ("/storage/usage", STORAGE, "buckets", BUCKET),
     ("/info", INFO, None, None),
     ("/cron/list", CRON, None, None),
-    ("/log", LOG, None, None),
     ("/chat/snapshot", SNAPSHOT, None, None),
     ("/chat/convs", CONVS, "convs", CONV_SUMMARY),
     ("/runs", RUNS, None, None),
-    ("/context", CONTEXT, "tree" and None, None),  # tree may be empty; shape-only
-    ("/links", LINKS, None, None),
-    ("/protocols", PROTOCOLS, None, None),
-    ("/initiative/walls", WALLS, None, None),
+    ("/project", PROJECT_BASE, None, None),
+    ("/project/query?kind=tasks", PROJECT_QUERY, "results", TASK_ROW),
+    ("/project/ready", PROJECT_READY, None, None),
 ]
 
 

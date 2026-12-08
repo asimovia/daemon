@@ -1,14 +1,13 @@
-"""scaffold.py + `daemon.py init` + auto-scaffold-on-boot (py-1.27.x,
-initiative onboarding-self-bootstrap).
+"""scaffold.py + `daemon.py init` + auto-create-on-boot (initiative
+onboarding-self-bootstrap; edition 43: a project is its store).
 
 Two layers:
 
 * **In-process** — call ``scaffold_cluster`` / ``slugify_id`` directly and
-  assert the tree it writes is correct + schema-valid. Network-free: the
-  ``MESHKORE_DAEMON_NO_BOOT_UPDATE`` env (set by the autouse fixture) makes
-  ``scaffold._offline()`` true, so the standard-version / preamble fetches
-  short-circuit to their offline fallbacks → deterministic
-  ``STANDARD_VERSION == DEFAULT_STANDARD_VERSION``.
+  assert the project it creates. Network-free: the autouse fixture sets
+  ``MESHKORE_DAEMON_NO_BOOT_UPDATE`` (the preamble fetch falls back to the
+  offline text) and ``MESHKORE_TOOL_SOURCE`` (the tool is the local
+  standard checkout, still checked against the pins).
 
 * **Subprocess** — drive the real CLI: ``daemon.py init`` scaffolds and is a
   graceful no-op on re-run, and a bare ``daemon.py`` auto-scaffolds on first
@@ -33,18 +32,27 @@ from paths import Paths  # type: ignore[import-not-found]  # noqa: E402
 
 from conftest import (  # noqa: E402
     DAEMON_PY,
+    STANDARD_TOOL,
     _free_port,
     _spawn,
     _wait_ready,
+    store_call,
 )
 
 _ID_RE = re.compile(r"^[a-z0-9-]{2,40}$")
 
 
+pytestmark = pytest.mark.skipif(
+    not STANDARD_TOOL.is_file(), reason="standard tool not checked out"
+)
+
+
 @pytest.fixture(autouse=True)
 def _offline_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hermetic: no api.meshkore.com calls during scaffold."""
+    """Hermetic: no api.meshkore.com calls during scaffold; the tool comes
+    from the local standard checkout."""
     monkeypatch.setenv("MESHKORE_DAEMON_NO_BOOT_UPDATE", "1")
+    monkeypatch.setenv("MESHKORE_TOOL_SOURCE", str(STANDARD_TOOL))
 
 
 # ── slugify_id ───────────────────────────────────────────────────────────
@@ -75,7 +83,7 @@ def test_slugify_unicode_stays_valid() -> None:
     assert _ID_RE.match(out)
 
 
-# ── scaffold_cluster: the tree it writes ──────────────────────────────────
+# ── scaffold_cluster: the project it creates ──────────────────────────────
 
 
 @pytest.fixture
@@ -83,94 +91,97 @@ def built(tmp_path: Path) -> Paths:
     return scaffold.scaffold_cluster(tmp_path, "Reddit intel", description="My desc.")
 
 
-def test_writes_full_tree(built: Paths) -> None:
+def test_writes_the_store_and_agent_files(built: Paths) -> None:
     root = built.root
-    must_exist = [
+    for rel in (
         ".meshkore/STANDARD_VERSION",
-        ".meshkore/public/cluster.yaml",
-        ".meshkore/public/README.md",
-        ".meshkore/public/AGENT_INSTRUCTIONS.md",
-        ".meshkore/docs/governance.md",
-        ".meshkore/docs/INDEX.md",
-        ".meshkore/modules/general/README.md",
-        ".meshkore/modules/project/README.md",
-        ".meshkore/modules/general/tasks/T1-hello.md",
+        ".meshkore/project.db",
+        ".meshkore/journal.db",
+        ".meshkore/tool/meshkore.py",
         ".gitignore",
         "CLAUDE.md",
         "AGENTS.md",
         "GEMINI.md",
-    ]
-    for rel in must_exist:
+    ):
         assert (root / rel).is_file(), f"missing {rel}"
-    # directories that exist even when empty
-    for rel in (".meshkore/roadmap/initiatives", ".meshkore/timeline", ".meshkore/log"):
+    for rel in (".meshkore/timeline", ".meshkore/credentials"):
         assert (root / rel).is_dir(), f"missing dir {rel}"
+    # No edition-42 tree next to the store.
+    for rel in (
+        ".meshkore/public",
+        ".meshkore/modules",
+        ".meshkore/roadmap",
+        ".meshkore/team",
+    ):
+        assert not (root / rel).exists(), f"unexpected {rel}"
 
 
-def test_standard_version_offline_fallback(built: Paths) -> None:
+def test_the_tool_is_a_pinned_build(built: Paths) -> None:
+    import hashlib
+
+    from storesvc import ST_TOOL_PINS
+
+    assert hashlib.sha256(built.tool.read_bytes()).hexdigest() in ST_TOOL_PINS
+
+
+def test_standard_version_is_the_tools_edition(built: Paths) -> None:
     v = (built.meshkore / "STANDARD_VERSION").read_text().strip()
-    assert v == str(scaffold.DEFAULT_STANDARD_VERSION)
+    assert int(v) >= scaffold.DEFAULT_STANDARD_VERSION
 
 
-def test_cluster_yaml_schema_valid(built: Paths) -> None:
+def test_cluster_config_row(built: Paths) -> None:
     c = Cluster(built)
     assert c.data["version"] == 1
     assert c.id == "reddit-intel" and _ID_RE.match(c.id)
     assert c.type == "dev"
     assert c.name == "Reddit intel"  # display name preserved
-    mods = {(m["id"], m["kind"]) for m in c.modules}
-    assert ("general", "area") in mods and ("project", "area") in mods
     assert c.data["transport"]["endpoint"].startswith("https://daemon.meshkore.com:")
     assert c.data["storage"]["mode"] == "local"
     assert c.data["daemon"]["auto_update"] is True
+    assert isinstance(c.architect_port, int)
 
 
-def test_starter_task_frontmatter(built: Paths) -> None:
-    body = (built.modules_dir / "general" / "tasks" / "T1-hello.md").read_text()
-    for field in (
-        "id:",
-        "title:",
-        "status:",
-        "priority:",
-        "owner:",
-        "category:",
-        "created:",
-        "updated:",
-    ):
-        assert field in body, f"task frontmatter missing {field}"
-    # §4 rule: category MUST equal the module id.
-    assert "category: general" in body
+def test_modules_starter_task_and_base_team(built: Paths) -> None:
+    mods = {m["id"] for m in store_call(built.root, "query", "modules")["results"]}
+    assert {"general", "project"} <= mods
+    t1 = store_call(built.root, "show", "T1")
+    assert t1["module"] == "general" and t1["status"] == "backlog"
+    members = {m["id"] for m in store_call(built.root, "query", "members")["results"]}
+    assert members == {"a01", "consultant", "deployer", "developer", "git-manager"}
+    # the consultant is exposed: its gateway token is minted at birth
+    assert "consultant" in (built.credentials / "team-tokens.yaml").read_text()
 
 
-def test_agent_instructions_markers_and_render(built: Paths) -> None:
-    src = (built.public / "AGENT_INSTRUCTIONS.md").read_text()
-    assert "MESHKORE_PREAMBLE_BEGIN" in src
-    assert "MESHKORE_PREAMBLE_END" in src
-    assert "OPERATOR_CONTENT_BEGIN" in src
-    # per-CLI files carry the §17 auto-render header
+def test_agent_files_render_from_the_preamble_and_operator_block(built: Paths) -> None:
+    pre = store_call(built.root, "config", "get", "preamble")["text"]
+    op = store_call(built.root, "config", "get", "operator_block")["text"]
+    assert "Privacy & publication" in pre
+    assert "Reddit intel" in op
     for cli in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
-        assert (
-            "Auto-rendered from .meshkore/public/AGENT_INSTRUCTIONS.md"
-            in (built.root / cli).read_text()
-        )
+        text = (built.root / cli).read_text()
+        assert "Privacy & publication" in text and "Reddit intel" in text
+    assert store_call(built.root, "render")["written"] == []  # already current
 
 
 def test_gitignore_denylist(built: Paths) -> None:
     gi = (built.root / ".gitignore").read_text()
-    # ignored (runtime / secret / per-machine / generated / downloaded)
     for entry in (
         ".meshkore/.runtime/",
         ".meshkore/credentials/",
         ".meshkore/timeline/",
-        ".meshkore/log/",
-        ".meshkore/roadmap/state.json",
+        ".meshkore/cache.db*",
+        ".meshkore/runtime.db*",
+        ".meshkore/artifacts/",
         ".meshkore/scripts/",
     ):
         assert entry in gi, f".gitignore missing {entry}"
-    # committed (the project's brain) — must NOT be ignored
-    assert ".meshkore/docs/" not in gi
-    assert ".meshkore/modules/" not in gi
-    assert ".meshkore/roadmap/initiatives/" not in gi
+    # committed (the project's store) — must NOT be ignored
+    for committed in (
+        ".meshkore/project.db",
+        ".meshkore/journal.db",
+        ".meshkore/tool/",
+    ):
+        assert committed not in gi
 
 
 def test_gitignore_idempotent_merge(tmp_path: Path) -> None:
@@ -182,12 +193,33 @@ def test_gitignore_idempotent_merge(tmp_path: Path) -> None:
     assert ".meshkore/.runtime/" in gi  # new entries appended
 
 
-def test_refuse_clobber_then_force(tmp_path: Path) -> None:
+def test_refuses_an_existing_project(tmp_path: Path) -> None:
     scaffold.scaffold_cluster(tmp_path, "First")
     with pytest.raises(scaffold.ScaffoldError):
-        scaffold.scaffold_cluster(tmp_path, "Second")  # no force → refuse
-    p = scaffold.scaffold_cluster(tmp_path, "Second", force=True)
-    assert Cluster(p).name == "Second"
+        scaffold.scaffold_cluster(tmp_path, "Second")
+    assert Cluster(Paths(tmp_path)).name == "First"
+
+
+def test_refuses_an_unmigrated_tree(tmp_path: Path) -> None:
+    (tmp_path / ".meshkore" / "public").mkdir(parents=True)
+    (tmp_path / ".meshkore" / "public" / "cluster.yaml").write_text(
+        "version: 1\nid: old\n"
+    )
+    with pytest.raises(scaffold.ScaffoldError, match="migrate"):
+        scaffold.scaffold_cluster(tmp_path, "New")
+    assert not (tmp_path / ".meshkore" / "project.db").exists()
+
+
+def test_an_unpinned_tool_source_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative control for the pin check: one changed byte and nothing is written."""
+    bad = tmp_path / "tool.py"
+    bad.write_bytes(STANDARD_TOOL.read_bytes() + b"\n# local edit\n")
+    monkeypatch.setenv("MESHKORE_TOOL_SOURCE", str(bad))
+    with pytest.raises(scaffold.ScaffoldError):
+        scaffold.scaffold_cluster(tmp_path / "p", "P")
+    assert not (tmp_path / "p" / ".meshkore" / "project.db").exists()
 
 
 def test_credentials_dir_locked_down(built: Paths) -> None:
@@ -205,12 +237,13 @@ def _hermetic_env() -> dict:
     env = os.environ.copy()
     env["MESHKORE_DAEMON_NO_BOOT_UPDATE"] = "1"
     env["MESHKORE_DAEMON_SELF_UPDATED"] = "1"
+    env["MESHKORE_TOOL_SOURCE"] = str(STANDARD_TOOL)
     return env
 
 
 def test_init_cli_scaffolds_and_is_idempotent(tmp_path: Path) -> None:
-    """`daemon.py init` scaffolds (exit 0), and a second run with no --force
-    is a graceful no-op (exit 0, 'skipping') — so the operator's
+    """`daemon.py init` creates the project (exit 0), and a second run is a
+    graceful no-op (exit 0, 'skipping') — so the operator's
     `init ; launch` one-liner is safe to re-paste."""
     r1 = subprocess.run(
         [
@@ -228,8 +261,8 @@ def test_init_cli_scaffolds_and_is_idempotent(tmp_path: Path) -> None:
         timeout=30,
     )
     assert r1.returncode == 0, r1.stdout + r1.stderr
-    cy = tmp_path / ".meshkore/public/cluster.yaml"
-    assert cy.is_file() and "id: reddit-intel" in cy.read_text()
+    assert (tmp_path / ".meshkore/project.db").is_file()
+    assert Cluster(Paths(tmp_path)).id == "reddit-intel"
 
     r2 = subprocess.run(
         [
@@ -271,7 +304,7 @@ def test_auto_scaffold_on_boot_then_serves(tmp_path: Path) -> None:
     root = tmp_path / "reddit-intel"
     (root / ".meshkore" / "scripts").mkdir(
         parents=True
-    )  # .meshkore exists, no cluster.yaml
+    )  # .meshkore exists, no project.db
     work = tmp_path / "work"
     work.mkdir()
     port = _free_port()
@@ -281,11 +314,8 @@ def test_auto_scaffold_on_boot_then_serves(tmp_path: Path) -> None:
         with httpx.Client(timeout=5.0, verify=False) as client:
             _wait_ready(client, base, proc)
             health = client.get(base + "/health").json()
-        assert (root / ".meshkore/public/cluster.yaml").is_file()
+        assert (root / ".meshkore/project.db").is_file()
         assert health["cluster_id"] == "reddit-intel"  # derived from folder name
-        assert (root / ".meshkore/STANDARD_VERSION").read_text().strip() == str(
-            scaffold.DEFAULT_STANDARD_VERSION
-        )
     finally:
         proc.terminate()
         try:
@@ -303,14 +333,12 @@ def test_scaffold_utf8_roundtrip(tmp_path: Path) -> None:
     paths = scaffold.scaffold_cluster(
         tmp_path, "Tëst ⟦Clüstér⟧", description="dësc → here"
     )
-    files = [p for p in paths.root.rglob("*") if p.is_file()]
+    files = [p for p in paths.root.rglob("*") if p.is_file() and p.suffix != ".db"]
     assert files, "scaffold wrote no files"
     for p in files:
         p.read_bytes().decode("utf-8")  # raises on cp1252-poisoned bytes
-    cy = (paths.root / ".meshkore" / "public" / "cluster.yaml").read_text(
-        encoding="utf-8"
-    )
-    assert "Tëst ⟦Clüstér⟧" in cy
-    # The scaffolded tree reloads as a live Cluster (the read half of the
-    # Windows crash: cp1252 bytes die here with UnicodeDecodeError).
-    assert Cluster(paths).id == "t-st-cl-st-r"
+    # The project reloads as a live Cluster with the name intact (the read
+    # half of the Windows crash: cp1252 bytes die here with UnicodeDecodeError).
+    c = Cluster(paths)
+    assert c.id == "t-st-cl-st-r"
+    assert c.name == "Tëst ⟦Clüstér⟧"

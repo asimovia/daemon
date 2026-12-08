@@ -28,7 +28,7 @@ class PoolHTTPServer(ThreadingHTTPServer):
     unboundedly; the 2026-06-10 globex incident reached 18 000+ before
     the daemon was killed. With a pool of ``max_workers`` the count
     stays bounded; excess requests queue at the OS-accept layer.
-    ``cluster.yaml.daemon.http.max_workers`` overrides; default 128
+    cluster config ``daemon.http.max_workers`` overrides; default 128
     (py-1.16.2 — raised from 64 with HTTP/1.1 keep-alive: a kept-alive
     connection holds a worker between requests, so headroom matters)."""
 
@@ -36,7 +36,7 @@ class PoolHTTPServer(ThreadingHTTPServer):
     # is 5; the docstring's old claim that excess requests "queue at the
     # OS-accept layer (much higher than any sane workload)" was wrong — the
     # accept backlog WAS 5, so a cockpit boot burst (~30 concurrent fetches:
-    # /state + /chat/snapshot + every initiative body + the WS upgrade)
+    # /project + /chat/snapshot + every initiative body + the WS upgrade)
     # overflowed it and the kernel REFUSED the excess connections. That is
     # the intermittent ERR_CONNECTION_REFUSED the cockpit hit mid-hydration
     # (stranding the boot panel) and the `test_pool_bounds` 18/50 result.

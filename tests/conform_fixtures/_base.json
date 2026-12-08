@@ -1,11 +1,8 @@
 {
-  "description": "Common skeleton every fixture overlays (unless the fixture says \"base\": false): a v40-pinned project with the v39 layout and one component `core`. Tree values: a string is the file text; null deletes a base file; {\"base64\": \u2026} writes raw bytes; {\"evidence\": {record}, \"sign_with\": <runner id>|null} writes an evidence record, signed at materialise time with the ed25519 seed sha256('meshkore-conform-fixture:' + id). '{{pubkey:<id>}}' in any text is replaced by that runner's public key (hex). `sign_with: \"rogue\"` signs with a key that is NOT registered (self-reported).",
+  "description": "Common skeleton every fixture overlays (unless the fixture says \"base\": false): an edition-43 project with one component `core`. Tree values are written as an edition-42 file tree, then imported with the project tool's `migrate --apply` (each `.meshkore/` path becomes its project.db row, standard.json method.files_note); a `.meshkore/STANDARD_VERSION` the fixture names itself is written back after the import. Tree values: a string is the file text; null deletes a base file; {\"base64\": …} writes raw bytes; {\"evidence\": {record}, \"sign_with\": <runner id>|null} writes an evidence record, signed at materialise time with the ed25519 seed sha256('meshkore-conform-fixture:' + id). '{{pubkey:<id>}}' in any text is replaced by that runner's public key (hex). `sign_with: \"rogue\"` signs with a key that is NOT registered (self-reported).",
   "tree": {
-    ".meshkore/STANDARD_VERSION": "40\n",
+    ".meshkore/STANDARD_VERSION": "43\n",
     ".meshkore/public/cluster.yaml": "version: 1\nid: fixture\n",
-    ".meshkore/public/AGENT_INSTRUCTIONS.md": "# Fixture project\n",
-    ".meshkore/roadmap/initiatives/.keep": "",
-    ".meshkore/modules/.keep": "",
-    ".meshkore/conformance.yaml": "standard: 40\ncomponents:\n  - id: core\n    capabilities: []\n    target: L1\nrunners:\n  - id: runner-1\n    public_key: \"{{pubkey:runner-1}}\"\n"
+    ".meshkore/conformance.yaml": "standard: 43\ncomponents:\n  - id: core\n    capabilities: []\n    target: L1\nrunners:\n  - id: runner-1\n    public_key: \"{{pubkey:runner-1}}\"\n"
   }
 }

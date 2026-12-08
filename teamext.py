@@ -1,7 +1,7 @@
 """teamext.py — Team External Gateway (initiative `team-external-gateway`).
 
 TEG-1/TEG-2/TEG-4. Lets software OUTSIDE the cockpit consume a team member
-as a service. A member whose frontmatter says `exposure: external` gets:
+as a service. A member whose `exposure` is `external` gets:
 
 - a per-member NON-EXPIRING bearer token (`TeamTokenStore`) stored at
   `.meshkore/credentials/team-tokens.yaml` — credentials/ is §2.2
@@ -37,6 +37,16 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from fsatomic import atomic_write_json, atomic_write_text
+from team import TeamError, is_architect_id
+from utils import (
+    _debug_emit,
+    _iso_now,
+    _iter_timeline_files,
+    _log,
+    _read_timeline_file,
+)
+from yamlparse import parse_simple_yaml
 
 # Caps on what a third party can put into one prompt.
 EXT_DOC_MAX = 8
@@ -72,22 +82,19 @@ def frame_external_ask(text: str, docs: List[Any]) -> str:
         content = str(doc.get("content") or "").strip()
         if not content:
             continue
-        name = re.sub(r"[^A-Za-z0-9._ -]", "_", str(doc.get("filename") or "document"))[:80]
+        name = re.sub(r"[^A-Za-z0-9._ -]", "_", str(doc.get("filename") or "document"))[
+            :80
+        ]
         if len(content) > EXT_DOC_CHARS:
             content = content[:EXT_DOC_CHARS] + "\n[... truncated]"
-        parts += ["", f"{open_t} document attached by the caller: {name}", content, close_t]
+        parts += [
+            "",
+            f"{open_t} document attached by the caller: {name}",
+            content,
+            close_t,
+        ]
     return "\n".join(parts)
 
-from fsatomic import atomic_write_json, atomic_write_text
-from team import TeamError, is_architect_id
-from utils import (
-    _debug_emit,
-    _iso_now,
-    _iter_timeline_files,
-    _log,
-    _read_timeline_file,
-)
-from yamlparse import parse_simple_yaml
 
 # Per-member concurrent-ask cap (TEG-2 guard-rail). Loopback binding is the
 # perimeter; no rate limiting beyond this in v1. Config knob comes later.
@@ -118,7 +125,7 @@ _SESSION_SAFE_RE = re.compile(r"[^a-z0-9-]+")
 class TeamTokenStore:
     """`.meshkore/credentials/team-tokens.yaml` — `{<member-id>: <token>}`.
 
-    SECRETS live here and ONLY here (never in `.meshkore/team/`). Tokens do
+    SECRETS live here and ONLY here (never in project.db). Tokens do
     NOT expire — no TTL anywhere; mint/rotate/revoke are the only writes.
     File is chmod 600 and sits in the §2.2 deny-listed credentials/ dir.
     Cheap to construct per call; every write is atomic (tmp+rename)."""
@@ -496,8 +503,9 @@ class TeamExtMixin:
         if not remote:
             exposure = str(fm.get("exposure") or "internal").strip().lower()
             if exposure != "external":
-                # Revoke semantics: PATCH {exposure: internal} deleted the token,
-                # so any in-flight caller lands here — 403, access is gone.
+                # Revoke semantics: exposure is read from the store on every
+                # ask, so `set <member> exposure=internal` refuses the token at
+                # once — 403, access is gone.
                 return 403, {
                     "error": "member_not_exposed",
                     "member": mid,
@@ -600,7 +608,11 @@ class TeamExtMixin:
             "member": mid,
             "author": f"{'remote' if remote else 'ext'}:{mid}",
         }
-        docs = body.get("context_docs") if isinstance(body.get("context_docs"), list) else None
+        docs = (
+            body.get("context_docs")
+            if isinstance(body.get("context_docs"), list)
+            else None
+        )
         if remote:
             # The remote-control token is the operator's own hand: its docs
             # are operator context, as from the cockpit.

@@ -1,99 +1,142 @@
-"""Standard v26 — task resolution record + Queue (`next` wall) contract.
+"""Task resolution record (`_persist_task_resolution`), edition 43.
 
-Covers the two pieces shipped 2026-06-19:
-  • `_upsert_body_section` — the pure body-writer the daemon uses to write
-    `## Resolution` (idempotent; preserves the original spec body).
-  • /state serves the new frontmatter pointers (`completed_at`,
-    `resolved_by`, `resolved_by_conv`, `commit_shas`).
-  • the Queue contract: moving an initiative to the `next` wall persists
-    `status: next` + `wall_order`, which a CLI agent reads back.
+When a turn anchored to a task ends, the daemon writes through the project
+tool (`set`): on success with the task `done`, `completed_at` / `resolved_by`
+/ `resolved_by_conv` and the turn's summary in the task's `resolution`
+column; on a non-zero exit, `blocked` + `failed_at` + the reason — unless the
+task is already `done`. In-process, on a real project store.
 """
 
 from __future__ import annotations
 
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
 import pytest
 
-from conftest import Daemon
-from anchorprogress import _upsert_body_section
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-INI = ".meshkore/roadmap/initiatives"
-T1 = ".meshkore/modules/daemon/tasks/T1.md"
+from anchor import AnchorMixin  # noqa: E402
+from anchorprogress import AnchorProgressMixin  # noqa: E402
+from conftest import STANDARD_TOOL, store_call  # noqa: E402
+from storesvc import store_init  # noqa: E402
 
-
-# ── pure helper ──────────────────────────────────────────────────────────
-
-
-def test_upsert_appends_when_absent() -> None:
-    src = "---\nid: T1\nstatus: done\n---\n# Body\n\nDo the thing.\n"
-    out = _upsert_body_section(src, "Resolution", "Shipped it.")
-    assert "# Body" in out and "Do the thing." in out  # spec preserved
-    assert "## Resolution" in out and "Shipped it." in out
+pytestmark = pytest.mark.skipif(
+    not STANDARD_TOOL.is_file(), reason="standard tool not checked out"
+)
 
 
-def test_upsert_replaces_when_present_and_preserves_spec() -> None:
-    src = "---\nid: T1\n---\n# Body\n\nspec.\n\n## Resolution\n\nold summary.\n"
-    out = _upsert_body_section(src, "Resolution", "new summary.")
-    assert "new summary." in out
-    assert "old summary." not in out
-    assert out.count("## Resolution") == 1  # not duplicated
-    assert "spec." in out  # original spec body untouched
+class _Paths:
+    def __init__(self, root: Path) -> None:
+        self.root = root
 
 
-def test_upsert_keeps_sections_after_resolution() -> None:
-    src = "---\nid: T1\n---\nspec\n\n## Resolution\n\nold\n\n## Notes\n\nkeep me\n"
-    out = _upsert_body_section(src, "Resolution", "fresh")
-    assert "fresh" in out and "old" not in out
-    assert "## Notes" in out and "keep me" in out
+class _Sessions:
+    def usage_total(self, conv: str) -> Dict[str, int]:
+        return {"input_tokens": 1000, "output_tokens": 500}
 
 
-# ── /state serves the resolution pointers ────────────────────────────────
+class _Hub:
+    def __init__(self) -> None:
+        self.events = []
+
+    def broadcast(self, ev: Dict[str, Any]) -> None:
+        self.events.append(ev)
 
 
-@pytest.mark.cluster("populated")
-def test_state_serves_resolution_fields(daemon: Daemon) -> None:
-    # Every task carries the keys (null until resolved) so the cockpit can
-    # paint the wall without a body read.
-    tasks = {t["id"]: t for t in daemon.get("/state").json()["roadmap"]["tasks"]}
-    assert "T1" in tasks
-    for k in ("completed_at", "resolved_by", "resolved_by_conv", "commit_shas"):
-        assert k in tasks["T1"], f"/state task missing {k}"
+class _Daemon(AnchorMixin, AnchorProgressMixin):
+    _TASK_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,31}$")
 
-    # Simulate a resolved task on disk + reload → fields surface.
-    p = daemon.root / T1
-    p.write_text(
-        "---\nid: T1\ntitle: T1\nstatus: done\ncategory: daemon\n"
-        "initiative: alpha\ncompleted_at: 2026-06-19T15:42:30Z\n"
-        "resolved_by: A042\nresolved_by_conv: work-coder-T1-001\n---\n"
-        "# T1\n\n## Resolution\n\nDid the work. 3 tests pass.\n"
+    def __init__(self, root: Path) -> None:
+        self.paths = _Paths(root)
+        self.chat_sessions = _Sessions()
+        self.hub = _Hub()
+        self.meta: Dict[str, Dict[str, Any]] = {"c1": {"task_id": "T1"}}
+
+    def _conv_meta_load(self) -> Dict[str, Dict[str, Any]]:
+        return self.meta
+
+
+@pytest.fixture()
+def d(tmp_path: Path) -> _Daemon:
+    tool = tmp_path / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    store_init(tmp_path, "resolution")
+    store_call(
+        tmp_path,
+        "new",
+        "tasks",
+        "id=T1",
+        "title=T1",
+        "module=general",
+        "status=active",
+        "body=# Spec\n\nDo the thing.\n",
     )
-    daemon.get("/reload", headers=daemon.auth)
-    t1 = {t["id"]: t for t in daemon.get("/state").json()["roadmap"]["tasks"]}["T1"]
-    assert t1["completed_at"] == "2026-06-19T15:42:30Z"
-    assert t1["resolved_by"] == "A042"
-    assert t1["resolved_by_conv"] == "work-coder-T1-001"
-    assert t1["status"] == "done"
+    return _Daemon(tmp_path)
 
 
-# ── Queue contract — the `next` wall is the execution queue ───────────────
+def _task(d: _Daemon) -> Dict[str, Any]:
+    return store_call(d.paths.root, "show", "T1")
 
 
-@pytest.mark.cluster("populated")
-def test_queue_stage_persists_status_next_and_order(daemon: Daemon) -> None:
-    # Stage `alpha` (currently active) into the queue = move to `next` wall.
-    r = daemon.post(
-        "/initiative/reorder",
-        headers=daemon.auth,
-        json={"id": "alpha", "wall": "next", "order": 0},
+def test_success_on_a_done_task_records_the_resolution(d: _Daemon) -> None:
+    store_call(d.paths.root, "set", "T1", "status=done")
+    d._persist_task_resolution(
+        conv="c1", agent_id="developer", final_text="Shipped it.", exit_code=0
     )
-    assert r.status_code == 200, r.text
-    # On disk: a CLI agent reads `status: next` + `wall_order`.
-    disk = (daemon.root / INI / "alpha.md").read_text()
-    assert "status: next" in disk
-    assert "wall_order:" in disk
-    # /state agrees and the walls endpoint lists it in `next`.
-    inits = {i["id"]: i for i in daemon.get("/state").json()["initiatives"]}
-    assert inits["alpha"]["status"] == "next"
+    t = _task(d)
+    assert t["resolution"].startswith("Shipped it.")
     assert (
-        daemon.get("/initiative/walls", headers=daemon.auth).json()["next"][0]
-        == "alpha"
+        t["extra"]["resolved_by"] == "developer"
+        and t["extra"]["resolved_by_conv"] == "c1"
     )
+    assert t["extra"]["completed_at"]
+    assert "Do the thing." in t["body"]  # the spec is untouched
+
+
+def test_success_on_an_open_task_writes_nothing(d: _Daemon) -> None:
+    rev = _task(d)["rev"]
+    d._persist_task_resolution(
+        conv="c1", agent_id="developer", final_text="Shipped it.", exit_code=0
+    )
+    assert _task(d)["rev"] == rev
+
+
+def test_failure_blocks_the_task_with_the_reason(d: _Daemon) -> None:
+    d._persist_task_resolution(
+        conv="c1", agent_id="developer", final_text="boom", exit_code=2
+    )
+    t = _task(d)
+    assert t["status"] == "blocked"
+    assert "Failed — exit 2" in t["resolution"] and "boom" in t["resolution"]
+    assert t["extra"]["failed_at"]
+
+
+def test_a_late_failure_never_reopens_done_work(d: _Daemon) -> None:
+    store_call(d.paths.root, "set", "T1", "status=done")
+    d._persist_task_resolution(
+        conv="c1", agent_id="developer", final_text="boom", exit_code=1
+    )
+    assert _task(d)["status"] == "done"
+
+
+def test_progress_marker_sets_the_status_and_broadcasts(d: _Daemon) -> None:
+    d._handle_anchor_progress("c1", {"t": "T1"}, raw="")
+    assert _task(d)["status"] == "done"
+    ev = [e for e in d.hub.events if e["type"] == "conv.task_completed"]
+    assert ev and ev[0]["task_id"] == "T1" and ev[0]["new_status"] == "done"
+    # negative control: an unknown task id writes nothing and says nothing
+    d.hub.events.clear()
+    d._handle_anchor_progress("c1", {"t": "T404"}, raw="")
+    assert d.hub.events == []
+
+
+def test_unanchored_conv_is_left_alone(d: _Daemon) -> None:
+    d.meta = {"c1": {}}
+    rev = _task(d)["rev"]
+    d._persist_task_resolution(conv="c1", agent_id="x", final_text="y", exit_code=1)
+    assert _task(d)["rev"] == rev

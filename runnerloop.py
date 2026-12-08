@@ -745,7 +745,11 @@ class RunnerLoopMixin:
         path = d / "memory.md"
         existing = ""
         try:
-            existing = path.read_text(errors="replace", encoding="utf-8") if path.exists() else ""
+            existing = (
+                path.read_text(errors="replace", encoding="utf-8")
+                if path.exists()
+                else ""
+            )
         except OSError:
             existing = ""
         existing_lc = existing.lower()

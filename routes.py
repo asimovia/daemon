@@ -7,7 +7,7 @@ to per-route handlers; the WS upgrade path uses ``_handle_ws`` →
 
 Coupling: this module is dense in daemon-method calls
 (``daemon.health()``, ``daemon.chat_snapshot()``,
-``daemon.state_manager.state()``, ``daemon.cluster``, ``daemon.paths``,
+``daemon.project_get()``, ``daemon.cluster``, ``daemon.paths``,
 ``daemon.hub``, …). That coupling is by design — the handler IS the
 daemon's wire surface and would have nothing to do without the daemon
 reference. Constructor-style "all deps explicit" would mean 30+
@@ -32,7 +32,6 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
-from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from hub import WSClient
@@ -71,6 +70,7 @@ def _is_machine_route(raw_path: str) -> bool:
             return True
     return False
 
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -86,11 +86,11 @@ def _extra_cors_hosts() -> frozenset:
 def make_handler(daemon: Any):
     class Handler(BaseHTTPRequestHandler):
         # py-1.16.2 — HTTP keep-alive. The default is HTTP/1.0, so the
-        # cockpit opened a NEW TLS connection for EVERY fetch (/state,
+        # cockpit opened a NEW TLS connection for EVERY fetch (/health,
         # per-conv /chat queues, health polls). Each closed into TIME_WAIT;
         # under a busy cockpit that exhausted the OS ephemeral-port table
         # (30k+ TIME_WAIT observed) and NEW connections — including the
-        # cockpit's own /state — stalled in SYN_SENT and timed out. THIS is
+        # cockpit's own polls — stalled in SYN_SENT and timed out. THIS is
         # the chronic "connection refused / timeout / blank chats" we kept
         # chasing through 1.15.x. HTTP/1.1 lets the browser + httpx reuse
         # one connection for many requests → connection count collapses, no
@@ -125,15 +125,13 @@ def make_handler(daemon: Any):
 
         def log_request(self, code="-", size="-"):  # noqa: D401
             # py-1.10.19 — emit one structured `http` event per response.
-            # Mutes `/health` and `/state` (polled every ~2 s by the
-            # cockpit; would drown the stream). `send_response` calls
+            # Mutes `/health` and `/roadmap/live` (polled every few seconds
+            # by the cockpit; would drown the stream). `send_response` calls
             # this for both `_json()` and `send_error()` paths, so it's
             # the single funnel for every wire-level reply.
             try:
                 path_only = urllib.parse.urlsplit(self.path or "").path
-                if path_only in ("/health", "/state"):
-                    return
-                if path_only.startswith("/state/"):
+                if path_only in ("/health", "/roadmap/live"):
                     return
                 try:
                     code_int = int(code)
@@ -250,10 +248,9 @@ def make_handler(daemon: Any):
             DAH1 (daemon-audit-hardening) — the allowlist used to end with
             `host.endswith(".pages.dev")`, which is not an allowlist: *.pages.dev
             is a public hosting domain where ANY third party can deploy a page.
-            Combined with the GET routes that carry no auth (/state,
-            /chat/snapshot, /chat/conv/<id>/messages), that let any pages.dev
-            site the operator happened to visit read this project's state and
-            chat transcripts cross-origin. The loopback bind is not a perimeter
+            Combined with the GET routes that carried no auth, that let any
+            pages.dev site the operator happened to visit read this project's
+            data and chat transcripts cross-origin. The loopback bind is not a perimeter
             here — the operator's browser IS on loopback.
 
             Narrowed to OUR Pages project (`meshkore-portal`), which keeps every
@@ -283,10 +280,10 @@ def make_handler(daemon: Any):
 
         def _cors(self) -> None:
             # py-1.27.4 — reflect an ALLOWLISTED origin instead of `*`. The
-            # bearer token gates writes, but the OPEN read routes (/state,
-            # /agents, /info, /storage/usage) would otherwise be cross-origin
+            # bearer token gates writes, but the OPEN read routes (/agents,
+            # /info, /storage/usage) would otherwise be cross-origin
             # readable by ANY website the operator visits while the daemon
-            # runs (project state / agent roster / storage leak). We now
+            # runs (agent roster / storage leak). We now
             # reflect only the cockpit origins (*.meshkore.com + CF previews)
             # and loopback; everything else gets NO Allow-Origin, so the
             # browser blocks the read. Same-origin / non-browser callers
@@ -297,7 +294,7 @@ def make_handler(daemon: Any):
                 self.send_header("Vary", "Origin")
                 self.send_header(
                     "Access-Control-Allow-Methods",
-                    "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                    "GET, POST, PUT, DELETE, OPTIONS",
                 )
                 self.send_header(
                     "Access-Control-Allow-Headers",
@@ -416,7 +413,11 @@ def make_handler(daemon: Any):
             # read, and WRITE (dispatch, log, anchors, timeline), into the
             # wrong cluster. No id at all still means the default project.
             # Machine-level routes ignore the id.
-            if _proj and not _is_machine_route(self.path) and not daemon._registry.has(_proj):
+            if (
+                _proj
+                and not _is_machine_route(self.path)
+                and not daemon._registry.has(_proj)
+            ):
                 try:
                     self._json(
                         404,
@@ -452,44 +453,6 @@ def make_handler(daemon: Any):
         def _do_GET(self):  # noqa: N802
             return route_get(self, daemon)
 
-        def _serve_meshkore_file(self, root: Path, rel: str) -> None:
-            """Read a single text file rooted at one of the .meshkore/
-            subtrees. Rejects path traversal absolutely — the resolved
-            path must be a subpath of `root`, after URL-decoding."""
-            rel = urllib.parse.unquote(rel)
-            # Cheap-but-thorough traversal defence: reject any segment
-            # that contains '..' or starts with '/', plus check the
-            # resolved path is inside `root`.
-            if ".." in rel.split("/") or rel.startswith("/"):
-                return self._json(400, {"error": "path traversal"})
-            target = (root / rel).resolve()
-            try:
-                target.relative_to(root.resolve())
-            except ValueError:
-                return self._json(400, {"error": "path traversal"})
-            if not target.is_file():
-                return self._json(404, {"error": "not found", "path": rel})
-            try:
-                body = target.read_bytes()
-            except OSError as e:
-                return self._json(500, {"error": str(e)})
-            # Content-Type from extension. Default to markdown since the
-            # vast majority of these files are .md.
-            ext = target.suffix.lower()
-            ctype = {
-                ".md": "text/markdown; charset=utf-8",
-                ".json": "application/json; charset=utf-8",
-                ".yaml": "text/yaml; charset=utf-8",
-                ".yml": "text/yaml; charset=utf-8",
-                ".txt": "text/plain; charset=utf-8",
-            }.get(ext, "text/markdown; charset=utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self._cors()
-            self.end_headers()
-            self.wfile.write(body)
-
         def _do_POST(self):  # noqa: N802
             return route_post(self, daemon)
 
@@ -517,23 +480,6 @@ def make_handler(daemon: Any):
                 return self._credential_write(p[len("/credentials/") :])
             return self._json(404, {"error": "not found", "path": p})
 
-        def do_PATCH(self):  # noqa: N802
-            self._guard(self._do_PATCH, "PATCH")
-
-        def _do_PATCH(self):  # noqa: N802
-            p, _ = self._path()
-            if self._need_auth():
-                return
-            # Initiative `agent-team` (ATM9) — partial member update.
-            #   PATCH /team/<id>  {frontmatter fields / body / prompt}
-            # kind + required are immutable (409 from TeamStore).
-            if p.startswith("/team/") and p != "/team/draft":
-                mid = urllib.parse.unquote(p[len("/team/") :]).strip("/")
-                if not mid:
-                    return self._json(400, {"error": "team member id required"})
-                return self._json(*daemon.team_update_http(mid, self._read_json_body()))
-            return self._json(404, {"error": "not found", "path": p})
-
         def do_DELETE(self):  # noqa: N802
             self._guard(self._do_DELETE, "DELETE")
 
@@ -546,22 +492,12 @@ def make_handler(daemon: Any):
                 code, resp = daemon.credential_delete(name)
                 return self._json(code, resp)
             # Initiative `jobs-and-links` (JL-1) — stop the tree + drop the
-            # definition from jobs.yaml.
+            # definition.
             if p.startswith("/jobs/"):
                 jid = urllib.parse.unquote(p[len("/jobs/") :]).strip("/")
                 if not jid:
                     return self._json(400, {"error": "job id required"})
                 return self._json(*daemon.jobs_registry.delete(jid))
-            # JL-4 — remove one bookmark from links.yaml. Before any other
-            # /links/ match so a bookmark id is never read as a module id.
-            if p.startswith("/links/bookmarks"):
-                bid = urllib.parse.unquote(p[len("/links/bookmarks") :]).strip("/")
-                if not bid:
-                    return self._json(400, {"error": "bookmark id required"})
-                ok, msg = daemon.links_registry.delete_bookmark(bid)
-                if not ok:
-                    return self._json(404, {"error": msg, "id": bid})
-                return self._json(200, {"ok": True, "id": bid, "deleted": True})
             # Standard §20 (v19) — operator-driven snapshot cleanup.
             if p.startswith("/snapshots/"):
                 bucket = urllib.parse.unquote(p[len("/snapshots/") :]).strip("/")
@@ -571,13 +507,6 @@ def make_handler(daemon: Any):
             # remote call until re-minted from the cockpit.
             if p == "/remote/token":
                 return self._json(*daemon.remote_token_delete_http())
-            # Initiative `agent-team` (ATM9) — delete a member (409 when the
-            # member is required: true, e.g. architect-master).
-            if p.startswith("/team/") and p != "/team/draft":
-                mid = urllib.parse.unquote(p[len("/team/") :]).strip("/")
-                if not mid:
-                    return self._json(400, {"error": "team member id required"})
-                return self._json(*daemon.team_delete_http(mid))
             # DC-5 (daemon-centralized) — GLOBAL: unregister a project (does
             # NOT delete its ledger on disk).
             if p.startswith("/projects/"):
@@ -643,7 +572,7 @@ def make_handler(daemon: Any):
             # a DEDICATED thread instead of blocking this PoolHTTPServer
             # worker for the WS's whole life. Pinning bounded workers
             # (max_workers=64) on long-lived WS could starve HTTP
-            # (/state, /health, /chat) of workers. We register the socket
+            # (/health, /chat, /project) of workers. We register the socket
             # as hijacked so the server's shutdown_request does NOT close
             # it when this (now-freed) worker returns; the ws-pump thread
             # owns and closes it. `close_connection=True` exits the
@@ -776,9 +705,9 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
 #
 # Behavior
 # ────────
-#   • Tick interval: `cluster.yaml.daemon.auto_update_check_interval_sec`
+#   • Tick interval: `daemon.auto_update_check_interval_sec` (cluster config)
 #     (default 1800 = 30 min). Clamped 60-86400.
-#   • Skips entirely when `cluster.yaml.daemon.auto_update: false`.
+#   • Skips entirely when cluster config `daemon.auto_update: false`.
 #   • Each tick:
 #       1. Fetch the first ~1 KB of `auto_update_source` to read its
 #          DAEMON_VERSION line. Cheap — single Range request.

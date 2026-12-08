@@ -119,7 +119,7 @@ def _debug_emit(
 ) -> None:
     """Convenience: skip the `if _DEBUG_LOG is not None:` dance at
     every emit site. No-op when the daemon hasn't initialised yet OR
-    when the operator opted out via `cluster.yaml.debug.enabled: false`
+    when the operator opted out via cluster config `debug.enabled: false`
     (py-1.10.21)."""
     if _DEBUG_LOG is None:
         return
@@ -138,7 +138,7 @@ def _debug_emit(
 
 
 def _debug_enabled(cluster: Any) -> bool:
-    """Read `cluster.yaml.debug.enabled` (default `True`). Falsy disables
+    """Read cluster config `debug.enabled` (default `True`). Falsy disables
     DebugLog initialisation entirely — no file written, /debug/tail
     returns empty, /debug/log accepts but drops. py-1.10.21. Note the
     default is ON for MeshKore native development; downstream clusters
@@ -161,10 +161,9 @@ def _debug_enabled(cluster: Any) -> bool:
 # Tiny YAML reader (stdlib has no yaml module — we only need flat scalars)
 #
 # DM-modularize-2 (py-1.14.4): relocated from daemon.py. parse_simple_yaml
-# + parse_frontmatter are pure helpers used by Cluster, every frontmatter
-# read, and the prompts module's StateIntegrityChecker. Living in utils
-# keeps the layering top-down (prompts.py imports them from here instead
-# of reaching back into daemon.py). daemon.py re-exports them so
+# + parse_frontmatter are pure helpers. Living in utils keeps the layering
+# top-down (callers import them from here instead of reaching back into
+# daemon.py). daemon.py re-exports them so
 # `daemon.parse_simple_yaml` stays a stable attribute.
 
 

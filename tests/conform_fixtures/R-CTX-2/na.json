@@ -3,5 +3,5 @@
   "capabilities_note": "-",
   "tree": {},
   "expect": "impossible",
-  "reason": "applies_if is `true`: the rule applies to every component, so a not-applicable tree cannot exist."
+  "reason": "Deprecated at edition 43 (§2.5 forbids token budgets on what an agent receives): every tree reports `deprecated`."
 }

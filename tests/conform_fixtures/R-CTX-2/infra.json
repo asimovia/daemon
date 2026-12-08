@@ -1,12 +1,10 @@
 {
-  "description": "every node is on-demand: zero nodes to measure",
+  "description": "R-CTX-2 infra: impossible",
   "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
-  "tree": {
-    ".meshkore/context/_index.yaml": "version: 1\nbudget: {tokens: 4500}\nnodes:\n  - {id: project, title: \"P\", load: on-demand, src: context/overview.md}\n",
-    ".meshkore/context/overview.md": "# Overview\nA fixture.\n"
-  },
-  "expect": "not-assessed",
+  "tree": {},
+  "expect": "impossible",
   "expect_modifiers": [
     "infra"
-  ]
+  ],
+  "reason": "Deprecated at edition 43 (§2.5 forbids token budgets on what an agent receives): every tree reports `deprecated`."
 }

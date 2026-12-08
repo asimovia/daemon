@@ -5,7 +5,7 @@ closes the blind-agent loop. The render happens HERE, in the daemon, as a local
 tool: it drives a host-discovered headless browser over CDP (stdlib only) and
 hands back evidence the calling agent's own vision can read.
 
-Config — `cluster.yaml#verify` (all optional):
+Config — cluster config `verify` (all optional):
 
     verify:
       mode: local | agent          # local = embedded CDP (default); agent = remote A2A (VRF6)
@@ -104,7 +104,7 @@ class VerifyMixin:
         if not agent_url:
             return 400, {"error": "verify.mode=agent but verify.agent_url unset"}
         # DAH1 — via the shared fetch helper, which also enforces the http/https
-        # scheme allow-list. `agent_url` comes from cluster.yaml, i.e. exactly
+        # scheme allow-list. `agent_url` comes from the cluster config, i.e. exactly
         # the config-derived URL that must never reach urlopen unchecked.
         try:
             result = json.loads(

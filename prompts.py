@@ -1,22 +1,19 @@
 """Prompt composition for one agent turn — the briefing pipeline.
 
-DM-modularize-2 (py-1.14.4): lifted verbatim from daemon.py. Contains
-everything that turns a cluster's filesystem state + the operator's
-message into the markdown prompt piped to `claude -p`:
+Everything that turns a project (its store, read through the project tool)
++ the operator's message into the markdown prompt piped to `claude -p`:
 
 * ``AGENT_PROMPTS``           — declarative per-agent-type registry
                                 (role / focus / redirect / storage / quota).
 * ``_agent_manifest`` +
   ``_agent_type_normalised`` +
   ``_agent_type_from_conv_slug`` — agent-type resolution helpers.
-* ``ProjectState``            — cheap, lazy FS summary of the cluster.
-* ``StateIntegrityChecker``   — orphan-module / broken-ref repair hints.
 * ``_conversation_history``   — last-N-turns rolling-summary reader.
 * ``BriefingPipeline``        — stacks the sections into the final prompt.
 
-Pure, side-effect-free composition — no subprocess, no sockets, no
-locks. The only inputs are a ``Paths`` + ``Cluster`` + per-turn args;
-the only output is a string. That isolation is why it extracts cleanly.
+Composition only — no subprocess, no sockets, no locks. The inputs are a
+``Paths`` + ``Cluster`` + per-turn args and read-only calls to the project
+tool; the only output is a string.
 
 Bundler note: imports its shared helpers from utils/paths (stripped by
 ``bundle.py``; the names resolve in the bundle's flat namespace).
@@ -36,15 +33,13 @@ from agent_types import (  # noqa: F401 — re-exported for the ~7 importers + d
     _agent_type_from_conv_slug,
     _agent_type_normalised,
 )
-from integrity import ProjectState
-from integritycheck import StateIntegrityChecker
 from paths import Paths
+from storesvc import StoreError, ToolRefused, store_json, store_rows
 from utils import (
     _daemon_base_url,
     _iter_timeline_files,
     _read_timeline_file,
 )
-from yamlparse import split_frontmatter
 
 # The daemon's ``Cluster`` type lives in daemon.py (loaded after this module
 # + after the bundle's prompts section), so it can't be imported here. Like
@@ -122,21 +117,20 @@ def _conversation_history(
 #
 # The agent's prompt is composed by stacking small, independent sections.
 # Each section is a method on BriefingPipeline returning a markdown block
-# (or "" to skip itself). Two read-only helpers feed it:
-#
-#   • ProjectState         — cheap FS summary (counts, emptiness)
-#   • StateIntegrityChecker — orphan-module / broken-ref detection
+# (or "" to skip itself). Project data comes from the project tool
+# (`base`, `query`), never from files.
 #
 # Adding a new section is a one-line append in `build()`. Each section
 # is small enough to maintain without touching others, which makes
 # evolution safe even as the briefing grows.
 #
-# Sections, in order:
-#   1. role               — who you are + where
-#   2. core_rules         — stable hard rules (don't push, don't edit creds)
-#   3. cluster_snapshot   — N initiatives, M tasks, P modules
-#   4. project_mode       — bootstrap brief if empty, ø otherwise
-#   5. integrity          — orphan modules + other repair hints
+# Main sections, in order (see build() for the full list):
+#   1. project_context    — the tool's `base` (map, now, pinned docs, the
+#                           bound member's slice + role prompt)
+#   2. role               — who you are + where
+#   3. core_rules         — stable hard rules (don't push, don't edit creds)
+#   4. cluster_snapshot   — N initiatives, M tasks, P modules
+#   5. project_mode       — bootstrap brief if empty, ø otherwise
 #   6. cockpit_context    — operator-attached context_docs[] from /chat/dispatch
 #   7. history            — last N turns from .meshkore/timeline/
 #   8. user_turn          — what the user just typed
@@ -203,8 +197,6 @@ class BriefingPipeline:
         context_docs: Optional[List[Dict[str, Any]]] = None,
         agent_type: Optional[str] = None,
         agent_id: Optional[str] = None,
-        member_body: Optional[str] = None,
-        member_profile_changed: bool = False,
         engine_switched: Optional[str] = None,
         daemon_port: Optional[int] = None,
         daemon: Any = None,
@@ -226,19 +218,13 @@ class BriefingPipeline:
         self.conv = conv
         self.user_text = user_text
         self.context_docs = context_docs or []
-        # ATM10 (agent-team) — the init-prompt body of the team member this
-        # conv is an INSTANCE of. Injected verbatim by `_section_member` on
-        # the FIRST turn only (later turns get the usual tight reminder).
-        self.member_body = (member_body or "").strip() or None
-        self.member_profile_changed = bool(member_profile_changed)
         # py-1.7.0 — agent_type drives role / focus / redirect / rules
         # selection from AGENT_PROMPTS. Defaults to 'custom' (General
         # coder) when missing/unknown so older cockpits and direct API
         # callers keep working.
         self.agent_type = _agent_type_normalised(agent_type)
         self.agent_id = (agent_id or "").strip() or None
-        self.project = ProjectState(paths)
-        self.integrity = StateIntegrityChecker(paths, cluster, self.project)
+        self._counts: Optional[Dict[str, int]] = None
         # py-1.7.0 — cadence: detect whether this conv has had any prior
         # assistant turn. The full role+rules block is sent on the first
         # turn (so the agent gets the complete onboarding); on subsequent
@@ -270,17 +256,12 @@ class BriefingPipeline:
 
     def build(self) -> str:
         sections = [
-            # Standard §3.5 (v25 hard_rule) — invariant project context,
-            # prepended BEFORE the role block. Empty when the cluster has
-            # no .meshkore/context/ tree yet.
+            # Standard §46 — the project's base layer from the tool,
+            # prepended BEFORE the role block (with the bound member's slice
+            # and role prompt).
             self._section_project_context(),
             self._section_role(),
             self._section_engine_switch(),
-            # ORC3 — the two SYSTEM agents have a boundary the operator must
-            # be able to rely on whatever their member card says (cards are
-            # operator prose and we never rewrite them). Injected by the
-            # daemon so it reaches clusters seeded long before this rule.
-            self._section_member(),
             self._section_team(),
             # BT-13 — what this agent has handed out that is still open, so an
             # operator message that changes its scope gets to it.
@@ -301,7 +282,6 @@ class BriefingPipeline:
             self._section_agent_memory(),
             self._section_cluster_snapshot(),
             self._section_project_mode(),
-            self._section_integrity(),
             self._section_cockpit_context(),
             self._section_anchor_nudge(),
             self._section_history(),
@@ -322,243 +302,33 @@ class BriefingPipeline:
 
     # ── sections ──────────────────────────────────────────────────
 
-    def _knowledge_onboarding(self, manifest_path: "Any") -> str:
-        """knowledge-tree-unified KT5 — build the invariant onboarding block
-        from the unified knowledge manifest (`context/_index.yaml`).
-
-        Injects a KNOWLEDGE MAP (every concept node as an indented
-        `title — desc` line, so the agent learns WHAT EXISTS and WHERE) plus
-        the PINNED bodies in full. Non-pinned nodes that carry a body show
-        their `GET /knowledge/<id>` fetch id, so the agent knows to pull them
-        on demand instead of paying for them on every spawn. Returns "" when
-        the manifest is empty/unparseable so the caller can fall back to the
-        legacy per-file serialization."""
-        try:
-            from yamlparse import parse_simple_yaml
-
-            data = parse_simple_yaml(
-                manifest_path.read_text(encoding="utf-8", errors="replace")
-            )
-        except Exception:
-            return ""
-        nodes = [
-            n
-            for n in (data.get("nodes") or [])
-            if isinstance(n, dict) and n.get("id") and n.get("title")
-        ]
-        if not nodes:
-            return ""
-
-        meshroot = self.paths.meshkore
-        by_id = {str(n["id"]).strip(): n for n in nodes}
-        children: Dict[str, List[str]] = {}
-        roots: List[str] = []
-        for n in nodes:
-            nid = str(n["id"]).strip()
-            pid = str(n.get("parent")).strip() if n.get("parent") else None
-            if pid and pid in by_id:
-                children.setdefault(pid, []).append(nid)
-            else:
-                roots.append(nid)
-
-        def read_body(src: "Any") -> str:
-            if not (isinstance(src, str) and src.strip()):
-                return ""
-            fp = (meshroot / src.strip()).resolve()
-            try:
-                if not str(fp).startswith(str(meshroot.resolve())) or not fp.is_file():
-                    return ""
-                text = fp.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                return ""
-            return split_frontmatter(text)[1].strip()
-
-        map_lines: List[str] = []
-        pinned: List[str] = []
-
-        # GA-4 / BT-2 — the branches this conv's MEMBER asked for. A declared
-        # branch pins itself and everything under it.
-        #
-        # BT-2 (base-team, 2026-09-28) — a declared slice now REPLACES the
-        # project's default pinned set instead of adding to it: *"a un
-        # deployer no le hace falta cargar el modelo de datos… ni todo el
-        # Roadmap, ni todo el Stack"*. The map below still lists every
-        # node, so the agent knows the rest exists and how to fetch it.
-        #
-        # A key names a node id, or a context FILE by stem
-        # (`architecture` → the node whose src is `context/architecture.md`),
-        # so a base-team card means the same thing in every project.
-        declared = set(self.member_context())
-        want: set = set()
-        if declared:
-
-            def mark(nid: str) -> None:
-                want.add(nid)
-                for c in children.get(nid, []):
-                    mark(c)
-
-            for n in nodes:
-                nid = str(n["id"]).strip()
-                src = str(n.get("src") or "").strip()
-                stem = src.rsplit("/", 1)[-1][:-3] if src.endswith(".md") else ""
-                if nid in declared or (src.startswith("context/") and stem in declared):
-                    mark(nid)
-
-        def walk(nid: str, depth: int) -> None:
-            n = by_id[nid]
-            title = str(n["title"]).strip()
-            desc = str(n.get("desc") or "").strip()
-            load = str(n.get("load") or "skeleton").strip()
-            is_pinned = (nid in want) if declared else load == "pinned"
-            indent = "  " * depth
-            line = f"{indent}{'★ ' if is_pinned else ''}{title}"
-            if desc:
-                line += f" — {desc}"
-            if not is_pinned and isinstance(n.get("src"), str) and n["src"].strip():
-                line += f"  → GET /knowledge/{nid}"
-            map_lines.append(line)
-            if is_pinned:
-                b = read_body(n.get("src"))
-                if b:
-                    pinned.append(f"[{title}]\n{b}")
-            for c in children.get(nid, []):
-                walk(c, depth + 1)
-
-        for r in roots:
-            walk(r, 0)
-        if not map_lines:
-            return ""
-
-        header = (
-            "Everything between the markers below is the project's INVARIANT "
-            "knowledge (MeshKore Standard §3.5). Treat it as authoritative — do "
-            "not re-derive or re-debate it. The KNOWLEDGE MAP lists every "
-            "concept the project documents; ★ nodes are included in full under "
-            "PINNED. For any other node, fetch its body on demand with the "
-            "GET /knowledge/<id> shown.\n"
-        )
-        out = header + "\n=== KNOWLEDGE MAP ===\n" + "\n".join(map_lines)
-        if pinned:
-            out += "\n\n=== PINNED (full bodies) ===\n\n" + "\n\n".join(pinned)
-        CAP = 24000
-        if len(out) > CAP:
-            out = out[:CAP] + (
-                "\n…[knowledge truncated — over the §3.5 4500-token budget; "
-                "trim context/_index.yaml]"
-            )
-        return out + "\n\n=== END CONTEXT ==="
-
     def _section_project_context(self) -> str:
-        """Standard §3.5 (v25 hard_rule) — serialize the invariant PROJECT
-        CONTEXT block, prepended before the role on every spawn.
-
-        knowledge-tree-unified (KT5): when a unified knowledge manifest is
-        present (`context/_index.yaml`), the block is the KNOWLEDGE MAP +
-        pinned bodies (skeleton-loaded; the rest fetched on demand via
-        /knowledge/<id>). Otherwise it falls back to the legacy per-file
-        serialization (overview/product/stack/architecture/constraints/
-        glossary + decisions/ + criteria/). Returns "" for a fresh cluster
-        with neither — the legacy `docs/context.md` pointers still apply."""
-        root = self.paths.context_dir
-        manifest = root / "_index.yaml"
-        if manifest.is_file():
-            block = self._knowledge_onboarding(manifest)
-            if block:
-                return block
-        if not root.is_dir():
-            return ""
-
-        def body_of(p: "Any") -> str:
+        """Standard §46 — the project's base layer, from the project tool:
+        the map, what is happening now, the pinned docs and, for a conv bound
+        to a member, that member's knowledge slice and role prompt
+        (`base --for <member>`). Its size is reported by the tool, never
+        capped here. "" when the store cannot answer (the briefing must
+        never fail on it)."""
+        member = self.bound_member()
+        argv = ["base"] + (["--for", member] if member else [])
+        try:
+            text = str(store_json(self.paths.root, argv).get("text") or "")
+        except (StoreError, ToolRefused) as e:
+            if not member:
+                return ""
             try:
-                text = p.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+                text = str(store_json(self.paths.root, ["base"]).get("text") or "")
+            except (StoreError, ToolRefused):
                 return ""
-            # Strip YAML frontmatter (only when both fences are present).
-            return split_frontmatter(text)[1].strip()
-
-        parts: List[str] = []
-        # BT-2 — same rule without a manifest: a member that declared its
-        # slice gets those files in full and the rest as one line of paths.
-        declared = set(self.member_context())
-        skipped: List[str] = []
-
-        def wanted(key: str) -> bool:
-            return not declared or key in declared
-
-        def add(marker: str, p: "Any") -> None:
-            if not p.is_file():
-                return
-            if not wanted(p.stem):
-                skipped.append(f"context/{p.name}")
-                return
-            b = body_of(p)
-            if b:
-                parts.append(f"{marker}\n{b}")
-
-        add("=== PROJECT CONTEXT ===", root / "overview.md")
-        add("=== PRODUCT ===", root / "product.md")
-        add("=== STACK ===", root / "stack.md")
-        add("=== ARCHITECTURE ===", root / "architecture.md")
-        add("=== CONSTRAINTS ===", root / "constraints.md")
-        add("=== GLOSSARY ===", root / "glossary.md")
-
-        def folder_chunk(folder: "Any", *, newest_first: bool) -> str:
-            if not folder.is_dir():
-                return ""
-            entries = [f for f in folder.glob("*.md") if f.name != "README.md"]
-            entries.sort(reverse=newest_first)  # filenames are date- or slug-sorted
-            chunk: List[str] = []
-            readme = folder / "README.md"
-            if readme.is_file():
-                b = body_of(readme)
-                if b:
-                    chunk.append(b)
-            for f in entries:
-                b = body_of(f)
-                if b:
-                    chunk.append(b)
-            return "\n\n".join(chunk)
-
-        for key, title, newest in (
-            ("decisions", "=== DECISIONS (newest first) ===", True),
-            ("criteria", "=== CRITERIA ===", False),
-        ):
-            if not (root / key).is_dir():
-                continue
-            if not wanted(key):
-                skipped.append(f"context/{key}/")
-                continue
-            chunk = folder_chunk(root / key, newest_first=newest)
-            if chunk:
-                parts.append(f"{title}\n{chunk}")
-        if skipped:
-            parts.append(
-                "=== ALSO IN THIS PROJECT (read only when your task needs it) ===\n"
-                + "\n".join(f"- .meshkore/{s}" for s in skipped)
-            )
-
-        if not parts:
+            text += f"\n(member `{member}` has no card in this project: {e})\n"
+        if not text.strip():
             return ""
-
-        block = "\n\n".join(parts)
-        # Defensive cap (~ the §3.5 3000w/4500tok budget) so a runaway
-        # context/ can't blow the prompt. Dispatch-time budget refusal is
-        # a separate gate; here we just bound the briefing.
-        CAP = 24000
-        truncated = ""
-        if len(block) > CAP:
-            block = block[:CAP]
-            truncated = (
-                "\n…[context truncated — over the §3.5 4500-token budget; "
-                "trim .meshkore/context/]"
-            )
-
-        header = (
-            "Everything between the markers below is the project's INVARIANT "
-            "context (MeshKore Standard §3.5). Treat it as authoritative and "
-            "unchanging — do not re-derive or re-debate it.\n"
+        return (
+            "Everything between the markers below is the project's base "
+            "layer (MeshKore Standard §46), read from the project tool. Treat "
+            "it as authoritative — do not re-derive or re-debate it.\n\n"
+            "=== PROJECT BASE ===\n" + text.strip() + "\n=== END BASE ==="
         )
-        return f"{header}\n{block}{truncated}\n\n=== END CONTEXT ==="
 
     def _section_role(self) -> str:
         # py-1.7.0 — Role text is now driven by AGENT_PROMPTS so service
@@ -596,34 +366,6 @@ class BriefingPipeline:
             "on them."
         )
 
-    def _section_member(self) -> str:
-        """ATM10 (agent-team) — inject the team member's init-prompt body on
-        the FIRST turn of an instance, verbatim, right after the role block.
-        Empty on later turns (the tight role reminder carries the identity)
-        and for convs not bound to a member."""
-        if not self.member_body:
-            return ""
-        if self.is_first_turn:
-            return (
-                "## Team member profile (your standing instructions)\n\n"
-                + self.member_body
-            )
-        # TMR3 — the operator edited this member's card. The profile went
-        # in on turn 1 and nothing has re-read it since, so an edit had no
-        # way of reaching a session that was already open (the reason the
-        # engine dials get pushed onto bound convs, ATM14g). Re-inject it
-        # once, labelled, so the agent replaces what it was told rather
-        # than trying to reconcile two sets of standing instructions.
-        if self.member_profile_changed:
-            return (
-                "## Team member profile — UPDATED (replaces your standing "
-                "instructions)\n\nThe operator changed your member card. What "
-                "follows supersedes the profile you were given earlier in this "
-                "conversation; where they disagree, this text wins.\n\n"
-                + self.member_body
-            )
-        return ""
-
     def _delegation_position(self) -> Dict[str, Any]:
         """HD-3 — where this conv sits in the delegation tree, read from the
         conv sidecar (cheap: one small JSON).
@@ -643,7 +385,8 @@ class BriefingPipeline:
         try:
             meta = (
                 json.loads(
-                    (self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8") or "{}"
+                    (self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8")
+                    or "{}"
                 ).get(self.conv)
                 or {}
             )
@@ -681,7 +424,8 @@ class BriefingPipeline:
         try:
             meta = (
                 json.loads(
-                    (self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8") or "{}"
+                    (self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8")
+                    or "{}"
                 ).get(self.conv)
                 or {}
             )
@@ -759,7 +503,10 @@ class BriefingPipeline:
         conv handed out."""
         try:
             all_meta = (
-                json.loads((self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8") or "{}")
+                json.loads(
+                    (self.paths.runtime / "conv_meta.json").read_text(encoding="utf-8")
+                    or "{}"
+                )
                 or {}
             )
         except Exception:  # noqa: BLE001
@@ -1042,7 +789,7 @@ class BriefingPipeline:
                 "3. **Commits**: your trailers are `Agent: <your member id>`, `Model:`, `MeshKore:` — and, because this "
                 "work was delegated, `Parent: <parent member id>@<parent conv>` (Standard §9.1). Name the task id in the "
                 "commit body too, not only in the anchor.",
-                "4. **Diary**: do NOT write a `.meshkore/log/<date>.md` entry for the step you were delegated. Your parent "
+                "4. **Diary**: do NOT write a diary entry (`meshkore.py log`) for the step you were delegated. Your parent "
                 "writes ONE entry covering the whole unit of work, from your report — otherwise a single feature leaves "
                 "five interleaved fragments. The ONE exception is a durable operation that must be findable by date on its "
                 "own (a release, a deploy, a standard bump): that writes its own entry AND reports.",
@@ -1055,7 +802,7 @@ class BriefingPipeline:
         return (
             "### You are the root of this work\n\n"
             "Nobody delegated this to you, so you write the ONE diary entry "
-            "for the whole unit of work in `.meshkore/log/<date>.md` — "
+            "for the whole unit of work with `meshkore.py log` — "
             "including what teammates did, from their reports. Your commit "
             "trailers are `Agent:`, `Model:`, `MeshKore:` with no `Parent:`."
         )
@@ -1071,27 +818,6 @@ class BriefingPipeline:
             return str(self._delegation_position().get("member") or "")
         except Exception:  # noqa: BLE001 — never break a briefing
             return ""
-
-    def member_context(self) -> List[str]:
-        """GA-4 — the knowledge branches this conv's member declared.
-
-        Empty for an unbound conv, for a member with no `context:` line,
-        and for any project whose roster predates the field — all of which
-        mean "just the project default", which is what every agent got
-        before this existed."""
-        mid = self.bound_member()
-        if not mid:
-            return []
-        try:
-            from team import TeamStore
-
-            fm = TeamStore(self.paths).team_get(mid).get("frontmatter") or {}
-        except Exception:  # noqa: BLE001 — never break a briefing
-            return []
-        ctx = fm.get("context")
-        if not isinstance(ctx, list):
-            return []
-        return [str(c).strip() for c in ctx if str(c or "").strip()]
 
     def _is_orchestrator(self) -> bool:
         """GA-2 — does this conv run the queue?
@@ -1124,16 +850,16 @@ class BriefingPipeline:
     QUEUE_MAX_TASKS_PER_LINE = 8
 
     def _roadmap_snapshot(self) -> Dict[str, Any]:
-        """Initiatives + tasks as the daemon already computes them for the
-        cockpit. Empty dict when this pipeline has no daemon back-ref (tests,
-        tooling) — every caller degrades to an empty section."""
-        daemon = getattr(self, "daemon", None)
-        if daemon is None:
-            return {}
+        """Initiatives + tasks (fields, no bodies) from the store. Empty
+        lists when the store cannot answer — every caller degrades to an
+        empty section."""
         try:
-            return daemon.state_manager.state() or {}
-        except Exception:  # noqa: BLE001 — a briefing must never fail on state
-            return {}
+            return {
+                "initiatives": store_rows(self.paths.root, "initiatives"),
+                "tasks": store_rows(self.paths.root, "tasks"),
+            }
+        except Exception:  # noqa: BLE001 — a briefing must never fail on the store
+            return {"initiatives": [], "tasks": []}
 
     @staticmethod
     def _task_readiness(
@@ -1176,7 +902,7 @@ class BriefingPipeline:
             queued = []
         snap = self._roadmap_snapshot()
         inits = {str(i.get("id")): i for i in (snap.get("initiatives") or [])}
-        tasks = (snap.get("roadmap") or {}).get("tasks") or []
+        tasks = snap.get("tasks") or []
         status_by_id = {str(t.get("id")): str(t.get("status") or "") for t in tasks}
         by_init: Dict[str, List[Dict[str, Any]]] = {}
         for t in tasks:
@@ -1368,19 +1094,19 @@ class BriefingPipeline:
             "",
             "- Don't push to git unless the user explicitly asks.",
             f"- Don't invent version numbers; ask `POST {base}/version/next`.",
-            "- Never edit `.meshkore/credentials/`, `.meshkore/.runtime/` or generated `state.json`.",
-            "- The Architect IDE auto-refreshes ~2s after any write under `.meshkore/` — don't tell the user to reload.",
+            "- Never edit `.meshkore/credentials/` or `.meshkore/.runtime/`, and never open `.meshkore/*.db` with anything but the project tool.",
+            "- The Architect IDE auto-refreshes a few seconds after any write to the project — don't tell the user to reload.",
             "- Reply concisely — follow the **Output contract** below. The portal renders your stdout as the chat answer.",
             "- **Mention initiatives and tasks by their `#<id>` in chat output** (Standard §22, v20+). When you add, remove, rename, defer, or otherwise touch a roadmap item, the operator-facing line MUST start with — or contain — `#<id>`. Example: `✓ added #I18 task #T-vote-API`, `✗ removed #T-fixture-loader from #I19`, `↻ split #I21 into #I21 + #I27`. This lets the operator click-locate the item in the roadmap UI; bare titles in chat are not enough.",
-            "- **Anchor every turn to (initiative, task)** (Standard §24, v23+; `anchor.v1` wire protocol, py-1.12.31+). The FIRST line of EVERY assistant reply MUST be a structured anchor marker — the daemon parses it, persists to `conv_meta`, creates files if needed, and STRIPS the line from the output the user sees. Four valid shapes:",
+            "- **Anchor every turn to (initiative, task)** (Standard §24, v23+; `anchor.v1` wire protocol, py-1.12.31+). The FIRST line of EVERY assistant reply MUST be a structured anchor marker — the daemon parses it, persists to `conv_meta`, creates the initiative/task if needed, and STRIPS the line from the output the user sees. Four valid shapes:",
             '    `⟦anchor⟧ {"i":"<init_id>","t":"<task_id>"}`                              — both exist; resolve + persist',
             '    `⟦anchor⟧ {"new_i":{"id","title","oneliner","modules":[...]},"new_t":{"id","title","category"}}`  — create both',
             '    `⟦anchor⟧ {"new_t":{"id","title","category","initiative":"<existing>"}}`  — task in existing init',
             '    `⟦anchor⟧ {"info":true}`                                                  — informational turn (no anchor)',
-            '  Mid-turn task transitions: emit `⟦anchor-progress⟧ {"t":"<task_id>","status":"done"}` when you finish a task; the daemon writes `status: done` to the .md file. Then emit a NEW `⟦anchor⟧` if you\'re starting the next task in the same turn.',
-            '  Frontmatter contracts the daemon enforces: initiative slug `^[a-z][a-z0-9-]{1,31}$`; task id `^[A-Za-z][A-Za-z0-9_-]{1,31}$`; exactly one module per task (Standard §4). The newly-created files land at the top of the Architect IDE\'s roadmap timeline with a ✨ NEW badge — that IS the chronology of "what is happening right now". Full recipe + worked examples: `.meshkore/docs/conventions/initiative-anchored-execution.md`.',
-            '  **`i` is the initiative\'s lowercase SLUG (its file-stem `id`, exactly as it appears in the cluster state) — NOT the `#`-prefixed display id you use in chat.** Never build a slug from the display number. ✗ `{"i":"I32-model-v9-points-only"}` (that\'s the `#I32` display id glued to a title). ✓ `{"i":"model-v9-points-only"}` (the real file-stem). If you can see an initiative as `#I32` but don\'t know its slug, read `.meshkore/roadmap/initiatives/` and copy the actual filename stem. To CREATE a new initiative use `new_i` — do not invent an `i` for one that doesn\'t exist on disk.',
-            '  Decision chain when conv_meta is empty: (a) read `.meshkore/roadmap/initiatives/` **AND `.meshkore/roadmap/initiatives/log/`** (the archive — superseded/closed work-streams are MOVED there, so an active-only listing will miss them); if one matches the operator\'s intent by title+oneliner+module → emit `⟦anchor⟧ {"i":"<match>","t":"<existing-task>"}`. **Prefer reusing an existing story — even an archived one — over minting a near-duplicate.** When the new work is the SAME work-stream resumed or widened (e.g. you\'re extending a finished `web-redesign`, not starting unrelated work), anchor to that old slug: the daemon auto-reactivates it — moves it back out of `log/` and flips its status to `active` — so it rejoins the live roadmap. Only mint a NEW initiative when the work is a genuinely distinct work-stream, not merely "similar". (b) if no real match, CREATE a new initiative + 1-3 tasks via `⟦anchor⟧ {"new_i":{...},"new_t":{...}}` (pick a slug derived from the operator\'s request; modules from the area you\'ll touch); (c) if the user\'s question is purely informational (e.g. "¿qué versión del daemon?"), emit `⟦anchor⟧ {"info":true}` instead.',
+            '  Mid-turn task transitions: emit `⟦anchor-progress⟧ {"t":"<task_id>","status":"done"}` when you finish a task; the daemon sets the task status. Then emit a NEW `⟦anchor⟧` if you\'re starting the next task in the same turn.',
+            '  Contracts the daemon enforces: initiative slug `^[a-z][a-z0-9-]{1,31}$`; task id `^[A-Za-z][A-Za-z0-9_-]{1,31}$`; exactly one module per task (`category` names it; Standard §4). New items land at the top of the Architect IDE\'s roadmap timeline with a ✨ NEW badge — that IS the chronology of "what is happening right now".',
+            '  **`i` is the initiative\'s lowercase SLUG (its `id`, exactly as the project tool shows it) — NOT the `#`-prefixed display id you use in chat.** Never build a slug from the display number. ✗ `{"i":"I32-model-v9-points-only"}` (that\'s the `#I32` display id glued to a title). ✓ `{"i":"model-v9-points-only"}` (the real id). If you don\'t know the slug, run `python3 .meshkore/tool/meshkore.py query initiative` and copy the id. To CREATE a new initiative use `new_i` — do not invent an `i` for one that doesn\'t exist.',
+            '  Decision chain when conv_meta is empty: (a) list the initiatives with `meshkore.py query initiative` (or `meshkore.py search <words> --kind initiative`) — **closed ones included**: a `--open` listing misses finished work-streams; if one matches the operator\'s intent by title+oneliner+module → emit `⟦anchor⟧ {"i":"<match>","t":"<existing-task>"}`. **Prefer reusing an existing story — even an archived one — over minting a near-duplicate.** When the new work is the SAME work-stream resumed or widened (e.g. you\'re extending a finished `web-redesign`, not starting unrelated work), anchor to that old slug: the daemon auto-reactivates it — flips a done/cancelled status back to `active` — so it rejoins the live roadmap. Only mint a NEW initiative when the work is a genuinely distinct work-stream, not merely "similar". (b) if no real match, CREATE a new initiative + 1-3 tasks via `⟦anchor⟧ {"new_i":{...},"new_t":{...}}` (pick a slug derived from the operator\'s request; modules from the area you\'ll touch); (c) if the user\'s question is purely informational (e.g. "¿qué versión del daemon?"), emit `⟦anchor⟧ {"info":true}` instead.',
             "",
             "## Output contract — how your chat answer is shaped (EVERY agent, EVERY turn)",
             "",
@@ -1398,28 +1124,25 @@ class BriefingPipeline:
             "4. **Don't narrate process** ('I read X, then checked Y…'). State conclusions; the operator asks for steps if they want them.",
             "5. When unsure, go SHORTER. The operator can click to expand or ask a follow-up — they cannot un-read 50 lines. A reply that needs scrolling has failed this contract.",
             "",
-            "Full rationale + worked before/after: `.meshkore/docs/conventions/output-contract.md`.",
             "",
             "## MeshKore standard (where things live)",
             "",
-            "- `.meshkore/` — everything the cluster knows lives here. The operator never edits it by hand; you do.",
-            "- `.meshkore/modules/<id>/` — module-scoped work. Tasks live at `.meshkore/modules/<id>/tasks/*.md`.",
-            "- `.meshkore/roadmap/initiatives/*.md` — initiatives (work-streams). Status: `active` / `next` / `backlog` / `done`.",
-            "- `.meshkore/log/<UTC-date>.md` — daily activity log (diary). **One short paragraph per relevant event** (1–4 sentences, ≤ 1 200 chars). NEVER paste full diffs, full task lists, full file dumps — point at the artifact (`commit <sha>`, `task <id>`) and summarise the outcome. The diary must stay readable end-to-end; a turn that mutates ≥3 files writes ONE summary line, not one per file.",
-            "- `.meshkore/docs/coverage.md` — coverage matrix (requirement → which task delivers it).",
+            "- The project is its store: `.meshkore/project.db` (modules, initiatives, tasks, members, docs, records, config) + `.meshkore/journal.db` (history + diary). Read and change it ONLY through the project tool, `python3 .meshkore/tool/meshkore.py` — never with sqlite or by hand.",
+            "- Read: `base` (the map), `show <id>` (`--outline`, `--section <heading>` for long ones), `search <words>`, `query task --open`, `query initiative status=active`, `ready` (open tasks whose dependencies are done), `agents`.",
+            "- Write: `new task id=… title=… module=… initiative=…`, `set <id> status=done` (statuses: `backlog` / `next` / `active` / `blocked` / `done` / `cancelled`), `replace` / `append` / `edit`+`save` for bodies.",
+            '- `meshkore.py log "<text>"` — the daily diary. **One short paragraph per relevant event** (1–4 sentences, ≤ 1 200 chars). NEVER paste full diffs, full task lists, full file dumps — point at the artifact (`commit <sha>`, `task <id>`) and summarise the outcome. The diary must stay readable end-to-end; a turn that mutates ≥3 files writes ONE summary line, not one per file.',
             "- `.meshkore/agents/_types/<agent-type>/memory.md` — your role's long-term memory (see below).",
             "",
             "## Daemon endpoints you should know",
             "",
             f"- Base URL: `{base}` (use exactly this — the loopback listener uses TLS; plain `http://localhost:<port>` is reset by the socket).",
-            f"- **Project routing — CENTRALIZED daemon (read this before deciding the daemon is 'down').** You are operating on project `{self.cluster.id}`. The daemon at `{base}` is ONE central daemon that serves MANY projects at the same port, routed by the `X-MeshKore-Project` header. EVERY daemon request for THIS project MUST carry `X-MeshKore-Project: {self.cluster.id}` — e.g. `curl -sk -H 'Authorization: Bearer <token>' -H 'X-MeshKore-Project: {self.cluster.id}' {base}/chat/dispatch -d '{{...}}'`. WITHOUT the header the daemon answers for its DEFAULT project, so a bare `{base}/health` or `/state` can report a DIFFERENT `cluster_id` (e.g. `meshkore-server`) — that is EXPECTED and is NOT a 'wrong cluster' or a 'daemon down' for you. There is NO per-project daemon to start: member projects intentionally have NO `.meshkore/scripts/daemon.py` (only a `.pyc`/runtime may remain) — do NOT `git checkout` it, do NOT launch it on another port; the central daemon already serves you on `{base}` via the header. To dispatch a subagent for this project, POST `{base}/chat/dispatch` WITH the `X-MeshKore-Project: {self.cluster.id}` header and the bearer token.",
+            f"- **Project routing — CENTRALIZED daemon (read this before deciding the daemon is 'down').** You are operating on project `{self.cluster.id}`. The daemon at `{base}` is ONE central daemon that serves MANY projects at the same port, routed by the `X-MeshKore-Project` header. EVERY daemon request for THIS project MUST carry `X-MeshKore-Project: {self.cluster.id}` — e.g. `curl -sk -H 'Authorization: Bearer <token>' -H 'X-MeshKore-Project: {self.cluster.id}' {base}/chat/dispatch -d '{{...}}'`. WITHOUT the header the daemon answers for its DEFAULT project, so a bare `{base}/health` can report a DIFFERENT `cluster_id` (e.g. `meshkore-server`) — that is EXPECTED and is NOT a 'wrong cluster' or a 'daemon down' for you. There is NO per-project daemon to start: member projects intentionally have NO `.meshkore/scripts/daemon.py` (only a `.pyc`/runtime may remain) — do NOT `git checkout` it, do NOT launch it on another port; the central daemon already serves you on `{base}` via the header. To dispatch a subagent for this project, POST `{base}/chat/dispatch` WITH the `X-MeshKore-Project: {self.cluster.id}` header and the bearer token.",
             f"- `POST {base}/version/next` — get the next valid version for a key (never invent numbers).",
-            f"- `POST {base}/log/append` (or just append to `.meshkore/log/<UTC-date>.md` directly) — operator activity log.",
-            f"- `GET  {base}/state` — current cluster state (initiatives, tasks, modules, integrity flags).",
+            f'- `GET  {base}/project` (`/project/<view>?…`) and `POST {base}/project {{"argv":[…]}}` — the same tool commands over HTTP, for callers without the file.',
             f"- `POST {base}/chat/dispatch` — used by the Architect IDE; you receive your prompt via this path, you don't call it.",
-            f"- `GET  {base}/debug/tail?last=<secs>&tag=<csv>&level=<min>` — structured JSONL of everything that just happened (chat-dispatch, architect-wake, subagent-final, init-archive, http, Architect IDE logs). 30-min rolling window. Read this BEFORE asking the operator anything — most bugs reveal themselves here. See `.meshkore/docs/conventions/debug-stream.md`.",
-            f'- `POST {base}/verify` — **MeshKore Verify**: render a UI at a reachable URL in a headless browser and get back screenshots (mobile+desktop), console/network errors, layout heuristics, and a pass/fail verdict — so you can SEE your own frontend work, not just narrate it. **On-demand, not per-edit**: call it when the operator asks you to check/verify the UI, or when you suspect a render/flow is broken (collapsed layout, blank page, dead button) — a one-word or copy change does NOT need it. Body: `{{"url":"…","conv":"<this-conv>"}}`; optional `steps` (click/fill/waitFor/assert) and `checks.api`. The shot PNGs come back as `shots[].loopback` paths you open with your image reader. The URL must be reachable: a login-walled page needs `state.cookies` / `state.headers` / `state.basic_auth` in the body, else you\'ll only screenshot the login screen. See `.meshkore/docs/conventions/verify.md`.',
-            "- Privileged endpoints (`/chat/dispatch`, `/version/next`, `/log/append`, `/runs`, `/verify`, …) require `Authorization: Bearer <portal-token>`; the token lives at `.meshkore/credentials/portal-token`. `/health` and `/state` are open.",
+            f"- `GET  {base}/debug/tail?last=<secs>&tag=<csv>&level=<min>` — structured JSONL of everything that just happened (chat-dispatch, architect-wake, subagent-final, init-archive, http, Architect IDE logs). 30-min rolling window. Read this BEFORE asking the operator anything — most bugs reveal themselves here. ",
+            f'- `POST {base}/verify` — **MeshKore Verify**: render a UI at a reachable URL in a headless browser and get back screenshots (mobile+desktop), console/network errors, layout heuristics, and a pass/fail verdict — so you can SEE your own frontend work, not just narrate it. **On-demand, not per-edit**: call it when the operator asks you to check/verify the UI, or when you suspect a render/flow is broken (collapsed layout, blank page, dead button) — a one-word or copy change does NOT need it. Body: `{{"url":"…","conv":"<this-conv>"}}`; optional `steps` (click/fill/waitFor/assert) and `checks.api`. The shot PNGs come back as `shots[].loopback` paths you open with your image reader. The URL must be reachable: a login-walled page needs `state.cookies` / `state.headers` / `state.basic_auth` in the body, else you\'ll only screenshot the login screen.',
+            "- Privileged endpoints (`/chat/dispatch`, `/version/next`, `/project`, `/runs`, `/verify`, …) require `Authorization: Bearer <portal-token>`; the token lives at `.meshkore/credentials/portal-token`. `/health` is open.",
             "- If a request fails with `Connection reset by peer` or `Recv failure`, you're talking to the TLS socket over plain HTTP — switch the scheme to `https://` and retry. This is NOT a daemon outage.",
             "",
             "## How to flag persistent learnings",
@@ -1430,8 +1153,7 @@ class BriefingPipeline:
             "Reference docs:",
             "  - https://api.meshkore.com/v1/standard.json — canonical schemas",
             "  - https://meshkore.com/cluster/operate — operator manual",
-            "  - `.meshkore/docs/context.md` — project-specific context (if present)",
-            "  - `.meshkore/docs/conventions/*.md` — repo conventions",
+            "  - `meshkore.py search <words>` — the project's own docs and conventions",
         ]
 
         # General coder ('custom') additionally owns the roadmap, so it
@@ -1441,13 +1163,13 @@ class BriefingPipeline:
                 "",
                 "## Module / task / initiative authority (General coder only)",
                 "",
-                "- When you create a new module directory `.meshkore/modules/<id>/`, ALSO add `{id: <id>, kind: area, name: '<Title>'}` to `cluster.yaml.modules[]`.",
-                "- Every initiative you mark `active` or `next` must have ≥1 child task linked via `initiative: <id>` in the task's frontmatter. Use `status: backlog` for placeholders.",
+                "- A new area of work is a module: `meshkore.py new module id=<id> kind=area title='<Title>'` before its first task.",
+                "- Every initiative you mark `active` or `next` must have ≥1 child task linked via the task's `initiative` field. Use `status=backlog` for placeholders.",
                 "",
                 "### Task granularity",
                 "",
                 "- Target grain: **one task ≈ one week of focused work**.",
-                "- If a candidate task would take > 2 weeks to deliver, split it (with `depends_on:` chains).",
+                "- If a candidate task would take > 2 weeks to deliver, split it (with `depends_on` chains).",
                 "- If a candidate task would take < 2 days, fold it into a sibling or the parent task's body.",
                 "- Every task body MUST end with a `## Done when` section listing 2-5 concrete acceptance criteria the operator can verify without asking you.",
                 "",
@@ -1455,14 +1177,10 @@ class BriefingPipeline:
                 "",
                 '- Each initiative = **ONE coherent work-stream**, never a phase or release name. ✓ "Auth & identity", "Payments & credits". ✗ "MVP", "Phase 1", "Closed beta".',
                 "- Target shape: **3-8 child tasks** in `active` / `next` status.",
-                "- **Hard limit: never > 12 active/next tasks** per initiative. The integrity check (next turn's briefing) flags over-dense initiatives.",
+                "- **Hard limit: never > 12 active/next tasks** per initiative.",
                 "- **Lower limit: ≥ 2 child tasks** for any active/next initiative. If only 1 task fits — fold, or drop the initiative back to `backlog`.",
-                "- When SPLITTING an initiative: create the new files first, re-point each child task's `initiative:` frontmatter, then move the old file to `.meshkore/roadmap/initiatives/log/<old-id>.md` with `status: superseded` + `superseded_by:`.",
+                "- When SPLITTING an initiative: create the new initiatives first, re-point each child task (`set <task> initiative=<new>`), then close the old one (`set <old> status=cancelled superseded_by=<new>`).",
                 "- An initiative's `## Done when` is the WORK-STREAM completion signal, verifiable independently.",
-                "",
-                "### Coverage matrix",
-                "",
-                "- When you create or modify any task / initiative, update `.meshkore/docs/coverage.md` to reflect it. Create the file if missing.",
             ]
             return "\n".join(universal + general_coder_extras)
         return "\n".join(universal)
@@ -1487,9 +1205,9 @@ class BriefingPipeline:
 
                 mp = self.paths.runtime / "conv_meta.json"
                 if mp.is_file():
-                    meta = (_json.loads(mp.read_text(encoding="utf-8") or "{}") or {}).get(
-                        self.conv
-                    ) or {}
+                    meta = (
+                        _json.loads(mp.read_text(encoding="utf-8") or "{}") or {}
+                    ).get(self.conv) or {}
             except Exception:
                 meta = {}
         try:
@@ -1558,33 +1276,41 @@ class BriefingPipeline:
         except Exception:
             return ""
 
+    def _store_counts(self) -> Dict[str, int]:
+        """Initiatives, tasks (the init's starter `T1` excluded) and modules
+        in the store; zeros when it cannot answer. Read once per briefing."""
+        if self._counts is None:
+            try:
+                root = self.paths.root
+                tasks = [t for t in store_rows(root, "tasks") if t.get("id") != "T1"]
+                self._counts = {
+                    "initiatives": len(store_rows(root, "initiatives")),
+                    "tasks": len(tasks),
+                    "modules": len(store_rows(root, "modules")),
+                }
+            except Exception:  # noqa: BLE001 — a briefing must never fail on the store
+                self._counts = {"initiatives": 0, "tasks": 0, "modules": 0}
+        return self._counts
+
     def _section_cluster_snapshot(self) -> str:
-        n_ini = len(self.project.initiative_files())
-        n_tasks = len(self.project.task_files())
-        declared_mods = self.cluster.data.get("modules") or []
-        n_decl_mods = len(declared_mods) if isinstance(declared_mods, list) else 0
-        n_dir_mods = len(self.project.module_dirs())
-        bits = [
-            f"- {n_ini} initiative(s) at `.meshkore/roadmap/initiatives/`",
-            f"- {n_tasks} task(s) across modules (excluding the wizard's T1-hello boilerplate)",
-            f"- {n_decl_mods} module(s) declared in `cluster.yaml.modules[]`",
-        ]
-        if n_dir_mods != n_decl_mods:
-            bits.append(
-                f"- {n_dir_mods} module directory(ies) on disk — mismatch with declared"
-                " (see Integrity section below)"
-            )
-        return "## Cluster snapshot\n\n" + "\n".join(bits)
+        c = self._store_counts()
+        return "## Cluster snapshot\n\n" + "\n".join(
+            [
+                f"- {c['initiatives']} initiative(s)",
+                f"- {c['tasks']} task(s) across modules (excluding the starter T1)",
+                f"- {c['modules']} module(s)",
+            ]
+        )
 
     def _section_project_mode(self) -> str:
-        if not self.project.is_empty():
+        c = self._store_counts()
+        if c["initiatives"] or c["tasks"]:
             return ""
         # py-1.4.3 — Scale the target task count by brief size. Briefs
         # in the kilobytes deserve more granular task decomposition than
         # "build a todo list" one-liners. Sources of brief size,
-        # in order of preference: context.md (already written),
-        # accumulated chat.user texts in this conv, the current
-        # user_text. The number is heuristic, not enforced — the agent
+        # in order of preference: accumulated chat.user texts in this
+        # conv, the current user_text. The number is heuristic, not enforced — the agent
         # picks a sensible point inside the range.
         brief_chars = self._estimate_brief_size()
         if brief_chars < 500:
@@ -1612,56 +1338,42 @@ class BriefingPipeline:
                 "",
                 f"### Brief size: ≈ {brief_chars} chars → {breadth} scope",
                 "",
-                f"  - **{ini_range} initiatives** at `.meshkore/roadmap/initiatives/<id>.md`",
-                "    (frontmatter per `initiative` schema). Each initiative is a",
+                f"  - **{ini_range} initiatives** (`meshkore.py new initiative id=<slug> title=… status=active`).",
+                "    Each initiative is a",
                 '    **coherent work-stream**, named by what it builds: "Auth &',
                 '    identity", "Canvas viewer", "Anchoring chain", "Payments",',
                 '    "Observability". NEVER name initiatives by phase ("MVP",',
                 '    "Phase 1", "Closed beta") — those collapse into one giant',
                 "    catch-all card and break the roadmap UX. Target 3-8 child",
-                "    tasks per initiative; hard limit 12. The next-turn integrity",
-                "    check flags initiatives that exceed that.",
+                "    tasks per initiative; hard limit 12.",
                 f"  - **{task_range} initial tasks** distributed across modules",
-                "    under `.meshkore/modules/<module>/tasks/<id>.md`. Bias",
-                "    towards MORE tasks if the brief is long — every numbered",
+                "    (`meshkore.py new task id=… title=… module=<m> initiative=<i>`;",
+                "    create each module first with `new module id=<m> kind=area title=…`).",
+                "    Bias towards MORE tasks if the brief is long — every numbered",
                 "    section, every rule, every explicit deliverable that's",
                 "    in scope for Phase 1 should map to either a task or an",
-                "    explicit `defer: <reason>` marker in coverage.md (see",
+                "    explicit `defer: <reason>` entry in the coverage doc (see",
                 "    below). Each task ≈ one week of focused work; split",
                 "    tasks that exceed two weeks; fold tasks under two days.",
-                "    Module directories MUST be declared in `cluster.yaml.modules[]`",
-                "    on creation (otherwise the Architect IDE tree won't show them).",
-                "  - A short `.meshkore/docs/context.md` capturing goal,",
-                "    audience, constraints, and non-obvious decisions from the",
-                "    brief. Frontmatter per `doc_frontmatter`.",
+                "  - A short context doc (`new doc id=context title='Project context' load=pinned`)",
+                "    capturing goal, audience, constraints, and non-obvious",
+                "    decisions from the brief.",
                 "",
                 "### Coverage matrix (mandatory deliverable)",
                 "",
-                "Write `.meshkore/docs/coverage.md` mapping EVERY numbered",
-                "section, EVERY rule, and EVERY explicit deliverable in the",
-                "user's brief to a task id OR a `defer: <reason>` marker.",
-                "This is what makes the roadmap auditable — without it, gaps",
-                "stay invisible until someone notices a feature wasn't built.",
-                "Required shape (3 sections, in order):",
+                "Write a `coverage` doc (`new doc id=coverage title='Coverage matrix'`)",
+                "mapping EVERY numbered section, EVERY rule, and EVERY explicit",
+                "deliverable in the user's brief to a task id OR a",
+                "`defer: <reason>` marker. This is what makes the roadmap",
+                "auditable — without it, gaps stay invisible until someone",
+                "notices a feature wasn't built. Three tables, in order:",
                 "",
                 "```markdown",
-                "---",
-                "title: Coverage matrix",
-                "updated: YYYY-MM-DD",
-                "owner: <you>",
-                "---",
-                "",
-                "# Coverage matrix — `<cluster>`",
-                "",
-                "Maps every brief requirement to a task id or a deferral.",
-                "Maintained on every roadmap-modifying turn.",
-                "",
                 "## Sections",
                 "",
                 "| Source | Requirement | Coverage |",
                 "|---|---|---|",
                 "| §4 Cosmology | Halo FIFO eviction | API7 |",
-                "| §4 Cosmology | Oort decay state machine | WEB5 |",
                 "| §6 Economic | Referral program | defer: Phase 4 (growth) |",
                 "",
                 "## Rules",
@@ -1669,37 +1381,34 @@ class BriefingPipeline:
                 "| # | Rule | Coverage |",
                 "|---|---|---|",
                 "| 1 | AI-only generation | AI1 |",
-                "| 10 | Named zones | defer: Phase 5 (B2B) |",
                 "",
                 "## Explicit deliverables",
                 "",
                 "| Deliverable | Coverage |",
                 "|---|---|",
                 "| Architecture document | DOC1 |",
-                "| Risk register | DOC2 |",
                 "```",
                 "",
                 "Rules for the Coverage column:",
                 "- Task id (e.g., `WEB2`) → that task addresses the requirement",
                 "- `defer: <one-line reason>` → out of scope for current phase",
-                "- `?` / `TBD` / empty → integrity check will flag it on the",
-                "  next turn. Don't leave these in the final output.",
+                "- `?` / `TBD` / empty → not allowed in the final output.",
                 "",
                 "### Other rules for this bootstrap turn",
                 "",
-                "Mark assumptions with `> assumption: …` inside file bodies.",
+                "Mark assumptions with `> assumption: …` inside bodies.",
                 "Every task body ends with `## Done when` (2-5 acceptance",
                 "criteria, observable, present tense).",
                 "",
                 "When done writing, reply with: (a) one short paragraph summary,",
                 "(b) at MOST two open questions whose answers would materially",
-                "change the plan. Do NOT paste file contents back — the",
-                "Architect IDE auto-refreshes within ~2 seconds.",
+                "change the plan. Do NOT paste what you wrote back — the",
+                "Architect IDE auto-refreshes within seconds.",
                 "",
                 "If the user said almost nothing (literally 'hi', 'test',",
                 "one-word), ask ONE focused question and stop. Never more.",
                 "",
-                "Once this turn lands files, the cluster is no longer empty",
+                "Once this turn lands its roadmap, the cluster is no longer empty",
                 "and this section disappears from future briefings.",
             ]
         )
@@ -1707,25 +1416,18 @@ class BriefingPipeline:
     def _estimate_brief_size(self) -> int:
         """Best-available signal for how big the project brief is.
         Drives the bootstrap task-count target. Sources, in order:
-        (1) context.md if present, (2) accumulated chat.user texts in
-        the current conv from .meshkore/timeline/, (3) the current
-        user_text. Returns total chars."""
-        # Source 1: context.md (already written on prior turns).
-        ctx = self.paths.docs_dir / "context.md"
-        if ctx.exists():
-            try:
-                size = len(ctx.read_text(errors="replace", encoding="utf-8"))
-                if size > 0:
-                    return size
-            except OSError:
-                pass
-        # Source 2: sum of all chat.user texts in this conv.
+        (1) accumulated chat.user texts in the current conv from
+        .meshkore/timeline/, (2) the current user_text. Returns total
+        chars."""
+        # Source 1: sum of all chat.user texts in this conv.
         total = 0
         try:
             if self.paths.timeline_dir.exists():
                 for f in sorted(self.paths.timeline_dir.glob("*.jsonl")):
                     try:
-                        for line in f.read_text(errors="replace", encoding="utf-8").splitlines():
+                        for line in f.read_text(
+                            errors="replace", encoding="utf-8"
+                        ).splitlines():
                             try:
                                 ev = json.loads(line)
                             except json.JSONDecodeError:
@@ -1741,7 +1443,7 @@ class BriefingPipeline:
             pass
         if total > 0:
             return total
-        # Source 3: this turn's user_text.
+        # Source 2: this turn's user_text.
         return len(self.user_text or "")
 
     def _section_jobs(self) -> str:
@@ -1796,81 +1498,6 @@ class BriefingPipeline:
                 port = 5570
         return _daemon_base_url(port)
 
-    # REL1 — how many integrity items may reach a briefing, and how much
-    # room they get. Measured 2026-09-21 on this cluster: 67 violations
-    # rendered 228,800 chars — ~57k tokens, 70% of EVERY turn's prompt, on
-    # every agent, forever (it grows with the roadmap). The hints are a
-    # nice-to-have nudge; they were crowding out the actual work. The
-    # agent is told the full count and where to get the rest.
-    INTEGRITY_MAX_ITEMS = 6
-    INTEGRITY_MAX_CHARS = 2400
-
-    def _section_integrity(self) -> str:
-        violations = self.integrity.check()
-        if not violations:
-            return ""
-        by_kind: Dict[str, int] = {}
-        for v in violations:
-            by_kind[str(v.get("kind", "unknown"))] = (
-                by_kind.get(str(v.get("kind", "unknown")), 0) + 1
-            )
-        tally = ", ".join(f"{k}×{n}" for k, n in sorted(by_kind.items()))
-        shown = violations[: self.INTEGRITY_MAX_ITEMS]
-        lines = [
-            "## Integrity hints (please fix as part of this turn)",
-            "",
-            f"State-integrity check found {len(violations)} issue(s) ({tally}).",
-            "They are NOT blocking — proceed with the user's request first,"
-            " then fix as you go.",
-            (
-                f"Showing the first {len(shown)};"
-                " the rest are the same kinds — the tally above is the whole picture."
-                if len(shown) < len(violations)
-                else ""
-            ),
-            "",
-        ]
-        for v in shown:
-            kind = v.get("kind", "unknown")
-            fix = v.get("fix", "(no fix suggested)")
-            if kind == "module_not_declared":
-                lines.append(f"- **Orphan module** `{v.get('module_id')}` — {fix}")
-            elif kind == "task_initiative_broken":
-                lines.append(
-                    f"- **Broken initiative ref** task=`{v.get('task_id')}`"
-                    f" → initiative=`{v.get('initiative_ref')}` — {fix}"
-                )
-            elif kind == "initiative_without_tasks":
-                lines.append(
-                    f"- **Initiative without tasks** `{v.get('initiative_id')}`"
-                    f" (status: `{v.get('status')}`) — {fix}"
-                )
-            elif kind == "initiative_too_dense":
-                lines.append(
-                    f"- **Initiative too dense** `{v.get('initiative_id')}`"
-                    f" carries {v.get('child_count')} active/next tasks"
-                    f" — {fix}"
-                )
-            elif kind == "context_coverage_gap":
-                toks = v.get("tokens") or []
-                pretty = ", ".join(
-                    f"`{t.get('token')}` ({t.get('mentions')}×)" for t in toks
-                )
-                lines.append(
-                    f"- **Potential coverage gaps (tokens)** — {pretty} — {fix}"
-                )
-            elif kind == "coverage_doc_missing":
-                lines.append(f"- **Coverage matrix missing** — {fix}")
-            elif kind == "coverage_gaps_in_doc":
-                n = v.get("count", "?")
-                lines.append(f"- **Coverage matrix has {n} unresolved row(s)** — {fix}")
-            else:
-                lines.append(f"- **{kind}** — {fix}")
-        out = "\n".join(line for line in lines if line != "")
-        if len(out) > self.INTEGRITY_MAX_CHARS:
-            out = out[: self.INTEGRITY_MAX_CHARS] + "\n- … (truncated)"
-        return out
-
     def _section_cockpit_context(self) -> str:
         if not self.context_docs:
             return ""
@@ -1921,8 +1548,8 @@ class BriefingPipeline:
             "Your authority for this turn:\n"
             "- You have full power to pick. The architect will execute "
             "whatever you say.\n"
-            "- Read `.meshkore/agents/_types/custom/memory.md`, "
-            "`.meshkore/roadmap/initiatives/*.md`, recent chat history, "
+            "- Read `.meshkore/agents/_types/custom/memory.md`, the "
+            "initiatives (`meshkore.py query initiative`), recent chat history, "
             "any README, the project vision — anything that surfaces "
             "the user's preferences. Pick the option most aligned.\n"
             "- When in doubt, prefer: the simpler option, the cheaper "

@@ -17,7 +17,6 @@ from conftest import Daemon
 
 ANONYMOUS_GET = [
     "/health",
-    "/state",
     "/info",
     "/agents",
     "/auth/challenge",
@@ -32,14 +31,12 @@ TOKEN_REQUIRED_GET = [
     "/chat/snapshot",
     "/chat/convs",
     "/chat/conv/conv-a/messages",
-    "/reload",
     "/quota",
     "/runs",
     "/credentials",
     "/debug/tail",
-    "/log",
-    "/tasks/initiatives/alpha.md",
-    "/modules/daemon/tasks/T1.md",
+    "/project",
+    "/project/show?ref=T1",
 ]
 
 

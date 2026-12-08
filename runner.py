@@ -71,8 +71,6 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         effort: Optional[str] = None,
         client: Optional[str] = None,
         provider: Optional[str] = None,
-        member_body: Optional[str] = None,
-        member_profile_changed: bool = False,
         engine_switched: Optional[str] = None,
         daemon: Optional[Any] = None,
         project_id: Optional[str] = None,
@@ -116,19 +114,12 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
         self.prompt = prompt
         # py-1.4.0 — Carried into BriefingPipeline so the cockpit can
         # attach project-specific context (bootstrap brief, scope
-        # hints, integrity check overrides, …) on a per-turn basis.
+        # hints, …) on a per-turn basis.
         self.context_docs: List[Dict[str, Any]] = context_docs or []
         # py-1.7.0 — agent_type drives specialised prompt selection,
         # agent_id is the human label (A001, A002, …) for logging.
         self.agent_type = _agent_type_normalised(agent_type)
         self.agent_id = (agent_id or "").strip() or None
-        # ATM10 (agent-team) — the init-prompt BODY of the team member this
-        # conv is an instance of, injected into the FIRST turn's system prompt
-        # by BriefingPipeline (`_section_member`). None for non-member convs.
-        self.member_body = member_body
-        # TMR3 — the member profile moved since this conv was last briefed:
-        # re-inject it (BriefingPipeline decides how to word it).
-        self.member_profile_changed = bool(member_profile_changed)
         # ES-1 — the previous code client of this conv ("codex", "claude-code
         # · zai"…) when this turn is the first on a different one; else None.
         self.engine_switched = engine_switched or None
@@ -263,7 +254,7 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
     def _briefing(self) -> str:
         # py-1.4.0 — the briefing is now composed by BriefingPipeline.
         # Each section (role, core rules, cluster snapshot, project
-        # mode, integrity hints, cockpit context, history, user turn)
+        # mode, cockpit context, history, user turn)
         # is independently maintained. See the class definition above
         # this file's HTTP handler block.
         return BriefingPipeline(
@@ -275,8 +266,6 @@ class ChatRunner(RunnerAnchorMixin, RunnerLoopMixin, RunnerSpawnMixin):
             context_docs=self.context_docs,
             agent_type=self.agent_type,
             agent_id=self.agent_id,
-            member_body=self.member_body,
-            member_profile_changed=self.member_profile_changed,
             engine_switched=self.engine_switched,
             # daemon-centralized — the ONE live port is the daemon's own; the
             # briefing must state it, not a per-project file that adopted

@@ -65,7 +65,7 @@ class CronScheduler:
         self.reload_jobs()
         n = len(self._jobs)
         if n == 0:
-            _log("cron: no jobs registered (cluster.yaml has no `crons:` block)")
+            _log("cron: no jobs registered (the cluster config has no `crons:` block)")
         else:
             owner_status = (
                 "coordinator"

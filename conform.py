@@ -6,9 +6,12 @@ index), §32 (catalog), §35, §36, §37.1 and §41.2 (pinned edition). The rule
 registry is ``standard.json#method`` — this module never hard-codes the list
 of rules, only HOW each data rule is checked.
 
-DATA-ONLY, by construction (§29.4): it reads files and evidence records under
-a project root. It never executes project code, never runs the `checks:`
-commands of conformance.yaml, never opens a socket, never spawns a process.
+DATA-ONLY, by construction (§29.4): it reads the project's data (project.db
+rows, through the project tool loaded in-process — standard.json
+``method.files_note``: a path under `.meshkore/` is the id of a records row)
+and repository files beside the code. It never executes project code, never
+runs the `checks:` commands of conformance.yaml, never opens a socket, never
+spawns a process.
 ``tests/test_conform.py`` enforces that by making subprocess/socket raise.
 
 Public API (the daemon's HTTP route depends on exactly this):
@@ -30,13 +33,20 @@ from __future__ import annotations
 import base64
 import datetime
 import json
-import math
 import re
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from crypto_ed25519 import ed25519_verify
+from storesvc import (
+    StoreError,
+    ToolRefused,
+    is_project,
+    store_get,
+    store_json,
+    store_rows,
+)
 from yamlparse import _coerce, _split_top_level_commas, parse_simple_yaml
 
 CONFORM_EVALUATOR_VERSION = "conform-1"
@@ -128,20 +138,78 @@ def _cf_yaml_file(path: Path) -> Dict[str, Any]:
     return _cf_parse_yaml(_cf_read(path))
 
 
-def _cf_json_file(path: Path) -> Any:
+def _cf_json_text(text: str, name: str) -> Any:
     try:
-        return json.loads(_cf_read(path))
+        return json.loads(text)
     except ValueError:
-        raise _CfInfra(f"{path.name}: not valid JSON")
+        raise _CfInfra(f"{name}: not valid JSON")
 
 
-def _cf_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
-    if not text.startswith("---"):
-        return {}, text
-    end = text.find("\n---", 3)
-    if end == -1:
-        return {}, text
-    return _cf_parse_yaml(text[3:end]), text[end + 4 :].lstrip("\n")
+class _CfStore:
+    """The project's `.meshkore/` data as the project tool serves it (§5.5):
+    a path under `.meshkore/` is the id of a records row; context documents,
+    decisions and initiatives are rows of their tables. Loaded in-process
+    (storesvc), so reading it never spawns a process."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.present = is_project(root)
+        self._ids: Optional[List[str]] = None
+
+    def _call(self, fn: Callable[..., Any], *a: Any, **kw: Any) -> Any:
+        try:
+            return fn(self.root, *a, **kw)
+        except (StoreError, ToolRefused) as e:
+            raise _CfInfra(f"project store unreadable ({e})")
+
+    def ids(self) -> List[str]:
+        if self._ids is None:
+            self._ids = (
+                sorted(str(r["id"]) for r in self._call(store_rows, "records"))
+                if self.present
+                else []
+            )
+        return self._ids
+
+    def has(self, rel: str) -> bool:
+        return rel in self.ids()
+
+    def text(self, rel: str) -> Optional[str]:
+        """The body of records row `rel`, or None when there is none."""
+        if not self.has(rel):
+            return None
+        return str(self._call(store_get, rel).get("body") or "")
+
+    def yaml(self, rel: str) -> Optional[Dict[str, Any]]:
+        text = self.text(rel)
+        if text is None:
+            return None
+        try:
+            return _cf_parse_yaml(text)
+        except _CfInfra as e:
+            raise _CfInfra(f"{rel}: {e}")
+
+    def under(self, prefix: str, suffix: str) -> List[str]:
+        return [i for i in self.ids() if i.startswith(prefix) and i.endswith(suffix)]
+
+    def rows(self, table: str, **filters: str) -> List[Dict[str, Any]]:
+        if not self.present:
+            return []
+        argv = ["query", table] + [f"{k}={v}" for k, v in filters.items()]
+        return list(self._call(store_json, argv).get("results") or [])
+
+    def row(self, ref: str) -> Dict[str, Any]:
+        """One full row (columns, `extra`, body)."""
+        return self._call(store_get, ref) or {}
+
+
+def _cf_fields(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A row's fields as one mapping: its columns over its `extra`."""
+    out = dict(row.get("extra") or {})
+    out.update(
+        {k: v for k, v in row.items() if k not in ("extra", "body", "table", "chars")}
+    )
+    return _cf_unflow(out, [])
 
 
 def _cf_list(v: Any, what: str) -> List[Any]:
@@ -312,6 +380,7 @@ class _CfCtx:
     def __init__(self, root: Path, method: Dict[str, Any]) -> None:
         self.root = root
         self.mk = root / ".meshkore"
+        self.store = _CfStore(root)
         self.method = method
         self.errors: List[str] = []
         self.rules: Dict[str, Dict[str, Any]] = {
@@ -327,11 +396,10 @@ class _CfCtx:
 
     # declaration -------------------------------------------------------
     def _load_decl(self) -> Dict[str, Any]:
-        p = self.mk / "conformance.yaml"
-        if not p.exists():
-            return {}
         try:
-            d = _cf_yaml_file(p)
+            d = self.store.yaml("conformance.yaml")
+            if d is None:
+                return {}
         except _CfInfra as e:
             self.errors.append(f"conformance.yaml: {e}")
             return {"__infra__": str(e)}
@@ -360,21 +428,24 @@ class _CfCtx:
 
     def _load_evidence(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
-        d = self.mk / "evidence"
-        if not d.is_dir():
+        try:
+            rels = self.store.under("evidence/", ".json")
+        except _CfInfra as e:
+            self.errors.append(f"evidence: {e}")
             return out
-        for p in sorted(d.glob("*.json")):
+        for rel in rels:
+            name = rel.rsplit("/", 1)[-1]
             try:
-                v = _cf_json_file(p)
+                v = _cf_json_text(self.store.text(rel) or "", name)
             except _CfInfra as e:
-                self.errors.append(f"evidence/{p.name}: {e}")
-                self.cache.setdefault("evidence_bad", []).append(p.name)
+                self.errors.append(f"{rel}: {e}")
+                self.cache.setdefault("evidence_bad", []).append(name)
                 continue
             for rec in v if isinstance(v, list) else [v]:
                 if isinstance(rec, dict):
                     out.append(rec)
                 else:
-                    self.errors.append(f"evidence/{p.name}: a record is not an object")
+                    self.errors.append(f"{rel}: a record is not an object")
         return out
 
     def trusted(self, rec: Dict[str, Any]) -> bool:
@@ -409,7 +480,7 @@ class _CfCtx:
                     self.errors.append("conformance.yaml: a component entry has no id")
         if not out:
             self.errors.append(
-                "no components declared in .meshkore/conformance.yaml; the project "
+                "no components declared in conformance.yaml; the project "
                 "was evaluated as one implicit component 'project' with unknown capabilities"
             )
             out = [{"id": "project"}]
@@ -437,13 +508,13 @@ def _cf_rel(ctx: _CfCtx, p: str) -> Path:
 
 
 def _cf_inventory(ctx: _CfCtx) -> Optional[List[Dict[str, Any]]]:
-    """§35.1 test inventory: `.meshkore/test-inventory.yaml` → `tests: [...]`."""
+    """§35.1 test inventory: record `test-inventory.yaml` → `tests: [...]`."""
 
     def load() -> Optional[List[Dict[str, Any]]]:
-        p = ctx.mk / "test-inventory.yaml"
-        if not p.exists():
+        inv = ctx.store.yaml("test-inventory.yaml")
+        if inv is None:
             return None
-        tests = _cf_list(_cf_yaml_file(p).get("tests"), "test-inventory.yaml tests")
+        tests = _cf_list(inv.get("tests"), "test-inventory.yaml tests")
         if any(not isinstance(t, dict) or not t.get("id") for t in tests):
             raise _CfInfra("test-inventory.yaml: an entry has no id")
         return tests
@@ -466,45 +537,47 @@ def _cf_test_exists(ctx: _CfCtx, ref: str) -> bool:
 
 
 def _cf_baseline(ctx: _CfCtx, name: str) -> set:
-    """§35.7 protected baseline of identified debt: `.meshkore/baselines/<name>.yaml`
-    with `items: [...]`. Absent = empty."""
+    """§35.7 protected baseline of identified debt: record
+    `baselines/<name>.yaml` with `items: [...]`. Absent = empty."""
 
     def load() -> set:
-        p = ctx.mk / "baselines" / f"{name}.yaml"
-        if not p.exists():
+        b = ctx.store.yaml(f"baselines/{name}.yaml")
+        if b is None:
             return set()
         return {
-            str(x)
-            for x in _cf_list(
-                _cf_yaml_file(p).get("items"), f"baselines/{name}.yaml items"
-            )
+            str(x) for x in _cf_list(b.get("items"), f"baselines/{name}.yaml items")
         }
 
     return ctx.once("baseline:" + name, load)
 
 
 def _cf_cards(ctx: _CfCtx) -> Dict[str, Dict[str, Any]]:
-    """Every catalog card: relpath → parsed card (`.meshkore/catalog/*.yaml`,
-    files starting with `_` excluded, plus any component's `catalog:` path)."""
+    """Every catalog card: path from the project root → parsed card (records
+    `catalog/*.yaml`, names starting with `_` excluded, plus any component's
+    `catalog:` file beside the code)."""
 
     def load() -> Dict[str, Dict[str, Any]]:
-        paths = []
-        d = ctx.mk / "catalog"
-        if d.is_dir():
-            paths += [p for p in sorted(d.glob("*.yaml")) if not p.name.startswith("_")]
+        out: Dict[str, Dict[str, Any]] = {}
+        found: List[Tuple[str, Dict[str, Any]]] = []
+        for rel in ctx.store.under("catalog/", ".yaml"):
+            if "/" not in rel[len("catalog/") :] and not rel.rsplit("/", 1)[
+                -1
+            ].startswith("_"):
+                found.append((".meshkore/" + rel, ctx.store.yaml(rel) or {}))
         for c in ctx.components():
             if c.get("catalog"):
                 p = _cf_rel(ctx, c["catalog"])
-                if p.exists() and p not in paths:
-                    paths.append(p)
-        out = {}
-        for p in paths:
-            card = _cf_yaml_file(p)
+                key = p.relative_to(ctx.root).as_posix()
+                if p.is_file() and key not in dict(found):
+                    found.append((key, _cf_yaml_file(p)))
+        for key, card in found:
             if not isinstance(card.get("metadata", {}), dict) or not isinstance(
                 card.get("spec", {}), dict
             ):
-                raise _CfInfra(f"{p.name}: metadata/spec are not mappings")
-            out[str(p.relative_to(ctx.root))] = card
+                raise _CfInfra(
+                    f"{key.rsplit('/', 1)[-1]}: metadata/spec are not mappings"
+                )
+            out[key] = card
         return out
 
     return ctx.once("cards", load)
@@ -535,10 +608,10 @@ def _cf_spec(card: Dict[str, Any]) -> Dict[str, Any]:
 
 def _cf_flows(ctx: _CfCtx) -> Optional[List[Dict[str, Any]]]:
     def load() -> Optional[List[Dict[str, Any]]]:
-        p = ctx.mk / "catalog" / "_flows.yaml"
-        if not p.exists():
+        doc = ctx.store.yaml("catalog/_flows.yaml")
+        if doc is None:
             return None
-        flows = _cf_list(_cf_yaml_file(p).get("flows"), "_flows.yaml flows")
+        flows = _cf_list(doc.get("flows"), "_flows.yaml flows")
         if any(not isinstance(f, dict) for f in flows):
             raise _CfInfra("_flows.yaml: a flow is not a mapping")
         return flows
@@ -550,24 +623,23 @@ _CF_CRIT_LINE = re.compile(r"^\s*[-*]\s+\*\*(CRIT-[A-Za-z0-9._-]+?)(?=[\s·*])")
 
 
 def _cf_criteria(ctx: _CfCtx) -> Optional[Dict[str, Any]]:
-    """§36.1 criteria: `.meshkore/context/criteria.md` and
-    `.meshkore/context/criteria/*.md`. None when there is no criteria file."""
+    """§36.1 criteria: context docs `context/criteria` and `context/criteria/*`.
+    None when there is no criteria document."""
 
     def load() -> Optional[Dict[str, Any]]:
-        files = []
-        single = ctx.mk / "context" / "criteria.md"
-        if single.is_file():
-            files.append(single)
-        d = ctx.mk / "context" / "criteria"
-        if d.is_dir():
-            files += sorted(d.glob("*.md"))
-        if not files:
+        ids = sorted(
+            str(r["id"])
+            for r in ctx.store.rows("docs", kind="context")
+            if r["id"] == "context/criteria"
+            or str(r["id"]).startswith("context/criteria/")
+        )
+        if not ids:
             return None
         crits: List[Dict[str, Any]] = []
         contradictions: List[List[str]] = []
         has_section = False
-        for f in files:
-            text = _cf_read(f)
+        for doc_id in ids:
+            text = str(ctx.store.row(doc_id).get("body") or "")
             for line in text.splitlines():
                 m = _CF_CRIT_LINE.match(line)
                 if not m:
@@ -610,11 +682,16 @@ def _cf_criteria(ctx: _CfCtx) -> Optional[Dict[str, Any]]:
 
 def _cf_initiatives(ctx: _CfCtx) -> List[Dict[str, Any]]:
     def load() -> List[Dict[str, Any]]:
-        d = ctx.mk / "roadmap" / "initiatives"
         out = []
-        for p in sorted(d.glob("*.md")) if d.is_dir() else []:
-            fm, body = _cf_frontmatter(_cf_read(p))
-            out.append({"file": p.name, "fm": fm, "body": body})
+        for r in sorted(ctx.store.rows("initiatives"), key=lambda r: str(r["id"])):
+            row = ctx.store.row(str(r["id"]))
+            out.append(
+                {
+                    "file": f"{r['id']}.md",
+                    "fm": _cf_fields(row),
+                    "body": str(row.get("body") or ""),
+                }
+            )
         return out
 
     return ctx.once("initiatives", load)
@@ -625,15 +702,26 @@ _CF_DECISION_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.md$")
 
 def _cf_decisions(ctx: _CfCtx) -> List[Dict[str, Any]]:
     def load() -> List[Dict[str, Any]]:
-        d = ctx.mk / "docs" / "decisions"
         out = []
-        for p in sorted(d.glob("*.md")) if d.is_dir() else []:
-            if p.name.lower() == "readme.md":
+        for r in sorted(
+            ctx.store.rows("docs", kind="decision"), key=lambda r: str(r["id"])
+        ):
+            stem = str(r["id"]).rsplit("/", 1)[-1]
+            if stem.lower() == "readme":
                 continue
-            fm, body = _cf_frontmatter(_cf_read(p))
-            out.append({"file": p.name, "id": p.stem, "fm": fm, "body": body})
+            row = ctx.store.row(str(r["id"]))
+            fm = _cf_fields(row)
+            fm.pop("id", None)
+            out.append(
+                {
+                    "file": f"{stem}.md",
+                    "id": stem,
+                    "fm": fm,
+                    "body": str(row.get("body") or ""),
+                }
+            )
         if not out:
-            raise _CfInfra("zero decision records under .meshkore/docs/decisions/")
+            raise _CfInfra("zero decision docs (kind decision)")
         return out
 
     return ctx.once("decisions", load)
@@ -641,14 +729,12 @@ def _cf_decisions(ctx: _CfCtx) -> List[Dict[str, Any]]:
 
 def _cf_json_dir(ctx: _CfCtx, sub: str, require: bool) -> List[Tuple[str, Any]]:
     def load() -> List[Tuple[str, Any]]:
-        d = ctx.mk / sub
-        out = (
-            [(p.name, _cf_json_file(p)) for p in sorted(d.glob("*.json"))]
-            if d.is_dir()
-            else []
-        )
+        out = [
+            (rel.rsplit("/", 1)[-1], _cf_json_text(ctx.store.text(rel) or "", rel))
+            for rel in ctx.store.under(sub + "/", ".json")
+        ]
         if require and not out:
-            raise _CfInfra(f"zero records under .meshkore/{sub}/")
+            raise _CfInfra(f"zero records under {sub}/")
         return out
 
     return ctx.once("jsondir:" + sub, load)
@@ -669,6 +755,9 @@ def _cf_fail(problems: List[str], ok: str) -> _CfResult:
 
 
 def _cf_chk_l0_1(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
+    """§2.1 layout: the pinned edition, project.db + journal.db, the project
+    tool, and a `cluster` config row with an id. (`meshkore.py check` also
+    inspects git wiring, which a data-only evaluator cannot run.)"""
     sv = ctx.mk / "STANDARD_VERSION"
     if not sv.is_file():
         return "failed", ".meshkore/STANDARD_VERSION is missing"
@@ -682,99 +771,66 @@ def _cf_chk_l0_1(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
         )
     missing = [
         rel
-        for rel in (
-            "public/cluster.yaml",
-            "public/AGENT_INSTRUCTIONS.md",
-            "roadmap/initiatives",
-            "modules",
-        )
-        if not (ctx.mk / rel).exists()
+        for rel in ("project.db", "journal.db", "tool/meshkore.py")
+        if not (ctx.mk / rel).is_file()
     ]
     if missing:
         return (
             "failed",
-            "v39 layout incomplete: missing .meshkore/" + ", .meshkore/".join(missing),
+            "layout incomplete: missing .meshkore/" + ", .meshkore/".join(missing),
         )
-    if not _cf_yaml_file(ctx.mk / "public" / "cluster.yaml").get("id"):
-        return "failed", "public/cluster.yaml has no id"
-    return "passed", f"edition {raw}, v39 layout present"
+    try:
+        cluster = _cf_json_text(
+            str(ctx.store.row("cluster").get("body") or "{}"), "config cluster"
+        )
+    except _CfInfra as e:
+        return "failed", str(e)
+    if not isinstance(cluster, dict) or not cluster.get("id"):
+        return "failed", "config `cluster` has no id"
+    return "passed", f"edition {raw}, project.db layout present"
 
 
-def _cf_ctx_index(ctx: _CfCtx) -> Optional[Dict[str, Any]]:
-    def load() -> Optional[Dict[str, Any]]:
-        p = ctx.mk / "context" / "_index.yaml"
-        if not p.exists():
-            return None
-        idx = _cf_yaml_file(p)
-        nodes = _cf_list(idx.get("nodes"), "_index.yaml nodes")
-        if not nodes:
-            raise _CfInfra("_index.yaml has zero nodes")
-        if any(not isinstance(n, dict) for n in nodes):
-            raise _CfInfra("_index.yaml: a node is not a mapping")
-        return idx
+def _cf_ctx_index(ctx: _CfCtx) -> List[Dict[str, Any]]:
+    """§3.5 context map: the node/parent/load columns of the docs table."""
+
+    def load() -> List[Dict[str, Any]]:
+        return [
+            {
+                "id": str(r.get("node")),
+                "parent": r.get("parent") or "",
+                "title": r.get("title") or "",
+                "doc": str(r["id"]),
+                "kind": r.get("kind"),
+                "load": r.get("load"),
+            }
+            for r in ctx.store.rows("docs")
+            if r.get("node")
+        ]
 
     return ctx.once("ctx_index", load)
 
 
 def _cf_chk_ctx_1(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
-    idx = _cf_ctx_index(ctx)
-    if idx is None:
-        return "failed", ".meshkore/context/_index.yaml is missing"
-    nodes = idx["nodes"]
-    ids = [str(n.get("id") or "") for n in nodes]
-    problems = []
-    if "" in ids:
-        problems.append("a node has no id")
-    dups = sorted({i for i in ids if i and ids.count(i) > 1})
-    if dups:
-        problems.append("duplicate ids: " + ", ".join(dups))
-    for n in nodes:
-        par = n.get("parent")
-        if par and str(par) not in ids:
-            problems.append(f"{n.get('id')}: parent {par!r} does not resolve")
-        src = n.get("src")
-        if src and not (ctx.mk / str(src)).is_file():
-            problems.append(f"{n.get('id')}: src {src!r} does not exist")
+    nodes = _cf_ctx_index(ctx)
+    if not nodes:
+        return "failed", "no docs row carries a context-map node"
+    ids = {n["id"] for n in nodes}
+    problems = [
+        f"{n['id']}: parent {n['parent']!r} does not resolve"
+        for n in nodes
+        if n["parent"] and n["parent"] not in ids
+    ]
     return _cf_fail(problems, f"{len(nodes)} nodes resolve")
 
 
-def _cf_chk_ctx_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
-    idx = _cf_ctx_index(ctx) or {}
-    budget = idx.get("budget")
-    tokens = budget.get("tokens") if isinstance(budget, dict) else None
-    if not isinstance(tokens, int) or isinstance(tokens, bool) or tokens <= 0:
-        return "failed", "no budget.tokens declared in _index.yaml"
-    used, counted = 0, 0
-    for n in idx.get("nodes", []):
-        load = str(n.get("load") or "skeleton")
-        if load == "pinned":
-            body = _cf_read(ctx.mk / str(n["src"])) if n.get("src") else ""
-            used += math.ceil(len(str(n.get("title") or "") + " " + body) / 4)
-            counted += 1
-        elif load == "skeleton":
-            used += math.ceil(len(f"{n.get('title') or ''} {n.get('desc') or ''}") / 4)
-            counted += 1
-    if counted == 0:
-        raise _CfInfra("zero pinned or skeleton nodes to measure")
-    if used > tokens:
-        return "failed", f"pinned+skeleton ≈ {used} tokens > budget {tokens}"
-    return "passed", f"pinned+skeleton ≈ {used} tokens ≤ budget {tokens}"
-
-
 def _cf_chk_ctx_3(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
-    idx = _cf_ctx_index(ctx) or {}
-    srcs = {str(Path(str(n["src"]))) for n in idx.get("nodes", []) if n.get("src")}
-    d = ctx.mk / "context"
-    files = (
-        sorted(str(p.relative_to(ctx.mk)) for p in d.rglob("*.md"))
-        if d.is_dir()
-        else []
-    )
-    if not files:
-        raise _CfInfra("zero context/*.md files to reach")
-    orphans = [f for f in files if f not in srcs]
+    docs = sorted(str(r["id"]) for r in ctx.store.rows("docs", kind="context"))
+    if not docs:
+        raise _CfInfra("zero context docs to reach")
+    mapped = {n["doc"] for n in _cf_ctx_index(ctx)}
+    orphans = [d for d in docs if d not in mapped]
     return _cf_fail(
-        [f"unreachable: {f}" for f in orphans], f"{len(files)} context files reachable"
+        [f"unreachable: {d}" for d in orphans], f"{len(docs)} context docs reachable"
     )
 
 
@@ -963,7 +1019,7 @@ def _cf_chk_cat_6(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
         return "passed", "failover.mode is none"
     inv = _cf_inventory(ctx)
     if inv is None:
-        return "failed", "no test inventory (.meshkore/test-inventory.yaml)"
+        return "failed", "no test inventory (record test-inventory.yaml)"
     names = {str(comp["id"]), _cf_card_name(card)}
     hits = [
         t
@@ -1023,22 +1079,25 @@ def _cf_chk_view_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
         if n
     )
     outs: List[str] = []
-    vp = ctx.mk / "views.yaml"
-    if vp.exists():
-        for v in _cf_list(_cf_yaml_file(vp).get("views"), "views.yaml views"):
+    views = ctx.store.yaml("views.yaml")
+    if views is not None:
+        for v in _cf_list(views.get("views"), "views.yaml views"):
             if not isinstance(v, dict) or not v.get("out"):
                 raise _CfInfra("views.yaml: a view has no out")
             filt = v.get("filter") if isinstance(v.get("filter"), dict) else {}
             if filt.get("visibility") == "public":
                 outs.append(str(v["out"]))
-    if (ctx.mk / "public" / "conformance.json").exists():
+    if ctx.store.has("public/conformance.json"):
         outs.append(".meshkore/public/conformance.json")
     problems = []
     for o in outs:
-        p = _cf_rel(ctx, o)
-        if not p.is_file():
-            raise _CfInfra(f"public view {o!r} is not generated")
-        text = _cf_read(p)
+        rec = o[len(".meshkore/") :] if o.startswith(".meshkore/") else None
+        text = ctx.store.text(rec) if rec else None
+        if text is None:
+            p = _cf_rel(ctx, o)
+            if not p.is_file():
+                raise _CfInfra(f"public view {o!r} is not generated")
+            text = _cf_read(p)
         problems += [
             f"{o} names private {n!r}"
             for n in private
@@ -1054,7 +1113,7 @@ def _cf_chk_cri_1(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
     if cr is None:
         return (
             "failed",
-            "no criteria file (.meshkore/context/criteria.md or criteria/*.md)",
+            "no criteria document (context/criteria or context/criteria/*)",
         )
     ids = [c["id"] for c in cr["crits"]]
     problems = []
@@ -1075,7 +1134,7 @@ def _cf_chk_cri_1(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
 def _cf_chk_cri_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
     cr = _cf_criteria(ctx)
     if cr is None:
-        return "failed", "no criteria file"
+        return "failed", "no criteria document"
     if not cr["has_section"]:
         return "failed", "criteria have no Contradictions section"
     if cr["contradictions"]:
@@ -1100,7 +1159,7 @@ def _cf_chk_cri_3(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
 def _cf_chk_tst_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
     inv = _cf_inventory(ctx)
     if inv is None:
-        return "failed", "no test inventory (.meshkore/test-inventory.yaml)"
+        return "failed", "no test inventory (record test-inventory.yaml)"
     if not inv:
         raise _CfInfra("test inventory has zero entries")
     bad = [
@@ -1128,10 +1187,10 @@ def _cf_chk_tst_3(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
 
 
 def _cf_chk_tst_4(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
-    p = ctx.mk / "risk" / f"{comp['id']}.yaml"
-    if not p.exists():
-        return "failed", f"no risk inventory .meshkore/risk/{comp['id']}.yaml"
-    risks = _cf_list(_cf_yaml_file(p).get("risks"), "risks")
+    inv = ctx.store.yaml(f"risk/{comp['id']}.yaml")
+    if inv is None:
+        return "failed", f"no risk inventory (record risk/{comp['id']}.yaml)"
+    risks = _cf_list(inv.get("risks"), "risks")
     if not risks:
         return "failed", "risk inventory is empty"
     return "passed", f"{len(risks)} risk(s) inventoried"
@@ -1301,13 +1360,13 @@ def _cf_chk_adr_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
 
 
 def _cf_chk_aud_1(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
-    d = ctx.mk / "audits"
-    files = sorted(d.glob("*.yaml")) if d.is_dir() else []
+    files = [r for r in ctx.store.under("audits/", ".yaml") if r.count("/") == 1]
     problems, n = [], 0
-    for p in files:
-        a = _cf_yaml_file(p)
-        points = _cf_list(a.get("points"), f"audits/{p.name} points")
-        replies = _cf_list(a.get("replies"), f"audits/{p.name} replies")
+    for rel in files:
+        a = ctx.store.yaml(rel) or {}
+        name = rel.rsplit("/", 1)[-1]
+        points = _cf_list(a.get("points"), f"{rel} points")
+        replies = _cf_list(a.get("replies"), f"{rel} replies")
         answered = {
             str(r.get("id"))
             for r in replies
@@ -1316,7 +1375,7 @@ def _cf_chk_aud_1(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
         }
         n += len(points)
         problems += [
-            f"{p.name}: point {pt} has no A/Q/R reply row"
+            f"{name}: point {pt} has no A/Q/R reply row"
             for pt in points
             if str(pt) not in answered
         ]
@@ -1374,7 +1433,7 @@ def _cf_chk_clo_3(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
 def _cf_chk_obs_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
     flows = _cf_flows(ctx)
     if flows is None:
-        return "failed", "no flows file (.meshkore/catalog/_flows.yaml)"
+        return "failed", "no flows record (catalog/_flows.yaml)"
     if not flows:
         raise _CfInfra("zero flows")
     base = _cf_baseline(ctx, "uncaptured-flows")
@@ -1395,10 +1454,10 @@ def _cf_chk_obs_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
 
 
 def _cf_chk_rel_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
-    p = ctx.mk / "release" / f"{comp['id']}.yaml"
-    if not p.exists():
-        return "failed", f"no release policy .meshkore/release/{comp['id']}.yaml"
-    canary = _cf_yaml_file(p).get("canary")
+    policy = ctx.store.yaml(f"release/{comp['id']}.yaml")
+    if policy is None:
+        return "failed", f"no release policy (record release/{comp['id']}.yaml)"
+    canary = policy.get("canary")
     if canary is None:
         return "failed", "no canary declared"
     if not isinstance(canary, dict):
@@ -1414,7 +1473,6 @@ def _cf_chk_rel_2(ctx: _CfCtx, comp: Dict[str, Any]) -> _CfResult:
 _CF_DATA_CHECKS: Dict[str, Callable[[_CfCtx, Dict[str, Any]], _CfResult]] = {
     "R-L0-1": _cf_chk_l0_1,
     "R-CTX-1": _cf_chk_ctx_1,
-    "R-CTX-2": _cf_chk_ctx_2,
     "R-CTX-3": _cf_chk_ctx_3,
     "R-CAT-1": _cf_chk_cat_1,
     "R-CAT-2": _cf_chk_cat_2,
@@ -1589,7 +1647,7 @@ def _cf_levels(
     by_level: Dict[str, List[Dict[str, Any]]] = {lv: [] for lv in _CF_LEVELS}
     for rid, res in results.items():
         lv = _cf_level_of(ctx.rules[rid])
-        if lv:
+        if lv and res["state"] != "deprecated":  # §11.3: reported, never gating
             by_level[lv].append(res)
     l4_ok = caps is not None and "operates-service" in caps
     if not l4_ok:
@@ -1688,6 +1746,14 @@ def evaluate(
                 ctx.errors.append(f"component {cid}: unknown capability {c!r}")
         results: Dict[str, Dict[str, Any]] = {}
         for r in rules:
+            dep = r.get("deprecated")
+            if dep is not None and int(dep) <= evaluated_as:
+                results[r["id"]] = _cf_res(
+                    r["id"],
+                    "deprecated",
+                    str(r.get("deprecation_note") or f"deprecated at edition {dep}"),
+                )
+                continue
             res = dict(_cf_state(ctx, comp, r["id"]))
             res["modifiers"] = list(res["modifiers"]) + (["preview"] if preview else [])
             if r.get("kind") == "admission":

@@ -16,7 +16,7 @@ from conftest import Daemon
 # only test "handler exists", not the auth gate (auth is its own file).
 ROUTES_GET = [
     "/health",
-    "/state",
+    "/project",
     "/info",
     "/agents",
     "/storage/usage",
@@ -26,8 +26,6 @@ ROUTES_GET = [
     "/runs",
     "/quota",
     "/credentials",
-    "/log",
-    "/context",
 ]
 
 

@@ -5,10 +5,8 @@ still resolves on the combined instance -> byte-identical."""
 
 from __future__ import annotations
 
-import json
 import re
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 from runs import RunStore
 from utils import _append_timeline, _iso_now
@@ -136,89 +134,6 @@ class CrudMixin:
         self.hub.broadcast(ev)
         return 201, ev
 
-    def task_create(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        module = str(body.get("module") or "general").strip().replace("/", "")
-        title = str(body.get("title") or "").strip()
-        if not title:
-            return 400, {"error": "title required"}
-        status = str(body.get("status") or "next")
-        priority = str(body.get("priority") or "medium")
-        category = str(body.get("category") or module)
-        tags = body.get("tags") or []
-        depends_on = body.get("depends_on") or []
-        body_md = str(body.get("body") or f"# {title}\n\n_New task — fill in._\n")
-        # Pick the next id in the module.
-        tasks_dir = self.paths.modules_dir / module / "tasks"
-        tasks_dir.mkdir(parents=True, exist_ok=True)
-        # Heuristic id: T{N} where N is the highest existing + 1.
-        max_n = 0
-        for f in tasks_dir.glob("T*.md"):
-            m = re.match(r"T(\d+)", f.name)
-            if m:
-                try:
-                    max_n = max(max_n, int(m.group(1)))
-                except ValueError:
-                    pass
-        tid = f"T{max_n + 1:03d}"
-        slug = re.sub(r"[^a-z0-9-]+", "-", title.lower())[:60].strip("-")
-        fname = f"{tid}-{slug}.md" if slug else f"{tid}.md"
-        target = tasks_dir / fname
-        frontmatter = "\n".join(
-            [
-                "---",
-                f"id: {tid}",
-                f'title: "{title}"',
-                f"status: {status}",
-                f"priority: {priority}",
-                f"category: {category}",
-                f"owner: {self.identity}",
-                f"created: {_iso_now()[:10]}",
-                f"updated: {_iso_now()[:10]}",
-                f"tags: {json.dumps(tags)}",
-                f"depends_on: {json.dumps(depends_on)}",
-                "---",
-                "",
-                body_md,
-            ]
-        )
-        target.write_text(frontmatter, encoding="utf-8")
-        self.state_manager.rebuild(broadcast=True)
-        return 201, {"id": tid, "path": str(target.relative_to(self.paths.root))}
-
-    def task_transition(
-        self, tid: str, body: Dict[str, Any]
-    ) -> Tuple[int, Dict[str, Any]]:
-        to = str(body.get("to") or "").strip()
-        valid = {"backlog", "next", "in_progress", "active", "blocked", "done"}
-        if to not in valid:
-            return 400, {"error": f"to must be one of {sorted(valid)}"}
-        path = self._find_task(tid)
-        if not path:
-            return 404, {"error": f"task {tid} not found"}
-        text = path.read_text(encoding="utf-8")
-        new = re.sub(r"^status:\s*\S+\s*$", f"status: {to}", text, count=1, flags=re.M)
-        if new == text:
-            new = re.sub(
-                r"^---\s*$\n", f"---\nstatus: {to}\n", text, count=1, flags=re.M
-            )
-        path.write_text(new, encoding="utf-8")
-        self.state_manager.rebuild(broadcast=True)
-        return 200, {
-            "id": tid,
-            "from": "?",
-            "to": to,
-            "path": str(path.relative_to(self.paths.root)),
-        }
-
-    def task_cancel(self, tid: str) -> Tuple[int, Dict[str, Any]]:
-        # No active runner yet (dispatch is stubbed); this just transitions to blocked.
-        return self.task_transition(tid, {"to": "blocked"})
-
-    def _find_task(self, tid: str) -> Optional[Path]:
-        for f in self.paths.modules_dir.rglob(f"{tid}*.md"):
-            return f
-        return None
-
     def agent_create(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         aid = str(body.get("id") or "").strip()
         if not re.match(r"^[a-z][a-z0-9-]{1,40}$", aid):
@@ -233,7 +148,7 @@ class CrudMixin:
             f"# Declared via POST /agents on {_iso_now()}\n"
             f"id: {aid}\n"
             f"kind: {kind}\n"
-            f"permissions: {permissions}\n", encoding="utf-8"
+            f"permissions: {permissions}\n",
+            encoding="utf-8",
         )
-        self.state_manager.rebuild(broadcast=True)
         return 201, {"id": aid, "path": str(target.relative_to(self.paths.root))}

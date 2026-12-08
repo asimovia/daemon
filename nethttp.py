@@ -17,7 +17,7 @@ What this leaf adds on top of the shared shape:
 
 - **Scheme allow-list.** `urlopen` happily follows `file://`, `ftp://` and
   anything else registered — for a daemon that fetches its OWN NEXT BINARY
-  from a URL that comes partly from `cluster.yaml`, that is the wrong
+  from a URL that comes partly from the cluster config, that is the wrong
   default. Only http/https here.
 - **A read ceiling.** `r.read()` with no argument is unbounded; a hostile
   or broken origin could stream until the daemon OOMs. `max_bytes` caps it.

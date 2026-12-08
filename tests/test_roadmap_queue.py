@@ -15,20 +15,31 @@ things have to hold or the pass drifts:
 
 from __future__ import annotations
 
+import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conftest import STANDARD_TOOL, store_call  # noqa: E402
 from prompts import BriefingPipeline  # noqa: E402
 from roadmapqueue import RoadmapQueueMixin, RoadmapQueueStore  # noqa: E402
+from storesvc import store_init  # noqa: E402
+
+pytestmark = pytest.mark.skipif(
+    not STANDARD_TOOL.is_file(), reason="standard tool not checked out"
+)
 
 
 class _Paths:
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.runtime = root / ".runtime"
+        self.meshkore = root / ".meshkore"
+        self.runtime = self.meshkore / ".runtime"
         self.runtime.mkdir(parents=True, exist_ok=True)
 
 
@@ -40,19 +51,40 @@ class _Hub:
         self.events.append(ev)
 
 
-class _StateManager:
-    def __init__(self, snap: Dict[str, Any]) -> None:
-        self._snap = snap
-
-    def state(self) -> Dict[str, Any]:
-        return self._snap
+def _store(root: Path, snap: Dict[str, Any]) -> None:
+    """The roadmap in project.db, written through the project tool."""
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    store_init(root, "queue")
+    for i in snap["initiatives"]:
+        store_call(
+            root,
+            "new",
+            "initiatives",
+            f"id={i['id']}",
+            f"title={i['title']}",
+            f"status={i['status']}",
+        )
+    for t in snap["roadmap"]["tasks"]:
+        store_call(
+            root,
+            "new",
+            "tasks",
+            f"id={t['id']}",
+            f"title={t['title']}",
+            f"status={t['status']}",
+            "module=general",
+            f"initiative={t['initiative']}",
+            f"depends_on={json.dumps(t['depends_on'])}",
+        )
 
 
 class _Daemon(RoadmapQueueMixin):
     def __init__(self, root: Path, snap: Dict[str, Any]) -> None:
+        _store(root, snap)
         self.paths = _Paths(root)
         self.hub = _Hub()
-        self.state_manager = _StateManager(snap)
 
 
 def _task(tid: str, init: str, status: str, deps: List[str] | None = None):

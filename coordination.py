@@ -240,7 +240,7 @@ class CoordinationMixin:
             # Invariant 4: wave cap. The architect prompt promises
             # "max 3 parallel"; enforce it here so a runaway loop or a
             # confused turn can't spawn 7 workers and 5x the quota burn.
-            # Cap is configurable via cluster.yaml.architect.wave_cap;
+            # Cap is configurable via `architect.wave_cap` (cluster config);
             # default 3 (matches the prompt). Per-parent_conv so two
             # operators on the same cluster (different architect convs)
             # each get their own wave budget.
@@ -267,7 +267,7 @@ class CoordinationMixin:
                             f"subagent(s) in flight (cap={cap}). Wait for a "
                             f"slot to free up via [architect-wake] before "
                             f"dispatching the next task. Operator can raise "
-                            f"the cap via `cluster.yaml.architect.wave_cap` "
+                            f"the cap via `architect.wave_cap` (cluster config) "
                             f"(higher = faster, more quota burn + more "
                             f"chance of git-race)."
                         ),
@@ -489,7 +489,7 @@ class CoordinationMixin:
                 "max_depth": max_depth,
                 "hint": (
                     f"this brief would sit at depth {len(chain)} and the cluster's "
-                    f"limit is {max_depth} (`cluster.yaml#delegation.max_depth`). "
+                    f"limit is {max_depth} (cluster config `delegation.max_depth`). "
                     "Do it yourself or report `partial`."
                 ),
             }
@@ -502,7 +502,7 @@ class CoordinationMixin:
                 "wave_cap": cap,
                 "hint": (
                     f"you already have briefs open with {len(held)} member(s) and the "
-                    f"cap is {cap} (`cluster.yaml#architect.wave_cap`). End your turn, "
+                    f"cap is {cap} (cluster config `architect.wave_cap`). End your turn, "
                     "read the reports, then hand over the next one."
                 ),
             }
@@ -843,7 +843,7 @@ class CoordinationMixin:
 
         Cycle: `conv` may not be its own parent, nor any ancestor of the
         parent (a→b→a). Depth: the child's depth (parent + 1) may not exceed
-        `cluster.yaml#delegation.max_depth` (default 3). Fan-out: a parent
+        cluster config `delegation.max_depth` (default 3). Fan-out: a parent
         may not have more live children than `architect.wave_cap` — the same
         cap the roadmap-architect's waves already obey, now for every conv.
 
@@ -881,7 +881,7 @@ class CoordinationMixin:
                 "max_depth": max_depth,
                 "hint": (
                     f"`{parent_conv}` sits at depth {depth - 1}; the tree is "
-                    f"capped at {max_depth} (cluster.yaml#delegation.max_depth). "
+                    f"capped at {max_depth} (cluster config `delegation.max_depth`). "
                     "Do the work yourself and ⟦report⟧ to your parent."
                 ),
             }
@@ -905,13 +905,13 @@ class CoordinationMixin:
                         f"child(ren) (cap={cap}). End your turn; each child "
                         "wakes you with its ⟦report⟧ when it finishes, then "
                         "delegate the next one. Operator can raise "
-                        "`cluster.yaml.architect.wave_cap`."
+                        "`architect.wave_cap` (cluster config)."
                     ),
                 }
         return None
 
     def _delegation_max_depth(self) -> int:
-        """HD-1 — `cluster.yaml#delegation.max_depth`, default 3, clamped
+        """HD-1 — `delegation.max_depth` (cluster config), default 3, clamped
         1..8. Depth 0 is the operator's root; 3 allows
         root → developer → deployer → tester without leaving room for
         a runaway chain."""
@@ -925,7 +925,7 @@ class CoordinationMixin:
 
     def _wave_cap(self) -> int:
         """Return the per-architect parallel-worker cap. Read from
-        cluster.yaml.architect.wave_cap; default 3 (matches the
+        `architect.wave_cap` (cluster config); default 3 (matches the
         roadmap-architect prompt's stated bound). Operator can widen
         for throughput or narrow for cost."""
         try:

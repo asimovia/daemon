@@ -129,17 +129,17 @@ class StorageReport:
     file count so the cockpit can render a storage panel. Cached for
     `CACHE_TTL_SECS` to avoid re-walking large trees on every poll.
 
-    Buckets reported:
-        log, snapshots, uploads, queues, timeline, agents, modules,
-        docs, roadmap, .runtime, credentials.
+    Buckets reported: the project store (project.db, journal.db, assets),
+    its derived and live databases (cache.db, runtime.db), artifacts, and
+    the daemon's own runtime (snapshots, uploads, queues, timeline, agents,
+    .runtime, credentials).
 
-    Each entry: `{path, bytes, files, exists, retention_days?}`.
-    Unknown / empty subtrees report `bytes:0, files:0, exists:false`
+    Each entry: `{name, bytes, files, exists, retention_days?}`.
+    Missing files / subtrees report `bytes:0, files:0, exists:false`
     so the cockpit can render a stable row regardless of state.
 
-    Initiative tracked in `.meshkore/log/<today>.md`. Standard v22+
-    documents the endpoint as the canonical surface for operator-side
-    capacity reporting."""
+    Standard v22+ documents the endpoint as the canonical surface for
+    operator-side capacity reporting."""
 
     CACHE_TTL_SECS = 30.0  # py-1.16.1 (D-STOREREPORT-01) — was 5s; a
     # full-tree walk every 5s on a polling cockpit was wasteful. Storage
@@ -148,15 +148,17 @@ class StorageReport:
     # Each entry: (logical-name, attribute on Paths). The order is the
     # order the cockpit will render them in.
     _BUCKETS: List[Tuple[str, str]] = [
-        ("log", "log_dir"),
+        ("project.db", "project_db"),
+        ("journal.db", "journal_db"),
+        ("assets", "assets_dir"),
+        ("cache.db", "cache_db"),
+        ("runtime.db", "runtime_db"),
+        ("artifacts", "artifacts_dir"),
         ("snapshots", "snapshots_dir"),
         ("uploads", "uploads_dir"),
         ("queues", "queues_dir"),
         ("timeline", "timeline_dir"),
         ("agents", "agents_dir"),
-        ("modules", "modules_dir"),
-        ("docs", "docs_dir"),
-        ("roadmap", "roadmap_dir"),
         (".runtime", "runtime"),
         ("credentials", "credentials"),
     ]
@@ -169,8 +171,8 @@ class StorageReport:
         self._cache: Dict[str, Any] = {}
 
     def _retention_for(self, bucket: str) -> Optional[int]:
-        """Pull the retention policy (in days) for a bucket from
-        cluster.yaml, when one applies. Returns None when the bucket
+        """Pull the retention policy (in days) for a bucket from the
+        cluster config, when one applies. Returns None when the bucket
         has no retention semantics."""
         try:
             data = self.cluster.data if isinstance(self.cluster.data, dict) else {}
@@ -192,9 +194,15 @@ class StorageReport:
             return 7 if bucket == "snapshots" else 30
 
     def _walk_dir(self, root: Path) -> Tuple[int, int]:
-        """Return (total_bytes, file_count) for everything under `root`.
-        Missing directory returns (0, 0); permission errors are absorbed
-        so one unreadable subtree doesn't poison the whole report."""
+        """Return (total_bytes, file_count) for `root` — a file, or
+        everything under a directory. Missing returns (0, 0); permission
+        errors are absorbed so one unreadable subtree doesn't poison the
+        whole report."""
+        if root.is_file():
+            try:
+                return root.stat().st_size, 1
+            except OSError:
+                return 0, 0
         if not root.exists() or not root.is_dir():
             return 0, 0
         # py-1.16.1 (D-STOREREPORT-01) — os.scandir recursion instead of

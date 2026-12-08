@@ -40,7 +40,7 @@ def _sigusr1_available() -> bool:
 
 class QueryMixin:
     def health(self) -> Dict[str, Any]:
-        # py-1.2.0 — Surface the cluster.yaml.daemon block (or its
+        # py-1.2.0 — Surface the cluster config's `daemon` block (or its
         # defaults) so the cockpit knows whether to fire the silent
         # auto-update flow on a version mismatch.
         cfg = {}
@@ -122,7 +122,7 @@ class QueryMixin:
                 else None
             ),
             # py-1.10.21 — Debug stream advertisement. `enabled` is the
-            # operator-controlled flag (`cluster.yaml.debug.enabled`,
+            # operator-controlled flag (cluster config `debug.enabled`,
             # default true). Cockpit's debug-transport gates its POST
             # /debug/log buffer on this — when disabled it drains
             # silently instead of round-tripping.
@@ -146,15 +146,13 @@ class QueryMixin:
 
     # ── py-1.11.0: chat-state-rearchitecture. Canonical conv list +
     # paginated message reads + consolidated boot snapshot. The
-    # daemon-authoritative chat surface — replaces the deleted
-    # /state.timeline.recent_events + /health.chat_active_convs +
-    # /health.chat_activity legacy channels.
+    # daemon-authoritative chat surface.
     # ────────────────────────────────────────────────────────────────
 
     # LAL3 (py-1.13.0) — anchor protocol side-effects. The parser in
     # LAL2 (ChatRunner._resolve_anchor_head + _strip_anchor_progress)
     # extracts the marker and calls these handlers. THIS is the
-    # closing of v23's loop — files get created, conv_meta gets
+    # closing of v23's loop — store rows get created, conv_meta gets
     # written, the cockpit gets WS events.
 
     _INIT_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
@@ -200,9 +198,6 @@ class QueryMixin:
     def _features(self) -> List[str]:
         feats = [
             "health",
-            "state",
-            "state.subset",  # U-DAEMON-02
-            "reload",
             # D-TLS-01 — only when the bundled cert actually loaded.
             *(["tls.loopback"] if self.tls_enabled else []),
             # D-TLS-02 — challenge-response auth for MITM defence.
@@ -210,12 +205,7 @@ class QueryMixin:
             "agents",
             "agents.create",  # U-DAEMON-02 + 03
             "events",  # WS hub + chat.* + task.* + tool.*
-            "files.docs",
-            "files.modules",
-            "files.tasks",  # U-DAEMON-02
-            "files.log",  # py-1.9.0 — narrative day-logs for Diary tab
             "initiative.activity",  # py-1.9.3 — per-initiative git commits + files
-            "initiative.walls.v1",  # py-1.20.0 — GET /initiative/walls + POST /initiative/reorder
             "runs.v1",  # py-1.10.0 — story-run coordinator
             "runs.cancel",  # POST /runs/<id>/cancel
             "runs.advance",  # POST /runs/<id>/advance
@@ -229,8 +219,6 @@ class QueryMixin:
             "agents.roadmap-author.v1",  # py-1.10.13 — custom agent auto-triggers roadmap-author playbook (meshkore.com/reference/prompts/roadmap-author/v1/) on empty clusters
             "cluster.credentials.crud.v1",  # py-1.11.3 — GET/PUT/POST/DELETE /credentials/<name>; cockpit Config block reads/writes single-file secrets at .meshkore/credentials/ (chmod 600, protected names: portal-token)
             "agents.briefing-https.v1",  # py-1.10.14 — agent briefings emit https://daemon.meshkore.com:<port> URLs when TLS bundle present (architect no longer aborts on TLS RST against plain http://localhost)
-            "roadmap.linked-list.v1",  # py-1.10.15 — state.initiatives[] ordered by linked-list walk + bucket sort (empty-at-bottom, done at end)
-            "roadmap.auto-archive.v1",  # py-1.10.15 — initiatives with all-done child tasks get status/completed_at/commit_sha written by the daemon on every /state build
             "agents.architect-wake.v1",  # py-1.10.16 — subagent's chat.assistant.final triggers an automatic [architect-wake] dispatch to the parent_conv recorded in conv_meta; replaces architect-side polling
             "debug.stream.v1",  # py-1.10.17 — structured JSONL at .meshkore/.runtime/debug.jsonl, GET /debug/tail + POST /debug/log, 30-min rolling retention. Replaces ad-hoc screenshots as the cross-component observability channel.
             "rate-limit.auto-pause.v1",  # py-1.10.26 — subagent finals classified as rate-limited auto-pause their agent_type for 30 min; chat_dispatch returns 503 during cooldown; manual POST /agent-types/<t>/{pause,unpause} for operator override; /health.paused_agent_types advertises state.
@@ -252,7 +240,7 @@ class QueryMixin:
             *(
                 ["diagnostics.sigusr1.v1"] if _sigusr1_available() else []
             ),  # py-1.12.24 — `kill -USR1 <pid>` dumps every thread's stack to .meshkore/.runtime/threads.log via faulthandler.register. Designed for live diagnosis of lock-contention bugs like the 2026-06-10 globex hang.
-            "http.bounded-pool.v1",  # py-1.12.24 — ThreadingHTTPServer replaced with PoolHTTPServer (ThreadPoolExecutor with bounded max_workers; default 64, configurable via cluster.yaml.daemon.http.max_workers). Caps OS thread count regardless of request rate.
+            "http.bounded-pool.v1",  # py-1.12.24 — ThreadingHTTPServer replaced with PoolHTTPServer (ThreadPoolExecutor with bounded max_workers; default 64, configurable via `daemon.http.max_workers` (cluster config)). Caps OS thread count regardless of request rate.
             "daemon.modular.layer-1.v1",  # py-1.12.25 DM3 — Paths + storage classes extracted to daemon/paths.py + daemon/storage.py. Bundler concatenates in dep order. Cockpit may use this feature to gate "view source layout" affordances in the future.
             "daemon.modular.layer-2.v1",  # py-1.12.26 DM4 — Hub + WSClient + HEARTBEAT_SEC extracted to daemon/hub.py. ws.broadcast contract unchanged; cockpit + tests unaffected.
             "daemon.modular.layer-3.v1",  # py-1.12.27 DM5 — ChatSessions + ChatSessionReaper extracted to daemon/chat.py. Lock invariant doc'd. ChatRunner deferred to a later task.
@@ -262,20 +250,15 @@ class QueryMixin:
             "anchor.v1",  # py-1.12.31 LAL1 — agent briefing teaches the ⟦anchor⟧ first-line marker protocol (4 shapes + ⟦anchor-progress⟧). Daemon-side parser + side-effects in LAL2/LAL3. Cockpit gates UI loaders behind this flag.
             "anchor.strip.v1",  # py-1.12.32 LAL2 — ChatRunner buffers + parses the head, strips the marker line from chat.assistant.delta broadcasts, calls _handle_anchor stubs. LAL3 makes the stubs do real file creation + conv_meta + WS events.
             "anchor.handler.v1",  # py-1.13.0 LAL3 — _handle_anchor resolves existing or new init/task, persists to conv_meta, broadcasts conv.anchored.
-            "anchor.auto-create.v1",  # py-1.13.0 LAL3 — `new_i` / `new_t` payloads atomically create initiative + task .md files with frontmatter contract enforced.
-            "anchor.progress.v1",  # py-1.13.0 LAL3 — `⟦anchor-progress⟧ {"t":...,"status":"done"}` writes status to the task .md and broadcasts conv.task_completed.
+            "anchor.auto-create.v1",  # py-1.13.0 LAL3 — `new_i` / `new_t` payloads create the initiative + task in the project store.
+            "anchor.progress.v1",  # py-1.13.0 LAL3 — `⟦anchor-progress⟧ {"t":...,"status":"done"}` sets the task status in the store and broadcasts conv.task_completed.
             "daemon.snapshot.turn_state.v1",  # py-1.13.1 SRL2 — `/chat/snapshot` carries `current_turn` (started_at + stream_id + partial_text + counters) + `queue` for live convs so the cockpit can rehydrate mid-turn UI after a browser refresh.
-            "context.tree.v1",  # py-1.14.1 — Standard v14 §3.5 project context tree. GET /context returns the `.meshkore/context/` folder/file tree (per-file title/updated/status + word count + over_cap flag) with tree-level total_words/token_estimate/budget_tokens/over_budget/warnings; GET /context/<path> serves a single file body. Powers the cockpit's Context tab (ContextPanel.tsx, daemon-client.contextTree/contextFile). Fixes the 404 the cockpit logged on every Context-tab open prior to this version.
-            "knowledge.tree.v1",  # knowledge-tree-unified KT4 — the unified knowledge tree. GET /knowledge returns the manifest-driven concept tree (overlay over context/+docs/+modules/ defined in context/_index.yaml; per-node load=pinned|skeleton|on-demand + spawn_tokens/skeleton_tokens/pinned_tokens budget). GET /knowledge/<id> serves a single node's processed body. Powers the cockpit Knowledge viewer + the skeleton-loaded agent onboarding (KT5).
+            "project.store.v1",  # §46 — the daemon loads the project's own pinned tool (.meshkore/tool/meshkore.py) and serves it: GET /project, /project/{base,show,search,query,ready,agents,history,hint}; POST /project {argv}. Keeps the live state of the members it runs. WS `project.changed` on any write to the store.
             "standard.drift.v1",  # py-1.14.8 — detect+surface standard-version drift. /health.standard = {version, latest, drift}; WS `standard.drift` {local, latest} on the transition into drift. Detect-only: never auto-bumps STANDARD_VERSION nor applies structural migrations (§11 stays LLM/operator).
-            "agent_instructions.render.v1",  # py-1.14.7 ADI-01 — Standard §17 render loop. AgentInstructionsRenderer (render.py) boot-syncs + 3s-mtime-watches `.meshkore/public/AGENT_INSTRUCTIONS.md` → CLAUDE.md/AGENTS.md/GEMINI.md (+ .cursor/rules/meshkore.mdc + .clinerules when STANDARD_VERSION≥19), and refreshes the MESHKORE_PREAMBLE block from meshkore.com/standard/agent-instructions.md on the VersionWatcher tick (OPERATOR_CONTENT preserved). WS: agent_instructions.rendered / .preamble_refreshed. Closes the gap where the per-CLI files drifted because nothing re-rendered them.
+            "agent_instructions.render.v1",  # Standard §17/§46 — AgentInstructionsRenderer (render.py) runs the project tool's `render` at boot and whenever the `preamble` / `operator_block` config rows change, and refreshes `preamble` from the standard on the VersionWatcher tick. WS: agent_instructions.rendered / .preamble_refreshed.
             "credentials",  # U-DAEMON-02 (list-only)
             "info",
             "shutdown",
-            # U-DAEMON-04 task lifecycle (dispatch is stubbed, marked separately)
-            "tasks.create",
-            "tasks.transition",
-            "tasks.cancel",
             # U-DAEMON-05 + 06 chat coordinator
             "chat",
             "chat.cancel",
@@ -296,7 +279,7 @@ class QueryMixin:
             # /snapshots/<bucket> the manifest, GET
             # /snapshots/<bucket>/files/<repo-rel-path> a raw body, DELETE
             # /snapshots/<bucket> removes one. All portal-gated (§20
-            # scope_exclusions). Config: cluster.yaml snapshots.{enabled,
+            # scope_exclusions). Config: cluster config snapshots.{enabled,
             # retention_days}. WS: snapshot.created / snapshot.removed.
             # This flag matters: §20 has been MANDATED since standard v19 and
             # every project's CLAUDE.md instructs agents to POST here before
@@ -394,7 +377,7 @@ class QueryMixin:
         cross-origin anyway. Residual: on a SHARED multi-user host a
         non-browser process forging Origin could read it (same trust level as
         the mode-600 token file on a single-user box) — opt out with
-        cluster.yaml `daemon.local_token_auto: false`. A future cloud daemon
+        cluster config `daemon.local_token_auto: false`. A future cloud daemon
         (different origin) never matches, so the explicit token flow still
         applies there.
 
@@ -456,26 +439,6 @@ class QueryMixin:
                 }
             )
         return out
-
-    # ── Standard v14 §3.5 — project context tree ─────────────────────
-    #
-    # Per-file word caps from the brevity contract (§3.5 "Folder
-    # layout"). A file over its cap is flagged `over_cap` so the
-    # cockpit can paint a warning marker; the tree-level budget is the
-    # 3000-word / 4500-token total.
-    CONTEXT_WORD_CAPS: Dict[str, int] = {
-        "overview.md": 200,
-        "product.md": 200,
-        "stack.md": 200,
-        "architecture.md": 250,
-        "constraints.md": 250,
-        "glossary.md": 250,
-    }
-    # Files inside decisions/ and criteria/ each cap at 100 words
-    # (README.md is an index — exempt from the per-entry cap).
-    CONTEXT_FOLDER_ENTRY_CAP = 100
-    CONTEXT_BUDGET_WORDS = 3000
-    CONTEXT_BUDGET_TOKENS = 4500
 
     # py-1.11.3 — Single-credential CRUD helpers. All return (code, body)
     # tuples consumed by do_GET/do_PUT/do_DELETE. Auth handled by the

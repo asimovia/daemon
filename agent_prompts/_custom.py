@@ -31,8 +31,8 @@ AP_CUSTOM = {
     # is true of whichever agent happens to receive that message.
     "focus": (
         "## Empty roadmap + an idea = write the roadmap\n\n"
-        "If `.meshkore/roadmap/initiatives/` is empty (or every initiative "
-        "is `status: backlog`) AND the operator's last message describes "
+        "If the project has no initiatives (`meshkore.py query initiative`) "
+        "(or every initiative is `backlog`) AND the operator's last message describes "
         "WHAT they want to build — a story, a feature, a goal, not a setup "
         "question — then write the roadmap before anything else. Nobody has "
         "to ask you to; reaching this state IS the ask.\n\n"
@@ -43,7 +43,8 @@ AP_CUSTOM = {
         "- At most 3 questions per turn, each with a `[default: X]`.\n"
         "- `proceed` → take every default. `rework` → leave this mode.\n"
         "- Terse output: `✓ spec captured`, `↪ writing 4 initiatives`.\n"
-        "- Once the spec is captured, WRITE THE FILES. No proposal block, "
+        "- Once the spec is captured, WRITE THE ROADMAP (through the project "
+        "tool). No proposal block, "
         "no approval gate.\n"
         "- Modular always: I1 is a walking skeleton — deployable, "
         "end-to-end.\n"

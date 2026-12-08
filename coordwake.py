@@ -1,16 +1,14 @@
-"""coordwake.py — extracted from coordination.py (daemon-architecture-v2 Phase 3d).
-
-WakeMixin: methods moved VERBATIM out of CoordinationMixin; Daemon inherits both so
-every self.* resolves on the combined instance -> byte-identical."""
+"""coordwake.py — WakeMixin: waking the parent when a child turn ends, and
+the dependency gate on dispatch (task `depends_on`, read from the store)."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fsatomic import atomic_write_json
 from prompts import _agent_type_from_conv_slug, _agent_type_normalised
-from utils import _append_timeline, _debug_emit, _iso_now, _log, parse_frontmatter
+from storesvc import store_get, store_rows
+from utils import _append_timeline, _debug_emit, _iso_now, _log
 
 
 class WakeMixin:
@@ -19,59 +17,25 @@ class WakeMixin:
         task_id: Optional[str],
         initiative_id: Optional[str],
     ) -> List[str]:
-        """Read the target task's frontmatter and return the subset of
-        `depends_on:` references whose current status is NOT `done`.
-        Empty list = green light. Returns [] silently on any IO error
-        (we don't want a missing file or a bad parse to deadlock the
-        architect — the dispatch proceeds and the subagent will hit
-        the real problem with a clearer error)."""
+        """The subset of the task's `depends_on` whose status is NOT `done`.
+        Empty list = green light. Returns [] silently on any store error
+        (a bad read must not deadlock the architect — the dispatch proceeds
+        and the subagent will hit the real problem with a clearer error)."""
         if not task_id or not initiative_id:
             return []
         try:
-            # Locate the task .md file under .meshkore/roadmap/initiatives/<init>/<task>.md
-            # OR the legacy flat layout. Honour either.
-            candidates = [
-                self.paths.roadmap_dir
-                / "initiatives"
-                / initiative_id
-                / f"{task_id}.md",
-                self.paths.roadmap_dir / "tasks" / f"{task_id}.md",
+            task = store_get(self.paths.root, task_id)
+            if not task or task.get("table") != "tasks":
+                return []
+            deps = [
+                str(d).strip() for d in task.get("depends_on") or [] if str(d).strip()
             ]
-            task_path: Optional[Path] = None
-            for c in candidates:
-                if c.exists():
-                    task_path = c
-                    break
-            if task_path is None:
-                return []
-            raw = task_path.read_text(errors="replace", encoding="utf-8")
-            front = parse_frontmatter(raw)
-            deps_raw = front.get("depends_on") if isinstance(front, dict) else None
-            if not deps_raw:
-                return []
-            # Accept either a YAML list or a comma-separated string.
-            if isinstance(deps_raw, str):
-                deps = [s.strip() for s in deps_raw.split(",") if s.strip()]
-            elif isinstance(deps_raw, list):
-                deps = [str(s).strip() for s in deps_raw if str(s).strip()]
-            else:
-                return []
             if not deps:
                 return []
-            # Read current statuses from the state cache. Build a quick
-            # task_id → status map; default to "unknown" (treated as
-            # not-done, conservative).
-            state = self.state_manager.state()
-            status_by_id: Dict[str, str] = {}
-            for t in (state.get("roadmap") or {}).get("tasks") or []:
-                tid = t.get("id")
-                if tid:
-                    status_by_id[str(tid)] = str(t.get("status") or "unknown")
-            missing: List[str] = []
-            for dep in deps:
-                if status_by_id.get(dep, "unknown") != "done":
-                    missing.append(dep)
-            return missing
+            done = {
+                r["id"] for r in store_rows(self.paths.root, "tasks", status="done")
+            }
+            return [d for d in deps if d not in done]
         except Exception as e:
             _log(f"_unfinished_dependencies({task_id}) raised: {e}")
             return []

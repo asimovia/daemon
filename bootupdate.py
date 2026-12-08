@@ -17,7 +17,8 @@ from constants import DAEMON_VERSION, RELEASE_PUBKEY_HEX
 from crypto_ed25519 import ed25519_verify
 from nethttp import FetchError, fetch_bytes
 from paths import Paths
-from utils import _iso_now, _log, parse_simple_yaml
+from storesvc import cluster_config
+from utils import _iso_now, _log
 
 _BOOT_PROBE_THROTTLE_SECS = 60  # don't hit the CDN more than 1×/min
 
@@ -88,7 +89,7 @@ def _is_remote_newer(local: str, remote: str) -> bool:
 
 
 def _boot_self_update_if_needed(paths: Paths, args: Dict[str, Any]) -> None:
-    """Probe `cluster.yaml.daemon.auto_update_source` at boot and replace
+    """Probe `daemon.auto_update_source` (cluster config) at boot and replace
     ourselves before the listener opens if the CDN serves a newer
     `DAEMON_VERSION`. py-1.10.22, hardened py-1.10.23. Initiative
     `daemon-boot-self-update`.
@@ -112,8 +113,8 @@ def _boot_self_update_if_needed(paths: Paths, args: Dict[str, Any]) -> None:
         cert. Falls back gracefully if either file 404s.
 
     Opt-outs (unchanged):
-      • `cluster.yaml.daemon.auto_update: false`         — no auto-update at all.
-      • `cluster.yaml.daemon.auto_update_on_boot: false` — only the boot probe is skipped (HTTP /self-update still works).
+      • cluster config `daemon.auto_update: false`         — no auto-update at all.
+      • cluster config `daemon.auto_update_on_boot: false` — only the boot probe is skipped (HTTP /self-update still works).
       • env `MESHKORE_DAEMON_NO_BOOT_UPDATE=1`           — operator/script override.
       • env `MESHKORE_DAEMON_FORCE_BOOT_UPDATE=1`        — bypass the throttle (operator just published a fix and wants every restart to pick it up).
       • env `MESHKORE_DAEMON_SELF_UPDATED=1`             — set by the re-exec'd child to prevent infinite update loops.
@@ -126,23 +127,21 @@ def _boot_self_update_if_needed(paths: Paths, args: Dict[str, Any]) -> None:
         _log(f"boot self-update: re-exec confirmed, now running {DAEMON_VERSION}")
         _boot_update_stamp(paths, outcome="re-exec-confirmed")
         return
-    # Tolerant YAML — we don't need a full Cluster object yet.
+    # The cluster config's `daemon` block — no Cluster object needed yet.
     cfg: Dict[str, Any] = {}
     try:
-        if paths.cluster_yaml.exists():
-            # GH1-WINBOOT (meshkore/daemon#1): explicit UTF-8 (cp1252 locale).
-            cfg = parse_simple_yaml(paths.cluster_yaml.read_text(encoding="utf-8"))
-    except Exception:
+        cfg = cluster_config(paths.root)
+    except Exception:  # noqa: BLE001 — an unreadable config must not block boot
         cfg = {}
     d_block = cfg.get("daemon") if isinstance(cfg, dict) else None
     if not isinstance(d_block, dict):
         d_block = {}
     if d_block.get("auto_update") is False:
-        _log("boot self-update: skipped (cluster.yaml.daemon.auto_update=false)")
+        _log("boot self-update: skipped (cluster config daemon.auto_update=false)")
         return
     if d_block.get("auto_update_on_boot") is False:
         _log(
-            "boot self-update: skipped (cluster.yaml.daemon.auto_update_on_boot=false)"
+            "boot self-update: skipped (cluster config daemon.auto_update_on_boot=false)"
         )
         return
     # Throttle check — protects the CDN from a crash-restart loop.

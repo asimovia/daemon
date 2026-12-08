@@ -71,15 +71,13 @@ class ProjectRegistry:
                 root = self._roots.get(pid)
                 if root is None:
                     return None
-                # Build inside the lock: ProjectContext.__init__ only reads the
-                # FS (cluster.yaml etc.) and starts NO threads — cheap + safe
-                # to hold.
+                # Build inside the lock: ProjectContext.__init__ reads the
+                # cluster config and starts its watchers — cheap + safe to hold.
                 _log(f"registry: building context for project {pid!r} at {root}")
                 ctx = ProjectContext(
                     Paths(root),
                     hub=self._hub,
                     identity=self._identity,
-                    daemon=self._daemon,
                 )
                 self._ctxs[pid] = ctx
                 built = True
@@ -102,6 +100,7 @@ class ProjectRegistry:
         force-build every registered project on startup)."""
         try:
             self._daemon._team_backfill_for(project_id)
+            self._daemon._team_watch_engines(project_id)
         except Exception as e:  # noqa: BLE001 — never fail a project resolve
             _log(f"registry: post-build hook for {project_id!r} failed: {e}")
 
@@ -112,7 +111,6 @@ class ProjectRegistry:
             Paths(root),
             hub=self._hub,
             identity=self._identity,
-            daemon=self._daemon,
         )
         pid = ctx.cluster.id
         with self._lock:

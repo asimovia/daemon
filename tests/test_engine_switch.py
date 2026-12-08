@@ -154,19 +154,16 @@ def test_first_turn_on_a_new_client_gets_the_full_briefing(tmp_path: Path) -> No
             identity="me",
             conv="c1",
             user_text="go",
-            member_body="You are A01.",
             **kw,
         )
 
     plain = brief()
     assert plain.is_first_turn is False
     assert plain._section_engine_switch() == ""
-    assert plain._section_member() == ""
 
     switched = brief(engine_switched="claude-code")
     assert switched.is_first_turn is True
     assert "`claude-code`" in switched._section_engine_switch()
-    assert "You are A01." in switched._section_member()
 
 
 def test_a_stale_member_id_from_an_old_tab_heals_to_the_conv_binding(

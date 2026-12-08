@@ -107,13 +107,6 @@ class ConvMetaMixin:
         p = str(meta.get("provider") or "").strip().lower()
         return p or None
 
-    def _conv_meta_get_member_rev(self, conv: str) -> Optional[str]:
-        """TMR3 — the member-profile revision this conv was last briefed
-        with (see `_conv_meta_set`). None when never recorded."""
-        meta = self._conv_meta_load().get(conv) or {}
-        r = str(meta.get("member_rev") or "").strip()
-        return r or None
-
     def _conv_meta_bookkeeping(self, conv: str, **fields: Any) -> None:
         """ES-1 — write daemon-private keys of a conv's sidecar (`engine_pin`,
         `engine_seen`): set a value, or delete the key for None. No
@@ -138,8 +131,7 @@ class ConvMetaMixin:
 
     def _conv_meta_get_engine_pin(self, conv: str) -> Optional[Tuple[str, str]]:
         """ES-1 — `(client, provider)` the operator chose for THIS conv from
-        the chat header, or None. It beats the member card until the card's
-        engine is saved again (`_team_sync_bound_convs` drops it)."""
+        the chat header, or None. It beats the member card's engine."""
         pin = (self._conv_meta_load().get(conv) or {}).get("engine_pin")
         if not isinstance(pin, dict) or not str(pin.get("client") or "").strip():
             return None
@@ -223,7 +215,6 @@ class ConvMetaMixin:
         member: Optional[str] = None,
         depth: Optional[int] = None,
         report: Optional[Dict[str, Any]] = None,
-        member_rev: Optional[str] = None,
     ) -> None:
         try:
             # py-1.16.0 (D-STORE-RETENTION-01) — drop the read cache so the
@@ -312,18 +303,6 @@ class ConvMetaMixin:
             # coordination._dispatch_mutex_check read it back.
             if depth is not None:
                 entry["depth"] = int(depth)
-            # TMR3 — the revision of the member profile this conv was last
-            # briefed with. The init prompt is injected once, on turn 1, so
-            # an operator editing a member's standing instructions used to
-            # have no way to reach the sessions already running under it.
-            # chatspawn compares the member file's current revision with
-            # this and re-injects when they differ.
-            if member_rev is not None:
-                r_norm = str(member_rev).strip()
-                if r_norm:
-                    entry["member_rev"] = r_norm
-                elif "member_rev" in entry:
-                    del entry["member_rev"]
             # HD-2 — the child's last `⟦report⟧` block, verbatim. Overwritten
             # per turn; the parent wake quotes it and the cockpit can show it.
             if report is not None:
@@ -334,7 +313,7 @@ class ConvMetaMixin:
             atomic_write_json(p, all_meta, sort_keys=True)
             # py-1.11.0 — Broadcast conv.created (first-time) or
             # conv.meta_updated (subsequent) so cockpits update the rail
-            # WITHOUT waiting for a state.rebuilt + refetch. The hub may
+            # without a refetch. The hub may
             # not be wired yet during boot — guard with hasattr.
             if getattr(self, "hub", None) is not None:
                 try:

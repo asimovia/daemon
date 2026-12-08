@@ -1,10 +1,12 @@
-"""`meshkore conform` (daemon/conform.py) — the v40 reference evaluator.
+"""`meshkore conform` (daemon/conform.py) — the reference evaluator (§29).
 
 Two halves:
 
 * The evaluator's own conformance suite (§29.2): every rule in
   ``standard.json#method.rules`` has ``conform_fixtures/<RULE>/{pass,fail,na,
-  infra}.json``, each materialised into a tmp tree and classified exactly.
+  infra}.json``, each materialised into a tmp project (an edition-42 file
+  tree imported with the project tool's ``migrate --apply``) and classified
+  exactly.
 * Semantics the fixtures can't express one rule at a time: strict levels,
   pinned edition, admission verdicts, unknown capabilities, exceptions, the
   public projection, and the data-only guarantee (no subprocess, no socket).
@@ -15,6 +17,7 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+import importlib.util
 import json
 import socket
 import subprocess
@@ -39,6 +42,7 @@ if not STANDARD_JSON.is_file():  # the daemon repo checked out alone
         "standard.json (api/edge/src/standard) not present", allow_module_level=True
     )
 
+TOOL = STANDARD_JSON.parent / "tools" / "meshkore.py"
 METHOD = conform.load_method(STANDARD_JSON)
 RULE_IDS = [r["id"] for r in METHOD["rules"]]
 
@@ -75,11 +79,68 @@ def _subst(text: str) -> str:
     return out
 
 
+@functools.lru_cache(maxsize=None)
+def _tool():
+    spec = importlib.util.spec_from_file_location("meshkore_tool_fixtures", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SV = ".meshkore/STANDARD_VERSION"
+
+
 def materialise(root: Path, fixture: Dict[str, Any]) -> Path:
+    """Write the fixture as an edition-42 tree, import it with the project
+    tool (`migrate --apply`), then restore a STANDARD_VERSION the fixture
+    names itself (the import pins 43)."""
     tree: Dict[str, Any] = {}
     if fixture.get("base", True):
         tree.update(json.loads((FIXTURES / "_base.json").read_text())["tree"])
     tree.update(fixture.get("tree", {}))
+    _write_tree(root, tree)
+    _block_index(root / ".meshkore" / "context" / "_index.yaml")
+    (root / ".meshkore").mkdir(parents=True, exist_ok=True)
+    tool = _tool()
+    # every top-level fixture path is project data (method.files_note), so
+    # the importer maps all of them, not only the names it knows by default
+    tool.KNOWN_TOP = tool.KNOWN_TOP | {
+        rel.split("/")[1]
+        for rel in tree
+        if rel.startswith(".meshkore/") and rel.count("/") >= 1
+    }
+    code, res = tool.call(root, ["migrate", "--apply", "--allow-dirty"])
+    assert code == 0, res
+    own = fixture.get("tree", {})
+    if SV in own:
+        sv = root / SV
+        if own[SV] is None:
+            sv.unlink(missing_ok=True)
+        else:
+            sv.write_text(own[SV])
+    return root
+
+
+def _block_index(p: Path) -> None:
+    """The tool's importer reads block-style YAML only: re-emit the fixture's
+    flow-style context index (`- {id: …}`) as block mappings. An index that
+    does not parse is left as written (the importer then maps no node)."""
+    if not p.is_file():
+        return
+    try:
+        nodes = conform._cf_parse_yaml(p.read_text()).get("nodes")
+    except conform._CfInfra:
+        return
+    if not isinstance(nodes, list) or not all(isinstance(n, dict) for n in nodes):
+        return
+    out = ["nodes:"]
+    for n in nodes:
+        for i, (k, v) in enumerate(n.items()):
+            out.append(("  - " if i == 0 else "    ") + f"{k}: {json.dumps(str(v))}")
+    p.write_text("\n".join(out) + "\n")
+
+
+def _write_tree(root: Path, tree: Dict[str, Any]) -> None:
     for rel, val in tree.items():
         if val is None:
             continue
@@ -95,7 +156,6 @@ def materialise(root: Path, fixture: Dict[str, Any]) -> Path:
             )
         else:
             raise AssertionError(f"unknown tree value shape for {rel}")
-    return root
 
 
 def _component(res: Dict[str, Any], cid: str = "core") -> Dict[str, Any]:
@@ -151,7 +211,7 @@ def test_fixture_classified_exactly(tmp_path: Path, rid: str, case: str) -> None
 # ── semantics ────────────────────────────────────────────────────────────
 
 BASE_TREE = json.loads((FIXTURES / "_base.json").read_text())["tree"]
-DECL_HEAD = 'standard: 40\nrunners:\n  - id: runner-1\n    public_key: "{{pubkey:runner-1}}"\ncomponents:\n'
+DECL_HEAD = 'standard: 43\nrunners:\n  - id: runner-1\n    public_key: "{{pubkey:runner-1}}"\ncomponents:\n'
 
 
 def _fx(tree: Dict[str, Any]) -> Dict[str, Any]:
@@ -186,7 +246,8 @@ def test_l1_met_and_l2_incomplete(tmp_path: Path) -> None:
     bad = [
         r
         for r in core["results"]
-        if METHOD_LEVEL[r["rule"]] in ("L0", "L1") and r["state"] not in conform._CF_OK
+        if METHOD_LEVEL[r["rule"]] in ("L0", "L1")
+        and r["state"] not in conform._CF_OK + ("deprecated",)
     ]
     assert not bad, bad
     assert core["met"] == "L1"
@@ -282,7 +343,7 @@ def test_target_40_on_pinned_39_is_a_preview(tmp_path: Path) -> None:
 
 
 def test_target_equal_to_pin_is_not_a_preview(tmp_path: Path) -> None:
-    res = conform.evaluate(materialise(tmp_path, _fx({})), METHOD, target=40)
+    res = conform.evaluate(materialise(tmp_path, _fx({})), METHOD, target=43)
     assert res["preview"] is False
 
 
@@ -364,7 +425,7 @@ def test_expired_exception_ignored(tmp_path: Path, monkeypatch) -> None:
 
 def test_prerequisite_not_passed_means_not_assessed(tmp_path: Path) -> None:
     core = _component(conform.evaluate(materialise(tmp_path, _fx({})), METHOD))
-    r = _rule({"components": [core], "admission": []}, "R-CTX-2")
+    r = _rule({"components": [core], "admission": []}, "R-CTX-3")
     assert r["state"] == "not-assessed" and "R-CTX-1" in r["detail"]
 
 
@@ -393,12 +454,14 @@ def test_most_recent_trusted_record_wins(tmp_path: Path) -> None:
 
 
 def test_tampered_record_is_self_reported(tmp_path: Path) -> None:
-    fx = _load("R-SEC-1", "pass")
-    root = materialise(tmp_path, _fx(fx))
-    p = next((root / ".meshkore/evidence").glob("*.json"))
-    rec = json.loads(p.read_text())
+    fx = dict(_load("R-SEC-1", "pass"))
+    rel, val = next(
+        (k, v) for k, v in fx.items() if isinstance(v, dict) and "evidence" in v
+    )
+    rec = _signed(val["evidence"], val.get("sign_with"))
     rec["inputs_digest"] = "sha256:tampered"
-    p.write_text(json.dumps(rec))
+    fx[rel] = json.dumps(rec)
+    root = materialise(tmp_path, _fx(fx))
     r = _rule(conform.evaluate(root, METHOD), "R-SEC-1")
     assert r["state"] == "not-assessed" and "self-reported" in r["modifiers"]
 
@@ -438,6 +501,12 @@ def test_public_projection_leaks_nothing(tmp_path: Path) -> None:
 
 
 def test_never_spawns_or_opens_sockets(tmp_path: Path, monkeypatch) -> None:
+    tree = _l1_tree()
+    tree[".meshkore/conformance.yaml"] += "exceptions: []\n"
+    tree.update(_load("ADM-1", "pass"))
+    tree.update(_load("R-REV-3", "pass"))
+    root = materialise(tmp_path, _fx(tree))  # the importer runs git; conform must not
+
     def boom(*a, **k):
         raise AssertionError("conform must be data-only")
 
@@ -448,11 +517,7 @@ def test_never_spawns_or_opens_sockets(tmp_path: Path, monkeypatch) -> None:
     import os
 
     monkeypatch.setattr(os, "system", boom)
-    tree = _l1_tree()
-    tree[".meshkore/conformance.yaml"] += "exceptions: []\n"
-    tree.update(_load("ADM-1", "pass"))
-    tree.update(_load("R-REV-3", "pass"))
-    res = conform.evaluate(materialise(tmp_path, _fx(tree)), METHOD, target=40)
+    res = conform.evaluate(root, METHOD)
     assert _component(res)["met"] == "L1"
 
 

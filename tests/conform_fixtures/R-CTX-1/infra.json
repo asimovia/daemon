@@ -1,11 +1,10 @@
 {
-  "description": "nodes is not a list",
+  "description": "R-CTX-1 infra: impossible",
   "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
-  "tree": {
-    ".meshkore/context/_index.yaml": "version: 1\nnodes: 5\n"
-  },
-  "expect": "not-assessed",
+  "tree": {},
+  "expect": "impossible",
   "expect_modifiers": [
     "infra"
-  ]
+  ],
+  "reason": "Edition 43: the context map is the node/parent columns of the docs table (§3.5); there is no index file left to be unparseable, and node ids are unique by schema."
 }

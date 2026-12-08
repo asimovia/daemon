@@ -23,7 +23,8 @@ from typing import Any, Dict, List, Tuple
 
 from scaffold import ScaffoldError, scaffold_cluster, slugify_id
 from paths import Paths
-from utils import _log, parse_simple_yaml
+from storesvc import cluster_config, is_project
+from utils import _log
 
 # ── HARDCODED server-home backstop (FC-2 / operator-directed 2026-07-07) ─────
 # The central daemon's OWN home (its `.meshkore` is the machine-global store:
@@ -177,6 +178,11 @@ class ProjectsMixin:
                 continue  # already registered (e.g. the boot project)
             if not Path(path).exists():
                 _log(f"projects: skip {pid!r} — path gone: {path}")
+                continue
+            if not is_project(Path(path)):
+                _log(
+                    f"projects: skip {pid!r} — no project.db (run `meshkore.py migrate --apply` there): {path}"
+                )
                 continue
             self._registry.add_path(pid, Path(path))
         self._prune_home_from_projects()
@@ -343,13 +349,11 @@ class ProjectsMixin:
             # Same cluster id, different folder → refuse: registering would
             # repoint the live entry at the new path (covers nested cases like
             # `<repo>/.meshkore` vs `<repo>/engine/.meshkore` sharing one id).
-            cy = Paths(root).cluster_yaml
-            if cy.exists():
+            claimed = None
+            if is_project(root):
                 try:
-                    claimed = parse_simple_yaml(cy.read_text(encoding="utf-8")).get(
-                        "id"
-                    )
-                except Exception:  # noqa: BLE001 — unreadable yaml: no signal
+                    claimed = cluster_config(root).get("id")
+                except Exception:  # noqa: BLE001 — unreadable config: no signal
                     claimed = None
                 if claimed and self._registry.has(claimed):
                     other = self._registry.root_of(claimed)
@@ -357,22 +361,24 @@ class ProjectsMixin:
                         "error": (
                             f"cluster id {claimed!r} is already registered at "
                             "a different folder — unregister it first or fix "
-                            "the folder's cluster.yaml"
+                            "the folder's cluster config"
                         ),
                         "id": claimed,
                         "path": str(other) if other else "",
                         "claimed_path": str(root),
                     }
-        # Scaffold the cluster ledger if this folder has none yet (the daemon
-        # owns the schema — same path the `init` CLI uses).
-        paths = Paths(root)
+        # Create the project store if this folder has none yet (same path the
+        # `init` CLI uses). A folder with an unmigrated tree is refused: that
+        # needs the tool's `migrate`, not a fresh store.
         scaffolded = False
-        if not paths.cluster_yaml.exists():
+        if not is_project(root):
             try:
                 scaffold_cluster(root, name)
                 scaffolded = True
             except ScaffoldError as e:
-                _log(f"projects: scaffold raced/failed for {root}: {e}")
+                if not is_project(root):
+                    return 409, {"error": str(e), "path": str(root)}
+                _log(f"projects: scaffold raced for {root}: {e}")
         # Build + register; project_id is the cluster id (stable, portable).
         try:
             pid = self._registry.register_root(root)

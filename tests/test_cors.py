@@ -1,4 +1,4 @@
-"""CORS origin allowlist (py-1.27.4). The open read routes (/state, /health,
+"""CORS origin allowlist (py-1.27.4). The open read routes (/health,
 /agents …) must NOT be cross-origin-readable by an arbitrary website — the
 daemon reflects an Origin only when it's a MeshKore cockpit surface
 (*.meshkore.com, or our own Pages project *.meshkore-portal.pages.dev) or
@@ -16,7 +16,7 @@ from conftest import Daemon
 
 def _aco(daemon: Daemon, origin: str | None) -> str | None:
     headers = {"Origin": origin} if origin else {}
-    r = daemon.get("/state", headers=headers)
+    r = daemon.get("/agents", headers=headers)
     assert r.status_code == 200
     return r.headers.get("access-control-allow-origin")
 
@@ -40,7 +40,7 @@ def test_loopback_allowed(daemon: Daemon) -> None:
 
 
 def test_evil_origin_not_reflected(daemon: Daemon) -> None:
-    # The whole point: a random site cannot read /state cross-origin.
+    # The whole point: a random site cannot read an open route cross-origin.
     assert _aco(daemon, "https://evil.example.com") is None
     # A look-alike that merely CONTAINS the brand must not pass either.
     assert _aco(daemon, "https://meshkore.com.evil.example") is None

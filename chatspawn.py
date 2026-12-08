@@ -13,15 +13,6 @@ from uploads import prompt_with_attachments
 from utils import _append_timeline, _debug_emit, _log
 
 
-def _member_rev(body: Optional[str]) -> str:
-    """TMR3 — short content hash of a member's init prompt. Stored per
-    conv so the next turn can tell "same standing instructions I was
-    briefed with" from "the operator rewrote them"."""
-    import hashlib
-
-    return hashlib.sha1((body or "").encode("utf-8")).hexdigest()[:12]
-
-
 def _engine_label(client: Optional[str], provider: Optional[str]) -> str:
     """ES-1 — the code client as the operator names it: `codex`, `muse`,
     `claude-code`, or `claude-code · zai` when claude-code runs on a
@@ -93,34 +84,6 @@ class ChatSpawnMixin:
             member=member,
             depth=depth,
         )
-        # ATM10 (agent-team) — if this conv is an INSTANCE of a team member,
-        # resolve the member's init-prompt BODY so BriefingPipeline can inject
-        # it into the FIRST turn's system prompt (verbatim). Read from the
-        # sidecar so chained turns inherit the binding even when the dispatch
-        # body omitted `member`. Only the body is threaded through; the
-        # pipeline itself decides to emit it on turn 1 only.
-        member_body: Optional[str] = None
-        # TMR3 — and if the operator EDITED that profile since this conv was
-        # briefed with it, say so: the body is injected on turn 1 only, so
-        # without this an edited member never reaches the sessions already
-        # open under it — exactly the "I change it and nothing happens" the
-        # engine dials were fixed for in ATM14g.
-        member_profile_changed = False
-        try:
-            bound_member = self._conv_meta_get_member(conv)
-            if bound_member:
-                member_body = (
-                    self.team_store.team_get(bound_member).get("body") or ""
-                ).strip() or None
-                rev = _member_rev(member_body)
-                seen = self._conv_meta_get_member_rev(conv)
-                member_profile_changed = bool(seen) and seen != rev
-                if seen != rev:
-                    self._conv_meta_set(
-                        conv, resolved_type, resolved_id, member_rev=rev
-                    )
-        except Exception:
-            member_body = None
         # MP1 (py-1.13.3) / MP3 (py-1.13.4) — Resolve model + effort
         # AFTER the sidecar write so chained turns inherit even when the
         # dispatch body omitted them. Each returns None when the
@@ -150,8 +113,6 @@ class ChatSpawnMixin:
             effort=resolved_effort,
             client=resolved_client,
             provider=resolved_provider,
-            member_body=member_body,
-            member_profile_changed=member_profile_changed,
             engine_switched=engine_switched,
             daemon=self,
             # FC-2 (daemon-centralized) — capture the dispatch's project so the
@@ -224,7 +185,7 @@ class ChatSpawnMixin:
         # ChatSessions.start() registers the conv so the broadcast's
         # `live` flag is true (matches what /chat/convs would return).
         # Also emit for the parent so its `coordinating` + `waiting_on`
-        # flip in one round-trip instead of waiting for state.rebuilt.
+        # flip in the same round-trip.
         self._broadcast_conv_activity(conv)
         if parent_conv:
             self._broadcast_conv_activity(parent_conv)

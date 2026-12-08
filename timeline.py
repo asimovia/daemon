@@ -68,8 +68,8 @@ def _append_timeline(paths: "Paths", event: Dict[str, Any]) -> Dict[str, Any]:
     f = paths.timeline_dir / f"{date}.jsonl"
     payload = json.dumps(event, separators=(",", ":")) + "\n"
     encoded = payload.encode("utf-8")
-    # Open with O_APPEND so concurrent writers (the StateManager poll
-    # loop + ChatRunner reader threads) interleave at line boundaries
+    # Open with O_APPEND so concurrent writers (ChatRunner reader
+    # threads, the sweepers) interleave at line boundaries
     # rather than overwrite each other. O_APPEND is atomic per write()
     # on POSIX for any size up to PIPE_BUF; for larger writes (a multi-
     # KB assistant.final) the worst case is interleaved bytes, but the

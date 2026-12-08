@@ -337,8 +337,7 @@ class ChatReadMixin:
 
     def chat_snapshot(self) -> Dict[str, Any]:
         """Boot consolidated payload. One round-trip on cockpit start
-        instead of the old 3-call chain (/state for timeline replay,
-        /chat/archives for archived set, /health for active convs).
+        (timeline replay, archived set and active convs together).
 
         Shape kept narrow on purpose — cockpit consumes specific
         sub-keys; if we need more later, add a key. Never expose

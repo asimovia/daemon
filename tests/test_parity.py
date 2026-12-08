@@ -56,7 +56,7 @@ def test_bundle_health(daemon: Daemon) -> None:
 
 @pytest.mark.target("bundle")
 @pytest.mark.parametrize(
-    "path", ["/health", "/state", "/chat/snapshot", "/chat/archives"]
+    "path", ["/health", "/project", "/chat/snapshot", "/chat/archives"]
 )
 def test_bundle_response_parity(daemon: Daemon, path: str) -> None:
     """Bundle response shape matches source. We diff `_normalise(json)`

@@ -88,7 +88,6 @@ ALL_SOURCE_ROUTES = _all_source_routes()
 EXERCISE = [
     # ── GET, exact ──
     ("GET", "/health", False, {("==", "/health")}),
-    ("GET", "/state", False, {("==", "/state")}),
     ("GET", "/info", False, {("==", "/info")}),
     ("GET", "/agents", False, {("==", "/agents")}),
     ("GET", "/clients", False, {("==", "/clients")}),
@@ -102,12 +101,6 @@ EXERCISE = [
     ("GET", "/quota", True, {("==", "/quota")}),
     ("GET", "/roadmap/live", False, {("==", "/roadmap/live")}),
     ("GET", "/credentials", True, {("==", "/credentials")}),
-    ("GET", "/log", True, {("==", "/log")}),
-    ("GET", "/context", True, {("==", "/context")}),
-    ("GET", "/knowledge", True, {("==", "/knowledge")}),
-    ("GET", "/links", True, {("==", "/links")}),
-    ("GET", "/workflows", True, {("==", "/workflows")}),
-    ("GET", "/protocols", True, {("==", "/protocols")}),
     ("GET", "/cron/list", True, {("==", "/cron/list")}),
     # ── Standard §20 (v19) — file snapshots (DAH1) ──
     # GET list on an empty tree → 200 {buckets: []}; GET of an unknown bucket
@@ -120,18 +113,13 @@ EXERCISE = [
     # build or machine without the evaluator or the standard: never the
     # fall-through. /approvals lists records (200 {approvals: []}).
     ("GET", "/conformance", True, {("==", "/conformance")}),
+    # ── Standard v43 §46 — the project store, through the project tool ──
+    ("GET", "/project", True, {("==", "/project")}),
+    ("GET", "/project/search", True, {("startswith", "/project/")}),
     ("GET", "/approvals", True, {("==", "/approvals")}),
     ("GET", "/debug/tail", True, {("==", "/debug/tail")}),
-    ("GET", "/reload", True, {("==", "/reload")}),
     ("GET", "/auth/challenge?nonce=probe", False, {("==", "/auth/challenge")}),
     # ── GET, prefix / suffix ──
-    ("GET", "/state/cluster", True, {("startswith", "/state/")}),
-    ("GET", "/docs/INDEX.md", True, {("startswith", "/docs/")}),
-    ("GET", "/modules/daemon/README.md", True, {("startswith", "/modules/")}),
-    ("GET", "/tasks/T1.md", True, {("startswith", "/tasks/")}),
-    ("GET", "/log/2099-01-01.md", True, {("startswith", "/log/")}),
-    ("GET", "/context/overview.md", True, {("startswith", "/context/")}),
-    ("GET", "/knowledge/overview", True, {("startswith", "/knowledge/")}),
     (
         "GET",
         "/initiative/alpha/activity",
@@ -139,21 +127,16 @@ EXERCISE = [
         {("startswith", "/initiative/"), ("endswith", "/activity")},
     ),
     ("GET", "/runs/__probe__", True, {("startswith", "/runs/")}),
-    ("GET", "/initiative/walls", True, {("==", "/initiative/walls")}),
     ("GET", "/credentials/portal-token", True, {("startswith", "/credentials/")}),
     ("GET", "/chat/conv/general/meta", True, {("startswith", "/chat/conv/")}),
     ("GET", "/chat/uploads/2099-01-01/x.png", True, {("startswith", "/chat/uploads/")}),
     # /verify/shot with no ?path → 400 (proves wired without serving a file)
     ("GET", "/verify/shot", True, {("==", "/verify/shot")}),
-    ("GET", "/links/__probe__", True, {("startswith", "/links/")}),
-    # ── jobs-and-links (JL-1 jobs / JL-4 bookmarks) ──
+    # ── jobs (JL-1) ──
     # GET /jobs on an empty registry → 200 {jobs: []}; GET of an unknown id →
     # 404 {"error": "unknown job"} (a resource-404, not the fall-through).
     ("GET", "/jobs", True, {("==", "/jobs")}),
     ("GET", "/jobs/__probe__", True, {("startswith", "/jobs/")}),
-    ("GET", "/links/bookmarks", True, {("startswith", "/links/bookmarks")}),
-    ("GET", "/workflows/__probe__", True, {("startswith", "/workflows/")}),
-    ("GET", "/protocols/__probe__", True, {("startswith", "/protocols/")}),
     # ── POST, exact (auth → reaches the route table past the global gate) ──
     ("POST", "/chat/dispatch", True, {("==", "/chat/dispatch")}),
     ("POST", "/chat/cancel", True, {("==", "/chat/cancel")}),
@@ -165,11 +148,9 @@ EXERCISE = [
     ("POST", "/debug/log", True, {("==", "/debug/log")}),
     ("POST", "/messages", True, {("==", "/messages")}),
     ("POST", "/runs", True, {("==", "/runs")}),
-    ("POST", "/tasks", True, {("==", "/tasks")}),
     ("POST", "/agents", True, {("==", "/agents")}),
     ("POST", "/workers", True, {("==", "/workers")}),
     ("POST", "/version/next", True, {("==", "/version/next")}),
-    ("POST", "/initiative/reorder", True, {("==", "/initiative/reorder")}),
     # /verify with no spec.url → 400 (proves wired without launching a browser)
     ("POST", "/verify", True, {("==", "/verify")}),
     # /fs/pick-folder with no prompt → 400 (proves wired without opening a dialog)
@@ -197,14 +178,7 @@ EXERCISE = [
     ),
     ("POST", "/agent-types/custom/unpause", True, {("endswith", "/unpause")}),
     ("POST", "/quota/claude-code/auto/pause", True, {("startswith", "/quota/")}),
-    (
-        "POST",
-        "/tasks/T1/transition",
-        True,
-        {("endswith", "/transition")},
-    ),
-    ("POST", "/tasks/T1/dispatch", True, {("endswith", "/dispatch")}),
-    ("POST", "/tasks/T1/cancel", True, {("endswith", "/cancel")}),
+    ("POST", "/cron/__probe__/cancel", True, {("endswith", "/cancel")}),
     (
         "POST",
         "/cron/__probe__/trigger",
@@ -220,7 +194,6 @@ EXERCISE = [
         {("startswith", "/chat/conv/"), ("endswith", "/engine")},
     ),
     ("POST", "/runs/__probe__/cancel", True, {("startswith", "/runs/")}),
-    ("POST", "/links/__probe__", True, {("startswith", "/links/")}),
     # POST /jobs {} → 400 (`command` required); stop/restart/start of an
     # unknown id → 404; DELETE of an unknown id → 404. All prove "wired".
     ("POST", "/jobs", True, {("==", "/jobs")}),
@@ -233,16 +206,10 @@ EXERCISE = [
     ("POST", "/jobs/__probe__/restart", True, {("endswith", "/restart")}),
     ("POST", "/jobs/__probe__/start", True, {("endswith", "/start")}),
     ("DELETE", "/jobs/__probe__", True, {("startswith", "/jobs/")}),
-    ("POST", "/links/bookmarks/__probe__", True, {("startswith", "/links/bookmarks")}),
-    (
-        "DELETE",
-        "/links/bookmarks/__probe__",
-        True,
-        {("startswith", "/links/bookmarks")},
-    ),
     ("POST", "/admission/__probe__", True, {("startswith", "/admission/")}),
     ("POST", "/credentials/probecred", True, {("startswith", "/credentials/")}),
     # §20 create with no `paths` → 400, and DELETE of an unknown bucket → 404.
+    ("POST", "/project", True, {("==", "/project")}),
     ("POST", "/snapshots", True, {("==", "/snapshots")}),
     ("DELETE", "/snapshots/__probe__", True, {("startswith", "/snapshots/")}),
     # v40 — POST /approvals {} → 400 approver_principal required (wired).
@@ -273,16 +240,11 @@ EXERCISE = [
     # cluster (nothing active/next) → 409 "nothing to run": wired, no spawn.
     ("POST", "/roadmap/run", True, {("==", "/roadmap/run")}),
     # ── agent-team (ATM9/ATM5) — /team surface ──
-    # GET no-auth (read-only, like /agents); GET /team/<id> unknown → 404
-    # resource (not the no-handler fall-through). POST /team {} → 400 (model
-    # mandatory); POST /team/draft {} → 400 (raw_text required); PATCH/DELETE
-    # of an unknown id → 404 resource. All prove "wired".
-    ("GET", "/team", False, {("==", "/team")}),
+    # GET /team/<id> unknown → 404 resource (not the no-handler
+    # fall-through); POST /team/draft {} → 400 (raw_text required). The
+    # roster itself is edited through the project tool (/project).
     ("GET", "/team/__probe__", False, {("startswith", "/team/")}),
-    ("POST", "/team", True, {("==", "/team")}),
     ("POST", "/team/draft", True, {("==", "/team/draft")}),
-    ("PATCH", "/team/__probe__", True, {("startswith", "/team/")}),
-    ("DELETE", "/team/__probe__", True, {("startswith", "/team/")}),
     # ── team-external-gateway (TEG-1/2/4) ──
     # POST ask is gated by the MEMBER token (not portal) → no-auth probe hits
     # its own 401 (proves wired). Rotate is portal-gated → unknown member 404
@@ -296,7 +258,6 @@ EXERCISE = [
         {("endswith", "/token/rotate")},
     ),
     # TMR3 — duplicate a member card; unknown id → 404 resource (wired).
-    ("POST", "/team/__probe__/duplicate", True, {("endswith", "/duplicate")}),
     ("GET", "/team/requests/__probe__", False, {("startswith", "/team/requests/")}),
     (
         "GET",

@@ -92,7 +92,7 @@ _CLAUDE_WINDOWS: Dict[str, int] = {
 
 # Default fill ratio at which we flag "compact now". The operator's rule:
 # never run past ~50% — that's the band where a too-large context starts to
-# hurt more than help. Per-platform overridable; later cluster.yaml-tunable.
+# hurt more than help. Per-platform overridable; later tunable in the cluster config.
 _DEFAULT_COMPACTION_THRESHOLD = 0.50
 
 

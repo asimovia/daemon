@@ -12,7 +12,7 @@ _FM_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 
 
 def parse_simple_yaml(text: str) -> Dict[str, Any]:
-    """Parses a YAML subset sufficient for our cluster.yaml + frontmatter
+    """Parses a YAML subset sufficient for frontmatter and YAML records
     blocks. Supports scalars, dicts, lists, list-of-dicts, and inline
     list scalars (`tags: [a, b]`). NOT a general YAML parser — fail
     loudly for shapes we don't handle."""
@@ -100,10 +100,9 @@ def parse_simple_yaml(text: str) -> Dict[str, Any]:
 def _strip_inline_comment(v: str) -> str:
     """Drop a trailing ` # comment` — but never one INSIDE a quoted scalar.
 
-    JL-1: jobs.yaml stores shell commands (`git commit -m "fix #3"`), and the
-    naive regex truncated any value containing a space-hash. It was already
-    silently eating prose in links.yaml `notes:`. A quoted scalar ends at its
-    closing quote; anything after that is the comment."""
+    JL-1: the jobs record stores shell commands (`git commit -m "fix #3"`),
+    and a naive regex truncated any value containing a space-hash. A quoted
+    scalar ends at its closing quote; anything after that is the comment."""
     s = v.lstrip()
     q = s[:1]
     if q in ('"', "'"):

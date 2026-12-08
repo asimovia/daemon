@@ -9,16 +9,15 @@ A **Job** fixes both halves: a persisted command that the daemon spawns as
 its OWN child in a new session, so it outlives the browser, the chat turn and
 the agent that created it, and whose state is visible at `GET /jobs`.
 
-Storage decision (JL-1 step 1), deliberately split in two:
+Storage decision, split in two:
 
-* **Definitions** → `.meshkore/public/jobs.yaml`. Committable, travels with
-  the repo (v27 git contract keeps `public/`), so "how you run this project
-  locally" is project knowledge, not one machine's scratch state. Same shape
-  and same tiny-emitter round-trip as `links.yaml`.
+* **Definitions** → the project store, record `public/jobs.yaml` (a YAML body
+  written through the project tool). Committed with the project, so "how you
+  run this project locally" is project knowledge, not one machine's scratch
+  state.
 * **Runtime state** (pid / status / exit code / log path) →
-  `.meshkore/.runtime/jobs.json`, gitignored per §2.2. A pid is meaningless
-  on another machine; committing it would make every clone claim to be
-  running something.
+  `.meshkore/.runtime/jobs.json`, gitignored. A pid is meaningless on another
+  machine; committing it would make every clone claim to be running something.
 * **Output** → `.meshkore/.runtime/logs/jobs/<id>/<ts>.log`, same tree the
   cron runner already writes into.
 
@@ -34,11 +33,12 @@ Not a scheduler: crons are *times*, jobs are *processes*. `cronsched.py` is
 deliberately not reused — only `_curated_path_entries` (the PATH a GUI-
 launched daemon lacks) is shared.
 
-Bundler note: imports shared helpers from utils/paths/cron (stripped; resolved
-via the flat namespace)."""
+Bundler note: imports shared helpers from utils/paths/cron/storesvc (stripped;
+resolved via the flat namespace)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -54,8 +54,11 @@ from cron import _curated_path_entries
 from fsatomic import atomic_write_text
 from hub import Hub
 from paths import Paths
-from registries import _PollingRegistry
+from storesvc import StoreError, store_get, store_json
 from utils import _iso_now, _log, parse_simple_yaml
+
+# The project-store record that holds the job definitions (YAML body).
+JOBS_RECORD = "public/jobs.yaml"
 
 _JOB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
@@ -141,9 +144,9 @@ def _validate_jobs_block(
 
 
 def _emit_jobs_yaml(defs: List[Dict[str, Any]]) -> str:
-    """Tiny serializer, stdlib-only — the links.yaml emitter's twin."""
+    """Tiny serializer, stdlib-only."""
     out: List[str] = [
-        "# .meshkore/public/jobs.yaml — Jobs registry (initiative jobs-and-links).",
+        "# Jobs registry (initiative jobs-and-links).",
         "# Definitions only: a job is a command the daemon runs as its own child.",
         "# Runtime state (pid/status/logs) lives in .meshkore/.runtime/ — never here.",
         "# Agent-maintained via POST /jobs. Do not check in secrets.",
@@ -192,13 +195,14 @@ def _pid_is_our_session_leader(pid: int) -> bool:
         return False
 
 
-class JobsRegistry(_PollingRegistry):
-    """Owns `.meshkore/public/jobs.yaml` + the live child processes.
+class JobsRegistry:
+    """Owns the job definitions (record `JOBS_RECORD`) + the live child
+    processes.
 
-    Same shape as ``LinksRegistry``: poll the file, reload on change,
-    broadcast on the WS. The extra half is process supervision — spawn,
-    reap, stop the tree — and a runtime state file so a daemon restart can
-    tell a job that died from one that is still up."""
+    Polls the record, reloads on change, broadcasts on the WS. The other half
+    is process supervision — spawn, reap, stop the tree — and a runtime state
+    file so a daemon restart can tell a job that died from one that is still
+    up."""
 
     POLL_SEC = 3.0
 
@@ -207,7 +211,7 @@ class JobsRegistry(_PollingRegistry):
         self.hub = hub
         self.defs: List[Dict[str, Any]] = []
         self.errors: List[str] = []
-        self._mtime: Optional[float] = None
+        self._rev: Optional[int] = None
         # job_id → runtime dict {status, pid, started_at, stopped_at,
         # exit_code, log, adopted, reason}
         self._state: Dict[str, Dict[str, Any]] = {}
@@ -219,11 +223,21 @@ class JobsRegistry(_PollingRegistry):
         # stop (SIGTERM → exit -15) from a crash.
         self._stopping: set = set()
         self._load_state()
-        # Reconcile BEFORE watching: `_start_watching` immediately calls
-        # `reload`, and its liveness sweep would relabel a job that died with
+        # Reconcile BEFORE watching: the first `reload`, and its liveness sweep would relabel a job that died with
         # the previous daemon as a plain "exited".
         self._reconcile_boot()
-        self._start_watching()
+        self._stop = threading.Event()
+        self.reload(broadcast=False)
+        threading.Thread(
+            target=self._watch_loop, name="JobsRegistry-watch", daemon=True
+        ).start()
+
+    def _watch_loop(self) -> None:
+        while not self._stop.wait(self.POLL_SEC):
+            try:
+                self.reload(broadcast=True)
+            except Exception as e:  # noqa: BLE001 — a bad record must not kill the watcher
+                _log(f"jobs: reload failed: {e}")
 
     # ── persistence ──────────────────────────────────────────────────
     def _load_state(self) -> None:
@@ -281,9 +295,8 @@ class JobsRegistry(_PollingRegistry):
             self._save_state()
             self._broadcast(force=True)
 
-    # ── the _PollingRegistry contract ────────────────────────────────
     def reload(self, broadcast: bool = True) -> bool:
-        """Reread jobs.yaml when it changed, then refresh live status.
+        """Reread the definitions when they changed, then refresh live status.
 
         Returns True when anything the cockpit can see moved."""
         changed = self._reload_defs()
@@ -294,27 +307,28 @@ class JobsRegistry(_PollingRegistry):
         return changed
 
     def _reload_defs(self) -> bool:
-        path = self.paths.jobs_yaml
-        if not path.exists():
-            changed = bool(self.defs) or self._mtime is not None
-            with self._lock:
-                self.defs, self.errors, self._mtime = [], [], None
-            return changed
         try:
-            mt = path.stat().st_mtime
-        except OSError:
-            mt = None
-        if mt is not None and mt == self._mtime:
+            row = store_get(self.paths.root, JOBS_RECORD)
+        except Exception as exc:  # noqa: BLE001 — an unreadable store must not kill the watcher
+            _log(f"jobs: cannot read definitions — {exc}")
+            return False
+        if row is None:
+            changed = bool(self.defs) or self._rev is not None
+            with self._lock:
+                self.defs, self.errors, self._rev = [], [], None
+            return changed
+        rev = int(row.get("rev") or 0)
+        if rev == self._rev:
             return False
         try:
-            defs, errs = _validate_jobs_block(parse_simple_yaml(path.read_text(encoding="utf-8")))
-        except Exception as exc:  # noqa: BLE001 — a bad file must not kill the watcher
-            _log(f"jobs.yaml: parse error — {exc}")
+            defs, errs = _validate_jobs_block(parse_simple_yaml(row.get("body") or ""))
+        except Exception as exc:  # noqa: BLE001 — a bad body must not kill the watcher
+            _log(f"jobs: parse error — {exc}")
             return False
         with self._lock:
-            self.defs, self.errors, self._mtime = defs, errs, mt
+            self.defs, self.errors, self._rev = defs, errs, rev
         for e in errs:
-            _log(f"jobs.yaml: {e}")
+            _log(f"jobs: {e}")
         return True
 
     def _refresh_status(self) -> bool:
@@ -344,7 +358,7 @@ class JobsRegistry(_PollingRegistry):
 
         A daemon restart (a self-update, say) must not take the operator's
         dev servers down with it; `_reconcile_boot` re-adopts them."""
-        super().shutdown()
+        self._stop.set()
 
     # ── read surface ─────────────────────────────────────────────────
     def _view(self, d: Dict[str, Any]) -> Dict[str, Any]:
@@ -407,9 +421,9 @@ class JobsRegistry(_PollingRegistry):
 
     # ── broadcast ────────────────────────────────────────────────────
     def _broadcast(self, force: bool = False) -> bool:
-        """Emit `jobs.updated` — the `links.updated` pattern, with the full
-        rows because the cockpit's badge needs state, not just ids. Skipped
-        when nothing moved (this runs on a 3 s poll)."""
+        """Emit `jobs.updated` with the full rows (the cockpit's badge needs
+        state, not just ids). Skipped when nothing moved (this runs on a 3 s
+        poll)."""
         payload = {"type": "jobs.updated", "jobs": self.list()}
         digest = json.dumps(payload, sort_keys=True, default=str)
         if not force and digest == self._last_payload:
@@ -420,9 +434,21 @@ class JobsRegistry(_PollingRegistry):
 
     # ── write surface ────────────────────────────────────────────────
     def _write_defs(self, defs: List[Dict[str, Any]]) -> None:
-        self.paths.jobs_yaml.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(self.paths.jobs_yaml, _emit_jobs_yaml(defs))
-        self._mtime = None  # force the next reload to reread
+        text = _emit_jobs_yaml(defs)
+        fields = [
+            f"sha256={hashlib.sha256(text.encode('utf-8')).hexdigest()}",
+            f"body={text}",
+        ]
+        try:
+            store_json(self.paths.root, ["set", JOBS_RECORD] + fields)
+        except StoreError as e:
+            if not str(e).startswith("unknown"):
+                raise
+            store_json(
+                self.paths.root,
+                ["new", "records", f"id={JOBS_RECORD}", "kind=public"] + fields,
+            )
+        self._rev = None  # force the next reload to reread
         self._reload_defs()
 
     def create(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

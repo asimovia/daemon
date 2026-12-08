@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from conftest import Daemon
+from conftest import Daemon, store_call
 
 REPORT = {
     "outcome": "success",
@@ -53,13 +53,17 @@ def _ensure_members(daemon: Daemon, *ids: str) -> None:
     """GA-6 — a project is seeded with ONE member, so a test that delegates
     to `developer` has to put a developer on the roster first. That is the
     real contract now: teammates exist because the operator wrote them."""
+    have = {m["id"] for m in store_call(daemon.root, "query", "members")["results"]}
     for mid in ids:
-        r = daemon.post(
-            "/team",
-            headers=daemon.auth,
-            json={"id": mid, "title": mid.title(), "model": "opus"},
-        )
-        assert r.status_code in (200, 201, 409), r.text
+        if mid not in have:
+            store_call(
+                daemon.root,
+                "new",
+                "members",
+                f"id={mid}",
+                f"title={mid.title()}",
+                "model=opus",
+            )
 
 
 def _messages(daemon: Daemon, conv: str) -> list:

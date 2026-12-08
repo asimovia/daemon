@@ -28,8 +28,8 @@ from utils import _iso_now
 # deliberate edit to this table, in review, with a reason.
 #
 # Everything listed is public because it carries NO project content: boot
-# discovery, the roadmap board the cockpit paints before a token is pasted,
-# repo files that ship with the repo anyway, or a URL that IS the capability.
+# discovery, the live roadmap overlay the cockpit paints before a token is
+# pasted, metadata, or a URL that IS the capability.
 #
 # Two entries authenticate INSIDE their handler and must not be portal-gated
 # here or they would 401 before reaching it:
@@ -42,21 +42,13 @@ PUBLIC_GET_EXACT = frozenset(
         "/info",
         "/auth/challenge",
         "/auth/local-token",  # origin-gated in the handler
-        # project state + roadmap — painted before the operator has a token
-        "/state",
+        # live roadmap overlay — painted before the operator has a token
         "/roadmap/live",
-        "/roadmap/queue",  # ORC2 — ordered initiative ids, same class as /state
+        "/roadmap/queue",  # ORC2 — ordered initiative ids
         "/agents",
         "/clients",
         "/projects",
         "/storage/usage",
-        # registries: deployment links + workflow runbooks, committed content
-        "/links",
-        "/workflows",
-        "/protocols",
-        # team roster frontmatter; member tokens are added to the payload ONLY
-        # for a caller that already presented the portal token (TEG-1)
-        "/team",
         # archive flags: conv ids + booleans, no message bodies
         "/chat/archives",
         # confined to .meshkore/.runtime/verify/ and needs the exact ?path=
@@ -65,11 +57,10 @@ PUBLIC_GET_EXACT = frozenset(
 )
 
 PUBLIC_GET_PREFIXES = (
-    "/state/",  # subset reads of the same public /state
-    "/links/",
-    "/workflows/",
-    "/protocols/",
-    "/team/",  # roster + the A2A card; /team/requests/ authenticates itself
+    # one member (fields, no secrets; its bearer token is added ONLY for a
+    # caller that presented the portal token, TEG-1) + its A2A card;
+    # /team/requests/ authenticates itself
+    "/team/",
     "/chat/uploads/",  # random-suffixed filename; the URL is the capability
 )
 
@@ -137,16 +128,14 @@ def route_get(self, daemon):  # noqa: N802
         )
     if p == "/auth/local-token":
         return self._json(*daemon.auth_local_token(self.headers.get("Origin") or ""))
-    if p == "/state":
-        return self._json(200, daemon.state_manager.state())
     # py-1.28.3 — live-task overlay. A TINY, cheap endpoint the cockpit polls
     # (~2.5s) so the roadmap shows a loader on the task each live subagent is
     # working RIGHT NOW — independent of the conv.* WS path (which can be missed
     # after a reconnect / project switch). Authoritative: derived from the live
     # ChatSessions + conv_meta for THIS project (routed by X-MeshKore-Project).
     # ORC2 (orchestrator-that-plans) — the execution queue as SERVER state.
-    # Anonymous read like /state and /roadmap/live: it is roadmap-shaped
-    # intent, carries no secret, and the cockpit paints it before unlock.
+    # Anonymous read like /roadmap/live: it is roadmap-shaped intent, carries
+    # no secret, and the cockpit paints it before unlock.
     if p == "/roadmap/queue":
         return self._json(*daemon.roadmap_queue_get_http())
     if p == "/roadmap/live":
@@ -189,22 +178,11 @@ def route_get(self, daemon):  # noqa: N802
     # that aren't meant for the public internet.
     if p == "/debug/tail":
         return self._json(*debug_tail_http(q))
-    # U-DAEMON-02: subset reads. Matches Node's contract:
-    # GET /state/cluster, /state/modules, /state/roadmap, etc.
-    if p.startswith("/state/"):
-        sub = p[len("/state/") :].strip("/")
-        state = daemon.state_manager.state()
-        if sub in state:
-            return self._json(200, state[sub])
-        return self._json(404, {"error": "unknown subset", "subset": sub})
-    if p == "/reload":
-        daemon.state_manager.rebuild(broadcast=True)
-        return self._json(200, {"ok": True, "generated_at": _iso_now()})
     if p == "/agents":
         return self._json(200, daemon.agents_listing())
     # DM-CLI-06 (multi-cli-clients) — which CLI clients a team member
     # can be dispatched through, and whether each is actually usable on
-    # THIS machine right now. No auth (like /agents /state): catalog +
+    # THIS machine right now. No auth (like /agents): catalog +
     # local install/auth probes carry no secrets.
     if p == "/clients":
         return self._json(200, daemon.clients_listing())
@@ -214,11 +192,6 @@ def route_get(self, daemon):  # noqa: N802
     # so the X-MeshKore-Project header is ignored.
     if p == "/config/providers":
         return self._json(*daemon.provider_config_get_http())
-    # Initiative `agent-team` (ATM9) — team roster. Read-only, no auth
-    # (like /agents /state); frontmatter carries no secrets. Mutations
-    # (POST/PATCH/DELETE) are gated in routes_post / do_PATCH / do_DELETE.
-    if p == "/team":
-        return self._json(*daemon.team_list_http())
     # TEG-2 — external request poll. Gated by the MEMBER token (validated in
     # the handler against the request's member) — NOT the portal token.
     # Must precede the generic /team/<id> match.
@@ -265,63 +238,18 @@ def route_get(self, daemon):  # noqa: N802
     # bytes per bucket is metadata, not contents.
     if p == "/storage/usage":
         return self._json(200, daemon.storage_report.usage())
-    # U-DAEMON-02: read-only file serve under .meshkore/ for
-    # docs, modules, and roadmap (the URL says `/tasks/` to
-    # match Node's contract — but it serves from
-    # .meshkore/roadmap/, which is where tasks live).
-    if p.startswith("/docs/"):
-        return self._serve_meshkore_file(daemon.paths.docs_dir, p[len("/docs/") :])
-    if p.startswith("/modules/"):
-        return self._serve_meshkore_file(
-            daemon.paths.modules_dir, p[len("/modules/") :]
-        )
-    if p.startswith("/tasks/"):
-        return self._serve_meshkore_file(daemon.paths.roadmap_dir, p[len("/tasks/") :])
-    # py-1.9.0 — daily narrative logs. `/log` lists every
-    # `.meshkore/log/YYYY-MM-DD.md` file (descending by date),
-    # `/log/<filename>` serves a single file. Both gated by
-    # auth so a curious browser session can't scrape narrative.
-    if p == "/log":
-        return self._json(200, {"entries": daemon.log_listing()})
-    if p.startswith("/log/"):
-        return self._serve_meshkore_file(daemon.paths.log_dir, p[len("/log/") :])
-    # py-1.14.1 — Standard v14 §3.5 project context. `GET
-    # /context` returns the `.meshkore/context/` folder/file
-    # tree (per-file title/updated/status + word count +
-    # over_cap flag, tree-level budget + warnings). `GET
-    # /context/<path>` serves a single file's raw markdown body
-    # (lazy-fetched by the cockpit on node selection). Auth-
-    # gated like the other .meshkore/ reads — context can name
-    # internal decisions not meant for an anonymous browser.
-    # NB: the exact-match `/context` MUST precede the
-    # `/context/` prefix so the tree endpoint isn't shadowed.
-    if p == "/context":
-        return self._json(200, daemon.context_tree())
-    if p.startswith("/context/"):
-        return self._serve_meshkore_file(
-            daemon.paths.context_dir, p[len("/context/") :]
-        )
-    # knowledge-tree-unified KT4 — the unified knowledge tree. `GET
-    # /knowledge` returns the manifest-driven concept tree (an overlay
-    # over context/ + docs/ + modules/ defined in context/_index.yaml;
-    # per-node load policy + spawn-token budget). `GET /knowledge/<id>`
-    # returns a single node's processed body (lazy-fetched by the
-    # cockpit + by agents on demand). Exact-match before the prefix.
-    if p == "/knowledge":
-        return self._json(200, daemon.knowledge_tree())
-    if p.startswith("/knowledge/"):
-        node_id = urllib.parse.unquote(p[len("/knowledge/") :]).strip("/")
-        return self._json(200, daemon.knowledge_node(node_id))
+    # Standard v43 §46 — the project store, read through the standard's
+    # tool (storesvc.py). The daemon is a client; it owns no store format.
+    if p == "/project":
+        return self._json(*daemon.project_get("", q))
+    if p.startswith("/project/"):
+        return self._json(*daemon.project_get(p[len("/project/") :].strip("/"), q))
     # py-1.9.3 — Per-initiative git activity. Runs git log on
     # the project root and returns commits whose subject/body
     # mentions the initiative id, plus the files each commit
     # touched. The cockpit's expanded InitiativeCard surfaces
     # this in its Activity tab so the operator can see what
     # actually shipped for a given initiative.
-    # py-1.20.0 — roadmap wall ordering. The cockpit reads the four
-    # walls (active/next/backlog/archived) ordered by `wall_order`.
-    if p == "/initiative/walls":
-        return self._json(200, daemon.initiative_walls())
     if p.startswith("/initiative/") and p.endswith("/activity"):
         iid = p[len("/initiative/") : -len("/activity")]
         return self._json(200, daemon.initiative_activity(iid))
@@ -365,10 +293,8 @@ def route_get(self, daemon):  # noqa: N802
     # py-1.11.0 — chat-state-rearchitecture (initiative
     # `chat-state-rearchitecture`). Canonical conv list +
     # boot snapshot + per-conv meta + paginated history.
-    # Anonymous reads to mirror /chat/archives — the cockpit
-    # consumes them before the token is pasted, and conv ids
-    # are not secrets (they appear in the timeline events that
-    # /state already serves anonymously).
+    # Portal-gated: message bodies are the operator's transcripts
+    # (see _get_is_public).
     if p == "/chat/snapshot":
         return self._json(200, daemon.chat_snapshot())
     if p == "/chat/convs":
@@ -501,8 +427,8 @@ def route_get(self, daemon):  # noqa: N802
             },
         )
     # Initiative `jobs-and-links` (JL-1) — the Jobs registry. Portal-gated
-    # (NOT in PUBLIC_GET_EXACT): unlike /links, this surface controls
-    # processes, and even reading it discloses what runs on this machine.
+    # (NOT in PUBLIC_GET_EXACT): this surface controls processes, and even
+    # reading it discloses what runs on this machine.
     if p == "/jobs":
         daemon.jobs_registry.reload(broadcast=False)
         return self._json(200, daemon.jobs_registry.as_dict())
@@ -515,51 +441,4 @@ def route_get(self, daemon):  # noqa: N802
         if job is None:
             return self._json(404, {"error": "unknown job", "id": jid})
         return self._json(200, job)
-    # Standard §13 — deployment links registry (+ bookmarks, JL-4: one file,
-    # one registry — `as_dict()` carries both halves of the cockpit's tabs).
-    if p == "/links":
-        daemon.links_registry.reload()
-        return self._json(200, daemon.links_registry.as_dict())
-    if p.startswith("/links/bookmarks"):
-        bid = urllib.parse.unquote(p[len("/links/bookmarks") :]).strip("/")
-        daemon.links_registry.reload()
-        if not bid:
-            return self._json(
-                200,
-                {"version": 1, "bookmarks": daemon.links_registry.bookmarks},
-            )
-        entry = daemon.links_registry.get_bookmark(bid)
-        if entry is None:
-            return self._json(404, {"error": "unknown bookmark", "id": bid})
-        return self._json(200, entry)
-    if p.startswith("/links/"):
-        mid = urllib.parse.unquote(p[len("/links/") :]).strip("/")
-        if not mid:
-            return self._json(400, {"error": "module id required"})
-        daemon.links_registry.reload()
-        entry = daemon.links_registry.get(mid)
-        if entry is None:
-            return self._json(404, {"error": "module not in links.yaml", "id": mid})
-        return self._json(200, entry)
-    # Standard §14 — workflows registry (renamed from "protocols" 2026-06-21).
-    # `/workflows*` is canonical; `/protocols*` is kept as a deprecated alias so
-    # an un-updated cockpit keeps working during the rename. Both return the
-    # same payload; the list key is duplicated ("workflows" + "protocols") for
-    # the same reason.
-    if p == "/workflows" or p == "/protocols":
-        daemon.workflows_registry.reload()
-        items = daemon.workflows_registry.list()
-        return self._json(200, {"workflows": items, "protocols": items})
-    if p.startswith("/workflows/") or p.startswith("/protocols/"):
-        prefix = "/workflows/" if p.startswith("/workflows/") else "/protocols/"
-        rest = urllib.parse.unquote(p[len(prefix) :]).strip("/")
-        if not rest:
-            return self._json(400, {"error": "workflow id required"})
-        if rest.endswith("/runs"):
-            wid = rest[: -len("/runs")]
-            return self._json(200, {"runs": daemon.workflows_registry.runs(wid)})
-        wf = daemon.workflows_registry.get(rest)
-        if wf is None:
-            return self._json(404, {"error": "workflow not found", "id": rest})
-        return self._json(200, wf)
     return self._json(404, {"error": "unknown route", "path": p})

@@ -78,11 +78,11 @@ import daemon as d  # type: ignore[import-not-found]  # noqa: E402
 # SOP moved onto its member card, where the operator can read and edit it,
 # so it is no longer a daemon constant to pin.
 BRIEFING_GOLDEN_EMPTY = {
-    "custom": "df6bdecdbcb97c619350708e929f486590eeff6de138e6eda07e25eadbd55348",
+    "custom": "e9a5e5570245e824ef143b735f46e7c2e400edeb194b1caf92df736edf014ddc",
 }
 
 BRIEFING_GOLDEN_POPULATED = {
-    "custom": "9eea93d05f46a0374967911bb777129964174ed39cfcaa62fda3a50fe8dfe829",
+    "custom": "a47386067444634e7e7d8ff2a18f620224c24390a216e3aff142f2fcd28af6d5",
 }
 
 AGENT_KEYS_GOLDEN = [

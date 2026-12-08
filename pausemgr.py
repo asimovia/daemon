@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-from cluster import normalize_status
 from prompts import AGENT_PROMPTS, _agent_manifest
+from storesvc import store_rows
 from utils import _debug_emit, _log
 
 
@@ -89,28 +89,18 @@ class PauseMixin:
         the pass has run out of actionable work.
 
         Terminal task statuses (count as 'done for the pass'):
-        `done`, `blocked`, `cancelled`. Anything else (`next`,
-        `active`, `in_progress`, `pending-operator`, …) still needs
-        an agent.
+        `done`, `blocked`, `cancelled`. Anything else (`backlog`, `next`,
+        `active`) still needs an agent.
 
         Falls back to False on any error — better to keep retrying
         than to falsely terminate a live pass."""
         try:
-            snap = self.state_manager.state()
-            inits = snap.get("initiatives") or []
-            tasks_by_init: Dict[str, List[Dict[str, Any]]] = {}
-            for t in (snap.get("roadmap") or {}).get("tasks") or []:
-                iid = t.get("initiative")
-                if iid:
-                    tasks_by_init.setdefault(iid, []).append(t)
-            terminal = {"done", "blocked", "cancelled"}
-            for it in inits:
-                status = normalize_status(it.get("status"))
-                if status in ("done", "backlog"):
-                    continue
-                # active/next/in_progress — does it have actionable tasks?
-                kids = tasks_by_init.get(it.get("id"), [])
-                if any(normalize_status(k.get("status")) not in terminal for k in kids):
+            root = self.paths.root
+            live = {
+                i["id"] for i in store_rows(root, "initiatives", status="active,next")
+            }
+            for t in store_rows(root, "tasks", status="backlog,next,active"):
+                if t.get("initiative") in live:
                     return False
             return True
         except Exception:

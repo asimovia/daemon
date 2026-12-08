@@ -1,5 +1,5 @@
 """bootstrap.py — pre-Daemon process bootstrapping (identity, token,
-port selection + sticky registry, cluster.yaml migration).
+port selection + sticky registry).
 
 Extracted from daemon.py (DA-BOOTSTRAP-01, daemon-architecture-v2). These run
 BEFORE the Daemon object exists — pure helpers over leaf modules (paths,
@@ -12,7 +12,6 @@ from fsatomic import atomic_write_json
 
 import json
 import os
-import re
 import secrets
 import socket
 from typing import Dict, Optional
@@ -50,44 +49,6 @@ def _ensure_token(paths: Paths) -> str:
         pass
     _log(f"minted new architect token at {paths.token_file}")
     return tok
-
-
-def _migrate_cluster_daemon_block(paths: Paths) -> None:
-    """Standard v7 §10.4 migration — ensure cluster.yaml has a `daemon:`
-    block with auto_update defaulted to true. Existing clusters scaffolded
-    under v6 pick up the new behaviour the first time they boot a v7+
-    daemon. No-op when the block (or just the field) is already there,
-    so operators who set `auto_update: false` keep their preference."""
-    yml = paths.cluster_yaml
-    if not yml.exists():
-        return
-    # GH1-WINBOOT (meshkore/daemon#1): explicit UTF-8 — a cp1252-locale
-    # read of a half-scaffolded file raises UnicodeDecodeError and breaks
-    # the retry instead of healing it.
-    text = yml.read_text(encoding="utf-8")
-    # Crude detection — we don't want to round-trip parse + reserialise
-    # because our YAML parser is a tiny subset and would drop comments
-    # the operator may have added. Just append a block at EOF if absent.
-    has_block = re.search(r"(?m)^daemon\s*:", text) is not None
-    if has_block:
-        # The block exists; check for auto_update inside it. If the
-        # operator wrote `daemon:` with sub-keys but not auto_update,
-        # leave it alone — they're aware of the section and chose not
-        # to set the field, so default applies at read time.
-        return
-    block = (
-        "\n# Standard v7 §10.4 — Daemon self-update. Written automatically by\n"
-        "# the v7+ daemon on first boot. Set auto_update: false to require\n"
-        "# explicit confirmation for every version update via the V47 modal.\n"
-        "daemon:\n"
-        "  auto_update: true\n"
-        "  auto_update_source: https://architect.meshkore.com/reference/cluster/scripts/daemon.py\n"
-    )
-    # Ensure there's exactly one newline between the existing tail and our
-    # appended block so YAML stays valid (no trailing whitespace gymnastics).
-    if not text.endswith("\n"):
-        text += "\n"
-    yml.write_text(text + block, encoding="utf-8")
 
 
 def _last_runtime_port(paths: Paths) -> Optional[int]:
@@ -169,7 +130,7 @@ def _pick_port(
          rewrites the sticky registry entry so the choice persists.
       2. the sticky registry assignment for this ``cluster_id``
          (``~/.meshkore/ports.json``).
-      3. a fresh assignment, seeded from ``cluster.yaml`` ``architect.port``
+      3. a fresh assignment, seeded from the cluster config's ``architect.port``
          or the last ``.meshkore/.runtime/port`` when free, else the
          lowest free port in the range — then claimed + persisted.
 

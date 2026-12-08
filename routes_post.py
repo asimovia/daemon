@@ -146,11 +146,6 @@ def route_post(self, daemon):  # noqa: N802
             *quota_pause_http(daemon.quota, p[len("/quota/") :], self._read_json_body())
         )
 
-    # py-1.20.0 — roadmap wall reorder. Body {id, wall, order}; sets
-    # wall_order (+ status when the wall changes) and recompacts the wall.
-    if p == "/initiative/reorder":
-        return self._json(*daemon.initiative_reorder(self._read_json_body()))
-
     # U-DAEMON-06: chat dispatch + cancel.
     if p == "/chat/dispatch":
         return self._json(*daemon.chat_dispatch(self._read_json_body()))
@@ -199,30 +194,7 @@ def route_post(self, daemon):  # noqa: N802
             501,
             {
                 "error": "version coordinator not implemented yet",
-                "see": "modules/daemon/tasks/V20-version-coordinator.md",
-            },
-        )
-
-    # U-DAEMON-04: task lifecycle.
-    # DC-5 (daemon-centralized) — GLOBAL: register a project by path
-    # (scaffolds .meshkore/ if absent). POST /projects is matched BEFORE the
-    # global auth gate above (CPL-2 combined portal-OR-remote auth).
-    if p == "/tasks":
-        return self._json(*daemon.task_create(self._read_json_body()))
-    if p.startswith("/tasks/") and p.endswith("/transition"):
-        tid = p[len("/tasks/") : -len("/transition")]
-        return self._json(*daemon.task_transition(tid, self._read_json_body()))
-    if p.startswith("/tasks/") and p.endswith("/cancel"):
-        tid = p[len("/tasks/") : -len("/cancel")]
-        return self._json(*daemon.task_cancel(tid))
-    if p.startswith("/tasks/") and p.endswith("/dispatch"):
-        # U-DAEMON-07 territory — spawn a runner for a task.
-        # Stub for now: return 501 so cockpit shows a clear error.
-        return self._json(
-            501,
-            {
-                "error": "task dispatch (runner) not implemented yet",
-                "hint": "follows U-DAEMON-07 worker pool port",
+                "see": "task V20-version-coordinator",
             },
         )
 
@@ -263,30 +235,23 @@ def route_post(self, daemon):  # noqa: N802
         return self._json(*daemon.roadmap_run_http(self._read_json_body()))
 
     # Initiative `agent-team` — ATM5: free text → structured member draft
-    # (read-only, LLM-backed). Checked BEFORE /team create so the more
-    # specific path wins.
+    # (read-only, LLM-backed).
     if p == "/team/draft":
         return self._json(*daemon.team_draft(self._read_json_body()))
-    # TMR3: duplicate a member card whole (new id, "(duplicate)" name).
-    # Checked before the bare /team create for the same reason as /draft.
-    if p.startswith("/team/") and p.endswith("/duplicate"):
-        mid = urllib.parse.unquote(p[len("/team/") : -len("/duplicate")]).strip("/")
-        if not mid:
-            return self._json(400, {"error": "team member id required"})
-        return self._json(*daemon.team_duplicate_http(mid))
     # v40 §38 — add opt-in cards (planner / reviewer / tester). `{}` lists
     # what is offered; never automatic, never overwrites.
     if p == "/team/optional":
         return self._json(*daemon.team_seed_optional_http(self._read_json_body()))
-    # ATM9: create a team member.
-    if p == "/team":
-        return self._json(*daemon.team_create_http(self._read_json_body()))
 
     # Standard §20 (v19) — create a pre-modification snapshot bucket. DAH1:
     # this route is what every project's CLAUDE.md has been instructing agents
     # to call since v19; until now it 404'd.
     if p == "/snapshots":
         return self._json(*daemon.snapshot_create(self._read_json_body()))
+    # Standard v43 §46 — any tool command (new, set, log, state, render, …)
+    # through the project's own tool; the git-internal ones are refused.
+    if p == "/project":
+        return self._json(*daemon.project_post(self._read_json_body()))
     # Standard v40 §36.4/§38 — record an independent approval; 409
     # self-approval when the approver authored a commit in the digest.
     if p == "/approvals":
@@ -339,38 +304,6 @@ def route_post(self, daemon):  # noqa: N802
         return self._json(
             200, {"ok": True, "id": jid, "job": daemon.jobs_registry.get(jid)}
         )
-    # JL-4 — create/update one bookmark in links.yaml. Matched BEFORE the
-    # §13 module patch below: `/links/bookmarks/<id>` is not a module id.
-    if p.startswith("/links/bookmarks"):
-        bid = urllib.parse.unquote(p[len("/links/bookmarks") :]).strip("/")
-        body = self._read_json_body()
-        if not bid:
-            bid = str(body.get("id") or "").strip()
-        if not bid:
-            return self._json(400, {"error": "bookmark id required"})
-        ok, msg = daemon.links_registry.put_bookmark(bid, body)
-        if not ok:
-            return self._json(400, {"error": msg, "id": bid})
-        return self._json(
-            200,
-            {
-                "ok": True,
-                "id": bid,
-                "bookmark": daemon.links_registry.get_bookmark(bid),
-            },
-        )
-    # Standard §13 — patch a module's entry in links.yaml.
-    if p.startswith("/links/"):
-        if self._need_auth():
-            return
-        mid = urllib.parse.unquote(p[len("/links/") :]).strip("/")
-        if not mid:
-            return self._json(400, {"error": "module id required"})
-        ok, msg = daemon.links_registry.patch(mid, self._read_json_body())
-        if not ok:
-            return self._json(400, {"error": msg, "id": mid})
-        entry = daemon.links_registry.get(mid)
-        return self._json(200, {"ok": True, "id": mid, "entry": entry})
     # U-DAEMON-07 + 08: workers + admission stubs.
     if p == "/workers":
         return self._json(501, {"error": "worker pool not implemented yet"})

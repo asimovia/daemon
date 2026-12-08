@@ -1,9 +1,9 @@
 {
-  "description": "two initiative files share an id",
+  "description": "two initiative ids differ only by case",
   "capabilities_note": "base declaration: component core, capabilities: [] (declared, none held)",
   "tree": {
     ".meshkore/roadmap/initiatives/init-a.md": "---\nid: init-a\ntitle: \"init-a\"\nstatus: active\nlane: fast\nrisk: {exposure: low, privilege: low, data_class: low, compatibility: low, blast_radius: low, reversibility: low}\n---\n# init-a\n",
-    ".meshkore/roadmap/initiatives/init-a-copy.md": "---\nid: init-a\ntitle: \"init-a\"\nstatus: active\nlane: fast\nrisk: {exposure: low, privilege: low, data_class: low, compatibility: low, blast_radius: low, reversibility: low}\n---\n# init-a\n"
+    ".meshkore/roadmap/initiatives/init-a-copy.md": "---\nid: INIT-A\ntitle: \"init-a\"\nstatus: active\nlane: fast\nrisk: {exposure: low, privilege: low, data_class: low, compatibility: low, blast_radius: low, reversibility: low}\n---\n# init-a\n"
   },
   "expect": "failed"
 }

@@ -2,7 +2,8 @@
 
 Two abstractions only:
 
-* ``cluster(...)`` — write a minimal ``.meshkore/`` tree to ``tmp_path``.
+* ``cluster(...)`` — build a project in ``tmp_path`` (its data imported into
+  project.db by the project tool).
   Three preset shapes (``empty``, ``populated``, ``heavy_archive``) cover
   every characterization test.
 * ``daemon`` — spawn the daemon as a subprocess against a built cluster,
@@ -18,6 +19,7 @@ helpers — no subprocess needed there.
 from __future__ import annotations
 
 import json
+import shutil
 import os
 import socket
 import subprocess
@@ -32,6 +34,16 @@ import pytest
 
 DAEMON_PY = Path(__file__).resolve().parents[1] / "daemon.py"
 BUNDLE_PY = Path(__file__).resolve().parents[1] / "dist" / "daemon.py"
+# §46 — the standard's project tool (tests copy it into fixture projects).
+STANDARD_TOOL = (
+    Path(__file__).resolve().parents[2]
+    / "api"
+    / "edge"
+    / "src"
+    / "standard"
+    / "tools"
+    / "meshkore.py"
+)
 TOKEN = "test-token-deterministic-please"  # baked into fixtures; never a real secret
 
 
@@ -50,7 +62,9 @@ def _write(root: Path, rel: str, body: str | bytes) -> Path:
 
 
 def _scaffold(root: Path, *, cid: str = "test-cluster") -> None:
-    """Skeleton every cluster needs: cluster.yaml + portal token."""
+    """Skeleton every cluster needs: the cluster config + portal token. The
+    builder writes its data as an edition-42 tree and ends with `_store`,
+    which imports it with the project tool (`migrate --apply`)."""
     _write(
         root,
         ".meshkore/public/cluster.yaml",
@@ -60,10 +74,44 @@ def _scaffold(root: Path, *, cid: str = "test-cluster") -> None:
     (root / ".meshkore/credentials/portal-token").chmod(0o600)
 
 
+def _store(root: Path) -> Path:
+    """Turn the written tree into a project: the pinned tool in place, every
+    `.meshkore/` file imported into project.db (runtime folders stay files)."""
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    subprocess.run(
+        [
+            sys.executable,
+            str(tool),
+            "--project",
+            str(root),
+            "migrate",
+            "--apply",
+            "--allow-dirty",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return root
+
+
+def store_call(root: Path, *argv: str) -> Any:
+    """Run one project-tool command against a fixture project; its JSON result."""
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    r = subprocess.run(
+        [sys.executable, str(tool), "--project", str(root), *argv, "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(r.stdout) if r.stdout.strip() else None
+
+
 def cluster_empty(root: Path) -> Path:
     """No initiatives, no convs, no timeline. Tests the bootstrap path."""
     _scaffold(root, cid="empty")
-    return root
+    return _store(root)
 
 
 def cluster_populated(root: Path) -> Path:
@@ -95,8 +143,7 @@ def cluster_populated(root: Path) -> Path:
         ".meshkore/modules/webapp/tasks/T3.md",
         "---\nid: T3\ntitle: T3\nstatus: next\ncategory: webapp\ninitiative: beta\n---\n",
     )
-    # Standard v14 §3.5 context tree — a couple of canonical files +
-    # one decisions/ folder entry so /context has a non-trivial shape.
+    # Context docs + one decision, so the project's base layer has a shape.
     _write(
         root,
         ".meshkore/context/overview.md",
@@ -168,7 +215,7 @@ def cluster_populated(root: Path) -> Path:
         ".meshkore/timeline/2026-06-10.jsonl",
         "\n".join(json.dumps(ev) for ev in timeline) + "\n",
     )
-    return root
+    return _store(root)
 
 
 def cluster_heavy_archive(root: Path) -> Path:
@@ -186,7 +233,7 @@ def cluster_heavy_archive(root: Path) -> Path:
         ".meshkore/.runtime/archives.json",
         json.dumps({"version": 1, "archived": archived}),
     )
-    return root
+    return _store(root)
 
 
 BUILDERS: dict[str, Callable[[Path], Path]] = {
@@ -254,6 +301,9 @@ def _spawn(
     no production cert dance, no path-mapping in coverage."""
     env = os.environ.copy()
     env["MESHKORE_DAEMON_NO_BOOT_UPDATE"] = "1"  # hermetic — no CDN calls in tests
+    env["MESHKORE_TOOL_SOURCE"] = str(
+        STANDARD_TOOL
+    )  # scaffolding copies the local tool, no fetch
     env["MESHKORE_DAEMON_SELF_UPDATED"] = "1"  # belt-and-braces — block re-exec
     # D-TEST-ISO-01 — keep the sticky port registry in the test workdir so
     # the suite never writes the operator's real ~/.meshkore/ports.json.

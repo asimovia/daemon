@@ -49,22 +49,19 @@ MODULES = [
     "fsatomic.py",
     "timeutil.py",
     "yamlparse.py",
-    "conform.py",  # v40 `meshkore conform` — data-only reference evaluator; deps: crypto_ed25519, yamlparse
     "timeline.py",
     "utils.py",
     "sweeper.py",  # DAH1 — ProjectSweeper base for the per-project background loops (deps: utils).
+    "storesvc.py",  # v43 §46 — the daemon as client of the project tool (meshkore.py): store helpers, /project routes, StoreWatcher, ProjectStoreSweeper; deps: constants, sweeper, utils. Before cluster.py (reads the cluster config through it).
+    "conform.py",  # v40 `meshkore conform` — data-only reference evaluator; deps: crypto_ed25519, yamlparse, storesvc (reads `.meshkore/` data through the project tool)
     "debuglog.py",
     "cluster.py",
     "scaffold.py",
     "hub.py",
-    "registries.py",
-    "workflows.py",
     "clidrivers",  # package folder — DM-CLI-01 (multi-cli-clients); deps: none. Before team.py (validate_member needs driver_for/known_ids).
     "providers.py",  # multi-provider-agents (MPV1) — provider registry + build_launch_env; deps: none. Before team.py (validate_member needs known_provider_ids) and runnerspawn.py.
     "team.py",  # agent-team (ATM2) — TeamStore; deps: yamlparse, clidrivers (DM-CLI-02), providers (MPV1). Before projectctx/teamsvc.
     "teamext.py",  # team-external-gateway (TEG-1/2/4) — token store + ask/poll + A2A card; deps: team, fsatomic, yamlparse, utils
-    "statebuild.py",
-    "state.py",
     "render.py",
     "verify.py",
     "runs.py",
@@ -88,19 +85,16 @@ MODULES = [
     "anchorprogress.py",
     "cron.py",
     "cronsched.py",
-    "jobs.py",  # jobs-and-links (JL-1) — JobsRegistry; deps: registries (_PollingRegistry/_emit_scalar), cron (_curated_path_entries), fsatomic, paths, utils
+    "jobs.py",  # jobs-and-links (JL-1) — JobsRegistry; deps: storesvc, cron (_curated_path_entries), fsatomic, paths, utils
     "roadmapqueue.py",  # ORC2 (orchestrator-that-plans) — server-side execution queue; deps: fsatomic, utils, paths
     "agent_prompts",  # package folder — see _expand_module()
     "agent_types.py",
-    "integrity.py",
-    "integritycheck.py",
     "prompts.py",
     "coordination.py",
     "coordwake.py",
     "pausemgr.py",
     "readapi.py",
     "fsread.py",
-    "walls.py",
     "snapshots.py",  # Standard §20 (v19) file snapshots — DAH1; deps: fsatomic, utils, paths
     "principals.py",  # v40 §29.4/§36.4 — author principals + approvals; deps: fsatomic, utils
     "conformsvc.py",  # v40 §29 — GET /conformance; deps: nethttp, utils (conform imported lazily)

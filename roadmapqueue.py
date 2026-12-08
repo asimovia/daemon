@@ -30,6 +30,7 @@ import json
 from typing import Any, Dict, List, Tuple
 
 from fsatomic import atomic_write_json
+from storesvc import store_rows
 from utils import _iso_now, _log
 
 #: Hard cap. A queue longer than this is a mistake, not a plan.
@@ -124,18 +125,14 @@ class RoadmapQueueMixin:
         if not ids:
             return []
         try:
-            snap = self.state_manager.state()
+            done = {
+                str(i["id"])
+                for i in store_rows(self.paths.root, "initiatives", status="done")
+            }
         except Exception:  # noqa: BLE001 — a queue read must never raise
             return ids
-        by_id = {str(i.get("id")): i for i in (snap.get("initiatives") or [])}
-        kept: List[str] = []
-        for mid in ids:
-            it = by_id.get(mid)
-            # Unknown id: keep it. The snapshot may lag a just-created
-            # initiative, and dropping it would silently unstage work.
-            if it is None or str(it.get("status") or "") != "done":
-                kept.append(mid)
-        return kept
+        # Unknown ids are kept: dropping one would silently unstage work.
+        return [mid for mid in ids if mid not in done]
 
     def roadmap_queue_get_http(self) -> Tuple[int, Dict[str, Any]]:
         ids = self.roadmap_queue_ids()
@@ -229,14 +226,19 @@ class RoadmapQueueMixin:
             ids = self.roadmap_queue_ids()
         if not ids:
             try:
-                snap = self.state_manager.state() or {}
+                rows = store_rows(
+                    self.paths.root, "initiatives", status=",".join(RUNNABLE_STATUSES)
+                )
             except Exception:  # noqa: BLE001
-                snap = {}
-            ids = [
-                str(i.get("id"))
-                for i in (snap.get("initiatives") or [])
-                if str(i.get("status") or "").lower() in RUNNABLE_STATUSES
-            ]
+                rows = []
+            # active before next, then by id
+            rows.sort(
+                key=lambda i: (
+                    RUNNABLE_STATUSES.index(i.get("status") or "next"),
+                    str(i.get("id")),
+                )
+            )
+            ids = [str(i.get("id")) for i in rows]
         if not ids:
             return 409, {
                 "error": "nothing to run: no initiative is active or next",

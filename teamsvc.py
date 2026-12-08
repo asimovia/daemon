@@ -4,13 +4,13 @@ Initiative `agent-team` (ATM9, ATM10, ATM5). TeamMixin is inherited by the
 Daemon so every `self.*` (team_store, hub, chat_archive, conv_meta helpers)
 resolves on the combined instance — mirrors crud.py / chatsvc.py.
 
-The in-process data layer (schema, validation, CRUD, seed) lives in team.py
-(`TeamStore`, ATM2); this module is the WIRE + orchestration layer:
+The roster is the project store's `members` table (read by team.TeamStore;
+created and changed through the project tool). This module is the WIRE +
+orchestration layer:
 
-- ATM9: GET/POST/PATCH/DELETE /team[/<id>] mapped to TeamStore, each
-  mutation broadcasting `team.created|updated|deleted {id, ts}` on the
-  chat.* WS bus; GET /team decorates each member with a live `instances`
-  count (non-archived convs whose conv_meta.member == id).
+- GET /team/<id> — one member with its live `instances` count (non-archived
+  convs whose conv_meta.member == id) and, for the portal-token caller, an
+  external member's bearer token. POST /team/optional seeds opt-in cards.
 - ATM10: `_member_dispatch_prep` resolves a `member` on /chat/dispatch into
   (agent_type, client, model, effort) + enforces freeze-after-first-message
   and the singleton one-live-instance rule. `client` added DM-CLI-02
@@ -28,9 +28,9 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
+from storesvc import StoreError, store_rows
 from team import (
-    OPTIONAL_SEED_FILES,
-    SINGLE_AGENT_ID,
+    OPTIONAL_SEEDS,
     STRONGEST_MODEL_ALIAS,
     TeamError,
     _MEMBER_ID_RE,
@@ -52,7 +52,7 @@ _ANTHROPIC_VERSION = "2023-06-01"
 
 
 class TeamMixin:
-    # ── ATM9: /team HTTP CRUD ──────────────────────────────────────────
+    # ── ATM9: /team HTTP reads ─────────────────────────────────────────
     def _team_broadcast(self, event: str, mid: str) -> None:
         """Emit team.created|updated|deleted {id, ts} on the chat.* bus."""
         try:
@@ -89,16 +89,6 @@ class TeamMixin:
         """TEG-1 — exposure with the schema default (absent = internal)."""
         return str(fm.get("exposure") or "internal").strip().lower()
 
-    def team_list_http(self) -> Tuple[int, Dict[str, Any]]:
-        members = self.team_store.team_list()
-        counts = self._team_instance_counts()
-        for m in members:
-            m["instances"] = counts.get(str(m.get("id") or ""), 0)
-            # TEG-1 — normalise the default so pre-v1.30 member files read
-            # back as internal. The public list NEVER includes tokens.
-            m["exposure"] = self._member_exposure(m)
-        return 200, {"members": members, "count": len(members)}
-
     def team_get_http(
         self, mid: str, *, include_token: bool = False
     ) -> Tuple[int, Dict[str, Any]]:
@@ -119,21 +109,6 @@ class TeamMixin:
                 member["token"] = tok
         return 200, member
 
-    def team_create_http(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        if not isinstance(body, dict):
-            return 400, {"error": "JSON object body required"}
-        try:
-            member = self.team_store.team_create(body, today=_iso_now()[:10])
-        except TeamError as e:
-            return self._team_err(e)
-        mid = str(member["frontmatter"].get("id"))
-        # TEG-1 — a member BORN external gets its token minted right away
-        # (same rule as the internal→external PATCH transition).
-        if self._member_exposure(member.get("frontmatter") or {}) == "external":
-            member["token"] = TeamTokenStore(self.paths).ensure(mid)
-        self._team_broadcast("team.created", mid)
-        return 201, member
-
     def team_seed_optional_http(
         self, body: Dict[str, Any]
     ) -> Tuple[int, Dict[str, Any]]:
@@ -142,155 +117,25 @@ class TeamMixin:
         if not isinstance(body, dict):
             return 400, {"error": "JSON object body required"}
         ids = body.get("ids")
-        available = sorted(OPTIONAL_SEED_FILES)
+        available = sorted(OPTIONAL_SEEDS)
         if ids in (None, [], ""):
             return 200, {"available": available}
         if not isinstance(ids, list):
             return 400, {"error": "ids must be a list", "available": available}
         try:
             out = self.team_store.team_seed_optional([str(i) for i in ids])
-        except OSError as e:
+        except StoreError as e:
             return 500, {"error": f"could not write card: {e}"}
         for mid in out["written"]:
             self._team_broadcast("team.created", mid)
         return (201 if out["written"] else 200), {**out, "available": available}
 
-    def team_update_http(
-        self, mid: str, patch: Dict[str, Any]
-    ) -> Tuple[int, Dict[str, Any]]:
-        if not isinstance(patch, dict):
-            return 400, {"error": "JSON object body required"}
-        # TEG-1 — capture the PRE-patch exposure so the token lifecycle can
-        # key on the transition (mint on →external, revoke on →internal).
-        try:
-            before = self.team_store.team_get(mid)
-        except TeamError as e:
-            return self._team_err(e)
-        old_exposure = self._member_exposure(before.get("frontmatter") or {})
-        try:
-            member = self.team_store.team_update(mid, patch, today=_iso_now()[:10])
-        except TeamError as e:
-            return self._team_err(e)
-        if member.get("frontmatter") == before.get("frontmatter") and member.get(
-            "body"
-        ) == before.get("body"):
-            # No-op save (the cockpit PATCHes per section even when nothing
-            # changed, and TeamStore now skips the write): no token, no
-            # broadcast — the roster already reflects this state.
-            return 200, member
-        new_exposure = self._member_exposure(member.get("frontmatter") or {})
-        tokens = TeamTokenStore(self.paths)
-        if new_exposure == "external":
-            # Mint on internal→external (idempotent: an already-external
-            # member keeps its token — rotation is an explicit endpoint).
-            member["token"] = tokens.ensure(mid)
-        elif old_exposure == "external":
-            # Revoke: exposure flipped back to internal → the token entry is
-            # deleted atomically; any in-flight external caller 403s from
-            # its next request. (The Team UI's "Revoke access" is this PATCH.)
-            tokens.delete(mid)
-            _log(f"team: revoked external token for member {mid}")
-        # ATM14g — the engine dials are the one part of a member file that
-        # other state depends on, so a change to them is PUSHED to the convs
-        # bound to this member instead of waiting for each of them to be
-        # dispatched again. Gated on an actual engine change: saving a prompt
-        # must not silently release a conv the operator retuned by hand.
-        after_fm = member.get("frontmatter") or {}
-        if self._member_engine(after_fm) != self._member_engine(
-            before.get("frontmatter") or {}
-        ):
-            synced = self._team_sync_bound_convs(mid, after_fm)
-            if synced:
-                _log(
-                    f"team: engine change on {mid} applied to "
-                    f"{len(synced)} bound conv(s): {', '.join(synced)}"
-                )
-        # TMR3 — the operator's question after every save is "did this
-        # reach the agents that are already open?". Answer it in the save
-        # response: which live instances took the change now, and which
-        # are mid-turn and will take it on their next message (the running
-        # process keeps the argv it was launched with — we do not kill a
-        # turn in flight to apply a dial).
-        member["applied"] = self._team_applied_report(mid, before, member)
-        self._team_broadcast("team.updated", mid)
-        return 200, member
-
-    def team_delete_http(self, mid: str) -> Tuple[int, Dict[str, Any]]:
-        try:
-            self.team_store.team_delete(mid)
-        except TeamError as e:
-            return self._team_err(e)
-        # TMR2 — deleting a member is a change to the TEAM, not just one
-        # file: the chats running under it must keep working (an unbound
-        # conv keeps its engine dials and behaves like any agent the
-        # operator opened by hand — a dispatch naming a member that no
-        # longer exists is a 400 on every turn).
-        #
-        # GA-1 — the other half of TMR2 is gone because the problem is:
-        # the delegation graph used to be AUTHORED (`delegates_to` on every
-        # card), so deleting a member left stale references that had to be
-        # rewritten across the roster. The catalog is now DERIVED from the
-        # live roster on every spawn, so a deleted member simply stops
-        # existing for everyone, with nothing to rewire. `rewired_members`
-        # stays in the response as a permanently empty list: an older
-        # cockpit reads it, and reporting the field as absent would show
-        # its delete notice as a failure.
-        unbound = []
-        try:
-            unbound = self._team_unbind_convs(mid)
-        except Exception as e:  # noqa: BLE001 — the delete already happened
-            _log(f"team: unbinding convs of deleted member {mid} failed: {e}")
-        if unbound:
-            _log(f"team: deleted {mid} — unbound {len(unbound)} conv(s)")
-        self._team_broadcast("team.deleted", mid)
-        return 200, {
-            "ok": True,
-            "deleted": mid,
-            "rewired_members": [],
-            "unbound_convs": unbound,
-        }
-
-    def team_duplicate_http(self, mid: str) -> Tuple[int, Dict[str, Any]]:
-        """TMR3 — POST /team/<id>/duplicate. The whole card, new id."""
-        try:
-            member = self.team_store.team_duplicate(mid, today=_iso_now()[:10])
-        except TeamError as e:
-            return self._team_err(e)
-        new_id = str((member.get("frontmatter") or {}).get("id") or "")
-        self._team_broadcast("team.created", new_id)
-        return 201, member
-
-    def _team_unbind_convs(self, member: str) -> list:
-        """Clear the member binding on every conv that was an instance of
-        `member`, keeping its engine dials. Returns the convs touched."""
-        touched = []
-        try:
-            meta = self._conv_meta_load()
-        except Exception:  # noqa: BLE001
-            return touched
-        for conv, entry in list((meta or {}).items()):
-            if not isinstance(entry, dict):
-                continue
-            if str(entry.get("member") or "").strip() != member:
-                continue
-            agent_type, agent_id = self._conv_meta_get(conv)
-            try:
-                # `member=""` deletes the key (see _conv_meta_set) and
-                # broadcasts conv.meta_updated, so open cockpits drop the
-                # member badge without a reload.
-                self._conv_meta_set(conv, agent_type, agent_id, member="")
-            except Exception as e:  # noqa: BLE001
-                _log(f"team: unbind failed for conv {conv}: {e}")
-                continue
-            touched.append(conv)
-        return touched
-
     def _apply_become(self, conv: str, member: str) -> bool:
         """GA-3 — the agent asked to BE somebody else from its next turn.
 
         Rebinds the conv to `member`, which is all it takes: the next
-        briefing reads the bound member for its prompt (`_section_member`),
-        its knowledge slice (`member_context`) and its system boundary, so
+        briefing reads the bound member's role prompt and knowledge slice
+        (`base --for <member>`) and its system boundary, so
         one sidecar field changes who this session is.
 
         What it deliberately does NOT change is the CLIENT. Switching CLI
@@ -359,48 +204,6 @@ class TeamMixin:
             )
         except Exception as e:  # noqa: BLE001 — a notice must never break a turn
             _log(f"become: notice failed for {conv}: {e}")
-
-    def _team_applied_report(
-        self, mid: str, before: Dict[str, Any], after: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """TMR3 — where this save landed: the live instances of `mid`,
-        split into the ones that will run the new config on their next
-        message and the ones that are mid-turn right now.
-
-        `profile_changed` says the init prompt itself moved, which is what
-        makes the next turn re-inject the member profile (chatspawn reads
-        the same revision marker)."""
-        engine_changed = self._member_engine(
-            after.get("frontmatter") or {}
-        ) != self._member_engine(before.get("frontmatter") or {})
-        profile_changed = (after.get("body") or "") != (before.get("body") or "")
-        convs, busy = [], []
-        try:
-            meta = self._conv_meta_load()
-        except Exception:  # noqa: BLE001
-            meta = {}
-        for conv, entry in (meta or {}).items():
-            if not isinstance(entry, dict):
-                continue
-            if str(entry.get("member") or "").strip() != mid:
-                continue
-            try:
-                if self.chat_archive.is_archived(conv):
-                    continue
-            except Exception:  # noqa: BLE001
-                pass
-            convs.append(conv)
-            try:
-                if self.chat_sessions.has(conv):
-                    busy.append(conv)
-            except Exception:  # noqa: BLE001
-                pass
-        return {
-            "convs": sorted(convs),
-            "busy": sorted(busy),
-            "engine_changed": engine_changed,
-            "profile_changed": profile_changed,
-        }
 
     @staticmethod
     def _team_err(e: TeamError) -> Tuple[int, Dict[str, Any]]:
@@ -676,25 +479,56 @@ class TeamMixin:
             "effort": "" if effort in ("", "default") else effort,
         }
 
+    def _team_watch_engines(self, project_id: Optional[str]) -> None:
+        """Keep open convs on their member's engine. The roster is edited
+        through the tool (`set <member> provider=… model=… effort=…`) by the
+        cockpit, an agent CLI or a checkout, so the daemon learns of it from
+        the store watcher: on every change it compares each member's engine
+        with the last one seen and re-stamps the convs bound to the members
+        that moved. Registered once per project context."""
+        seen: Dict[str, Dict[str, str]] = {}
+
+        def engines() -> Dict[str, Tuple[Dict[str, str], Dict[str, Any]]]:
+            rows = store_rows(self.team_store.paths.root, "members")
+            return {
+                str(r["id"]): (self._member_engine(r), r) for r in rows if r.get("id")
+            }
+
+        def sync() -> None:
+            prev = getattr(self._req_local, "project_id", None)
+            try:
+                self._set_req_project(project_id)
+                for mid, (engine, fm) in engines().items():
+                    if mid in seen and seen[mid] != engine:
+                        touched = self._team_sync_bound_convs(mid, fm)
+                        if touched:
+                            _log(
+                                f"team: {mid} engine changed; re-stamped {len(touched)} conv(s)"
+                            )
+                    seen[mid] = engine
+            finally:
+                self._set_req_project(prev)
+
+        prev = getattr(self._req_local, "project_id", None)
+        try:
+            self._set_req_project(project_id)
+            seen.update({mid: e for mid, (e, _) in engines().items()})
+            self.store_watcher.listeners.append(sync)
+        finally:
+            self._set_req_project(prev)
+
     def _team_sync_bound_convs(self, member: str, fm: Dict[str, Any]) -> list:
-        """Stamp the member's engine onto every live conv bound to it.
-
-        This is the whole point of ATM14: editing a member's Client/LLM/effort
-        is a state change that must land on the agents already open under that
-        profile, permanently. Writing it into each conv's sidecar gets all
-        three properties at once — it survives a daemon restart (it is on
-        disk), it reaches every open cockpit tab (each `_conv_meta_set`
-        broadcasts `conv.meta_updated`), and it is already in force on the very
-        next turn, including a turn chained from a queued message (which
-        carries no member and reads exactly this sidecar).
-
-        A per-conv retune made AFTER the save still wins — until the next save.
-        Returns the convs actually touched."""
+        """Stamp the member's engine onto every live conv bound to it, so the
+        next turn (a queued one included, which carries no member and reads
+        the sidecar) runs it, every tab sees it (`conv.meta_updated`) and it
+        survives a restart. A pin chosen in a chat header stops winning: the
+        operator just chose the card's engine again. Returns the convs
+        touched."""
         engine = self._member_engine(fm)
         touched = []
         try:
             meta = self._conv_meta_load()
-        except Exception:  # noqa: BLE001 — a sync failure must not fail the save
+        except Exception:  # noqa: BLE001 — a sync failure must not stop the watch
             return touched
         for conv, entry in list((meta or {}).items()):
             if not isinstance(entry, dict):
@@ -706,15 +540,11 @@ class TeamMixin:
                     continue
             except Exception:  # noqa: BLE001
                 pass
-            # ES-1 — saving the card is the operator choosing the card's
-            # engine again: a client picked in the chat header stops winning,
-            # in the daemon and in every tab (a tab may hold a pin it has not
-            # sent yet, so the event goes out whether or not one was stored).
             if entry.get("engine_pin"):
                 self._conv_meta_bookkeeping(conv, engine_pin=None)
             try:
                 self.hub.broadcast({"type": "conv.engine_unpinned", "conv": conv})
-            except Exception:  # noqa: BLE001 — a notice never fails the save
+            except Exception:  # noqa: BLE001 — a notice never fails the sync
                 pass
             current = {k: str(entry.get(k) or "") for k in engine}
             if current == engine:
@@ -727,94 +557,6 @@ class TeamMixin:
                 continue
             touched.append(conv)
         return touched
-
-    def _team_upgrade_for_project(self) -> None:
-        """HD-10/GA-1 — bring THIS project's roster up to the current
-        standard without touching the operator's prose: migrate the cards
-        to the minimal schema, then offer any canonical member added since
-        this cluster was seeded. Both are idempotent and both run on the
-        current project's TeamStore.
-
-        GA-1 — this hook is how every project on the machine gets migrated:
-        it fires the first time the daemon resolves each one, so there is
-        no migration script to run and no project that silently stays on
-        the old eighteen-key shape."""
-        try:
-            touched = self.team_store.migrate_to_minimal_schema()
-            if touched:
-                _log(f"team: migrated {', '.join(touched)} to the minimal schema")
-            self._team_collapse_to_single_agent()
-            added = self.team_store.ensure_canonical_members()
-            if added:
-                _log(f"team: base team — wrote {', '.join(added)}")
-                for mid in added:
-                    self._team_broadcast(
-                        "team.updated" if mid == SINGLE_AGENT_ID else "team.created",
-                        mid,
-                    )
-                # BT-1 — a consultant added here is `exposure: external`,
-                # and an external member without a token is a gateway that
-                # answers nobody. Same idempotent mint the boot path runs.
-                from teamext import TeamTokenStore
-
-                TeamTokenStore(self.team_store.paths).ensure_for_external(
-                    self.team_store
-                )
-        except Exception as e:  # noqa: BLE001 — never block a project resolve
-            _log(f"team upgrade skipped: {e}")
-
-    def _team_collapse_to_single_agent(self) -> None:
-        """GA-6 — run the single-agent migration and repoint what it moved.
-
-        Two halves that must not be separated. `TeamStore` renames the
-        Architect card to `a01` and archives the seeded cast; this then
-        rewrites the conv sidecars, because a conv whose `member` no longer
-        resolves is not a cosmetic problem — it loses its model dial, its
-        effort, and the slice of the knowledge tree its card declared, and
-        it does so silently (`bound_member()` swallows every failure by
-        design, so a briefing never dies over a roster edit).
-
-        Convs bound to an ARCHIVED member keep their binding. The card is
-        still on disk under `.archive/`, the operator may well put it back,
-        and pointing a deployer's session at `a01` would rewrite history
-        that the cockpit shows as that member's own thread."""
-        try:
-            moved = self.team_store.migrate_to_single_agent()
-        except Exception as e:  # noqa: BLE001 — never block a project resolve
-            _log(f"team: single-agent migration skipped: {e}")
-            return
-        renamed = moved.get("renamed") or []
-        archived = moved.get("archived") or []
-        for old_id in renamed:
-            n = self._team_repoint_convs(old_id, SINGLE_AGENT_ID)
-            _log(
-                f"team: {old_id} → {SINGLE_AGENT_ID} "
-                f"({n} conv{'' if n == 1 else 's'} repointed)"
-            )
-            self._team_broadcast("team.deleted", old_id)
-            self._team_broadcast("team.created", SINGLE_AGENT_ID)
-        if archived:
-            _log(f"team: archived {', '.join(archived)} to team/.archive/")
-            for mid in archived:
-                self._team_broadcast("team.deleted", mid)
-
-    def _team_repoint_convs(self, old_id: str, new_id: str) -> int:
-        """Every conv bound to `old_id` becomes bound to `new_id`. Count."""
-        n = 0
-        try:
-            meta = self._conv_meta_load() or {}
-        except Exception:  # noqa: BLE001
-            return 0
-        for conv, entry in list(meta.items()):
-            if str((entry or {}).get("member") or "").strip() != old_id:
-                continue
-            try:
-                agent_type, agent_id = self._conv_meta_get(conv)
-                self._conv_meta_set(conv, agent_type, agent_id, member=new_id)
-                n += 1
-            except Exception as e:  # noqa: BLE001
-                _log(f"team: could not repoint conv {conv}: {e}")
-        return n
 
     def _team_backfill_for(self, project_id: Optional[str]) -> None:
         """Run the coordinator backfill against ONE project, whatever project
@@ -830,7 +572,6 @@ class TeamMixin:
         prev = getattr(self._req_local, "project_id", None)
         try:
             self._set_req_project(project_id)
-            self._team_upgrade_for_project()
             self._team_backfill_onboarding()
         finally:
             self._set_req_project(prev)
@@ -1077,26 +818,17 @@ class TeamMixin:
         return out
 
     def _knowledge_branch_ids(self) -> list:
-        """GA-4 — the top-level branch ids of this project's knowledge tree.
-
-        Read straight from `context/_index.yaml` rather than through the
-        /knowledge endpoint: this runs inside a request that already has
-        the project bound, and the draft only needs the ids."""
+        """GA-4 — the top-level nodes of this project's context map: docs
+        rows that carry a `node` and no `parent` (§3.5)."""
         try:
-            from yamlparse import parse_simple_yaml
-
-            data = parse_simple_yaml(
-                (self.paths.meshkore / "context" / "_index.yaml").read_text(
-                    encoding="utf-8", errors="replace"
-                )
-            )
-        except Exception:  # noqa: BLE001 — no tree, no suggestions
+            rows = store_rows(self.paths.root, "docs")
+        except Exception:  # noqa: BLE001 — no map, no suggestions
             return []
-        out = []
-        for n in data.get("nodes") or []:
-            if isinstance(n, dict) and n.get("id") and not n.get("parent"):
-                out.append(str(n["id"]).strip())
-        return out
+        return sorted(
+            str(r["node"]).strip()
+            for r in rows
+            if r.get("node") and not r.get("parent")
+        )
 
     @staticmethod
     def _parse_json_object(text: str) -> Any:

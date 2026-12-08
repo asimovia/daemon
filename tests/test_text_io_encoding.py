@@ -24,8 +24,16 @@ def _unencoded_calls(src: str):
         if isinstance(f, ast.Attribute) and f.attr in ("read_text", "write_text"):
             out.append((n.lineno, f.attr))
         elif isinstance(f, ast.Name) and f.id == "open":
-            mode = n.args[1] if len(n.args) > 1 else next((k.value for k in n.keywords if k.arg == "mode"), None)
-            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value:
+            mode = (
+                n.args[1]
+                if len(n.args) > 1
+                else next((k.value for k in n.keywords if k.arg == "mode"), None)
+            )
+            if (
+                isinstance(mode, ast.Constant)
+                and isinstance(mode.value, str)
+                and "b" in mode.value
+            ):
                 continue
             if mode is not None and not isinstance(mode, ast.Constant):
                 continue
@@ -57,4 +65,9 @@ def test_the_check_catches_each_form():
         "open(f, 'rb')\n"
         "open(f, 'w', encoding='utf-8')\n"
     )
-    assert [c for _, c in _unencoded_calls(src)] == ["read_text", "write_text", "open", "open"]
+    assert [c for _, c in _unencoded_calls(src)] == [
+        "read_text",
+        "write_text",
+        "open",
+        "open",
+    ]

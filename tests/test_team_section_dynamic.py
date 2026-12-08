@@ -15,6 +15,7 @@ route around.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Callable
@@ -22,20 +23,24 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import daemon as d  # type: ignore[import-not-found]  # noqa: E402
-from team import TeamStore  # noqa: E402
+from conftest import store_call  # noqa: E402
 
 
 def _roster(root: Path, **members: dict) -> None:
-    class _P:
-        team_dir = root / ".meshkore/team"
-
-    store = TeamStore(_P())
+    """Members through the project tool. GA-3 — the catalog line is the
+    first SENTENCE of the prompt, so the body is what a test controls."""
     for mid, fm in members.items():
-        # GA-3 — the catalog line is the first SENTENCE of the prompt, so
-        # the body is what a test controls, not an `owns` field.
-        payload = {"id": mid, "model": "opus", "body": f"{mid} profile.\n"}
-        payload.update(fm)
-        store.team_create(payload, today="2026-09-26")
+        fields = {"title": mid, "model": "opus", "body": f"{mid} profile.\n", **fm}
+        store_call(
+            root,
+            "new",
+            "members",
+            f"id={mid}",
+            *[
+                f"{k}={json.dumps(v) if isinstance(v, list) else v}"
+                for k, v in fields.items()
+            ],
+        )
 
 
 def _section(root: Path, conv: str) -> str:
@@ -114,8 +119,6 @@ def test_a_team_of_one_says_so(cluster: Callable[[str], Path]) -> None:
     up inventing one."""
     root = cluster("empty")
     _roster(root, developer={"body": "Implements things.\n"})
-    import json
-
     paths = d.Paths(root)
     paths.runtime.mkdir(parents=True, exist_ok=True)
     (paths.runtime / "conv_meta.json").write_text(
@@ -124,52 +127,3 @@ def test_a_team_of_one_says_so(cluster: Callable[[str], Path]) -> None:
     out = _section(root, "developer-1")
     assert "only member of this team" in out
     assert "### Catalog" not in out
-
-
-# ── TMR3 · an edited profile reaches a session that is already open ────
-
-
-def _pipeline(root: Path, **kw):
-    paths = d.Paths(root)
-    return d.BriefingPipeline(
-        paths=paths,
-        cluster=d.Cluster(paths),
-        identity="id-x",
-        conv="developer-1",
-        user_text="hi",
-        agent_type="custom",
-        **kw,
-    )
-
-
-def test_profile_is_injected_once_on_the_first_turn(
-    cluster: Callable[[str], Path],
-) -> None:
-    bp = _pipeline(cluster("empty"), member_body="Standing instructions.")
-    bp.is_first_turn = True
-    out = bp._section_member()
-    assert "Team member profile (your standing instructions)" in out
-    assert "Standing instructions." in out
-
-
-def test_an_unchanged_profile_is_not_repeated(cluster: Callable[[str], Path]) -> None:
-    bp = _pipeline(cluster("empty"), member_body="Standing instructions.")
-    bp.is_first_turn = False
-    assert bp._section_member() == ""
-
-
-def test_an_edited_profile_is_re_injected_and_labelled(
-    cluster: Callable[[str], Path],
-) -> None:
-    """The operator rewrote the member card mid-conversation: the agent has
-    to be told the new text REPLACES what it was given on turn 1."""
-    bp = _pipeline(
-        cluster("empty"),
-        member_body="New standing instructions.",
-        member_profile_changed=True,
-    )
-    bp.is_first_turn = False
-    out = bp._section_member()
-    assert "UPDATED (replaces your standing instructions)" in out
-    assert "this text wins" in out
-    assert "New standing instructions." in out

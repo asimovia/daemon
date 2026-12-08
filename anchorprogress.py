@@ -1,24 +1,27 @@
-"""anchorprogress.py — extracted from anchor.py (daemon-architecture-v2 Phase 3d).
+"""anchorprogress.py — AnchorProgressMixin: what a turn did to its task.
 
-AnchorProgressMixin: methods moved VERBATIM out of AnchorMixin; Daemon inherits both so
-every self.* resolves on the combined instance -> byte-identical."""
+Mid-turn ⟦anchor⟧ progress (`set <task> status=…`), the durable per-task
+resolution written when a turn ends (the task's `resolution` field plus
+`completed_at` / `failed_at` / `resolved_by` / `commit_shas`), the anchor
+rejected / missing signals and the `conv.activity` broadcast. Task writes go
+through the project tool (storesvc.py)."""
 
 from __future__ import annotations
 
-import re
+import json
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
-from cluster import _patch_frontmatter
 from prompts import _agent_type_from_conv_slug, _agent_type_normalised
-from utils import _iso_now, _log, parse_frontmatter
+from storesvc import StoreError, store_json
+from utils import _iso_now, _log
 
 # Standard v26 — cap the persisted resolution so a runaway final can't
-# bloat the task file. The Output Contract keeps summaries small anyway.
+# bloat the task record. The Output Contract keeps summaries small anyway.
 _RESOLUTION_MAX_CHARS = 4000
 
 # QX5 — bound the files/commits we record per task so an outsized turn
-# (or a noisy parallel window) can't bloat the task file.
+# (or a noisy parallel window) can't bloat the task record.
 _MAX_FILES = 60
 _MAX_COMMITS = 25
 
@@ -99,17 +102,11 @@ def _resolution_facts(files: List[str], commits: List[str], total_tokens: int) -
     return out
 
 
-def _upsert_body_section(text: str, heading: str, content: str) -> str:
-    """Replace the `## <heading>` section (heading line through the line
-    before the next `## ` or EOF) with `content`, or append it if absent.
-    Everything else in the file — frontmatter, the original spec body —
-    is preserved verbatim."""
-    section = f"## {heading}\n\n{content.rstrip()}\n"
-    pattern = re.compile(rf"^## {re.escape(heading)}[ \t]*$.*?(?=^## |\Z)", re.M | re.S)
-    if pattern.search(text):
-        return pattern.sub(section, text, count=1)
-    sep = "" if text.endswith("\n") else "\n"
-    return f"{text}{sep}\n{section}"
+def _set_fields(fields: Dict[str, Any]) -> List[str]:
+    """`field=value` argv for the tool's `set` (lists as JSON)."""
+    return [
+        f"{k}={json.dumps(v) if isinstance(v, list) else v}" for k, v in fields.items()
+    ]
 
 
 class AnchorProgressMixin:
@@ -151,44 +148,19 @@ class AnchorProgressMixin:
     def _handle_anchor_progress(
         self, conv: str, payload: Dict[str, Any], *, raw: str
     ) -> None:
-        """Mid-turn task transition. Writes `status: done` (or whatever
-        the payload specifies) to the task .md and broadcasts."""
+        """Mid-turn task transition: `set <task> status=<status>` (default
+        `done`) and broadcast."""
         tid = str(payload.get("t") or "").strip()
         new_status = str(payload.get("status") or "done").strip()
         if not self._TASK_ID_RE.match(tid):
             _log(f"anchor-progress: invalid task id {tid!r} from conv {conv}")
             return
-        path = self._find_task(tid)
-        if not path:
-            _log(f"anchor-progress: task {tid} not found on disk (conv {conv})")
+        if not self._task_exists(tid):
+            _log(f"anchor-progress: task {tid} not found (conv {conv})")
             return
         try:
-            text = path.read_text(encoding="utf-8")
-            today = _iso_now()[:10]
-            new = re.sub(
-                r"^status:\s*\S+\s*$",
-                f"status: {new_status}",
-                text,
-                count=1,
-                flags=re.M,
-            )
-            if new == text:
-                # No status line — insert after the opening ---
-                new = re.sub(
-                    r"^---\s*$\n",
-                    f"---\nstatus: {new_status}\n",
-                    text,
-                    count=1,
-                    flags=re.M,
-                )
-            new = re.sub(r"^updated:.*$", f"updated: {today}", new, count=1, flags=re.M)
-            if new == text and "updated:" not in new:
-                # No updated line — append within frontmatter
-                new = re.sub(
-                    r"(---\s*$)", f"updated: {today}\n\\1", new, count=1, flags=re.M
-                )
-            path.write_text(new, encoding="utf-8")
-        except Exception as e:
+            row = store_json(self.paths.root, ["set", tid, f"status={new_status}"])
+        except StoreError as e:
             _log(f"anchor-progress: write failed for task {tid}: {e}")
             return
         try:
@@ -197,13 +169,12 @@ class AnchorProgressMixin:
                     "type": "conv.task_completed",
                     "conv": conv,
                     "task_id": tid,
-                    "new_status": new_status,
+                    "new_status": row.get("status") or new_status,
                     "ts": _iso_now(),
                 }
             )
-            self.state_manager.rebuild(broadcast=True)
         except Exception as e:
-            _log(f"task_completed broadcast/rebuild failed: {e}")
+            _log(f"task_completed broadcast failed: {e}")
 
     def _persist_task_resolution(
         self,
@@ -218,20 +189,20 @@ class AnchorProgressMixin:
 
         Called from the runner's emit-final path for EVERY conv. If the
         conv was anchored to a task and that task is now `done`, stamp the
-        task .md with `completed_at` / `resolved_by` / `resolved_by_conv`
-        and write the turn's Output-Contract summary into the
-        `## Resolution` body section. Quiet on any failure — persistence
-        must never block the final broadcast.
+        task with `completed_at` / `resolved_by` / `resolved_by_conv` and
+        write the turn's Output-Contract summary into its `resolution`
+        field. Quiet on any failure — persistence must never block the
+        final broadcast.
 
         CTX/QX — records a resolution for BOTH outcomes so the cockpit's RES
         line always has content + the right colour:
           • SUCCESS (exit 0 + status `done`) → `completed_at`/`resolved_by` +
             the Output-Contract summary (cockpit paints it BLUE).
           • FAILURE (non-zero exit) → mark the task `blocked` + `failed_at` and
-            write the failure reason into `## Resolution` (cockpit paints it
+            write the failure reason into `resolution` (cockpit paints it
             RED — "hay que atenderlo"), UNLESS the task is already `done` (a
             late non-zero on resolved work must not reopen it).
-        Skips only when the conv has no anchored task, the task file is gone,
+        Skips only when the conv has no anchored task, the task is gone,
         or (success branch) the agent didn't mark it `done`. Quiet on any
         failure — persistence must never block the final broadcast.
         """
@@ -240,12 +211,10 @@ class AnchorProgressMixin:
             tid = (meta.get("task_id") or "").strip()
             if not tid or not self._TASK_ID_RE.match(tid):
                 return
-            path = self._find_task(tid)
-            if not path:
+            task = self._store_row("tasks", tid)
+            if task is None:
                 return
-            text = path.read_text(errors="replace", encoding="utf-8")
-            fm = parse_frontmatter(text)
-            status = str(fm.get("status") or "").strip().lower()
+            status = str(task.get("status") or "").strip().lower()
             now = _iso_now()
             summary = (final_text or "").strip()
 
@@ -282,18 +251,16 @@ class AnchorProgressMixin:
                 }
                 if commits:
                     fm_patch["commit_shas"] = commits
-                _patch_frontmatter(path, fm_patch)
                 # No "who/when" prose prefix — the who (`resolved_by`) and
-                # when (`failed_at`) live in frontmatter and the cockpit
-                # renders them separately. The body carries only what's
+                # when (`failed_at`) are fields the cockpit renders
+                # separately. The resolution carries only what's
                 # actionable: WHY it failed + what it touched.
                 body = f"**Failed — exit {exit_code}.**\n\n{reason}"
                 facts = _resolution_facts(files, commits, total_tokens)
                 if facts:
                     body += f"\n\n{facts}"
-                text2 = path.read_text(errors="replace", encoding="utf-8")
-                path.write_text(_upsert_body_section(text2, "Resolution", body), encoding="utf-8")
-                self.state_manager.rebuild(broadcast=True)
+                fm_patch["resolution"] = body
+                store_json(self.paths.root, ["set", tid] + _set_fields(fm_patch))
                 return
 
             # ── SUCCESS branch — only `done` tasks carry a resolution. ───────
@@ -312,7 +279,6 @@ class AnchorProgressMixin:
             }
             if commits:
                 fm_patch["commit_shas"] = commits  # documented v26 field
-            _patch_frontmatter(path, fm_patch)
             if len(summary) > _RESOLUTION_MAX_CHARS:
                 summary = summary[:_RESOLUTION_MAX_CHARS].rstrip() + "\n\n…(truncated)"
             # The resolution body is now pure signal: the agent's own
@@ -320,15 +286,14 @@ class AnchorProgressMixin:
             # files + tokens) and the changed-files list. Dropped the
             # "_Resolved by <agent> via <conv>_" prefix — the operator
             # doesn't care which ephemeral subagent ran it (that's obvious),
-            # and who/when already live in frontmatter (`resolved_by`,
-            # `completed_at`), which the cockpit shows on its own line.
+            # and who/when are fields (`resolved_by`, `completed_at`), which
+            # the cockpit shows on its own line.
             body = summary
             facts = _resolution_facts(files, commits, total_tokens)
             if facts:
                 body += f"\n\n{facts}"
-            text2 = path.read_text(errors="replace", encoding="utf-8")  # re-read after fm patch
-            path.write_text(_upsert_body_section(text2, "Resolution", body), encoding="utf-8")
-            self.state_manager.rebuild(broadcast=True)
+            fm_patch["resolution"] = body
+            store_json(self.paths.root, ["set", tid] + _set_fields(fm_patch))
         except Exception as e:
             _log(f"_persist_task_resolution failed for {conv}: {e}")
 

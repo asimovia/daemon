@@ -18,6 +18,7 @@ from pathlib import Path
 
 from http_server import PoolHTTPServer, _build_tls_context
 from tlsrenew import DEFAULT_SOURCE, refresh_tls_if_expiring
+from storesvc import ProjectStoreSweeper
 from quotaprober import QuotaProber
 from routes import make_handler
 from selfupdate import VersionWatcher
@@ -99,7 +100,7 @@ class LifecycleMixin:
         self._write_runtime()
         # py-1.10.17 — Initialise the debug stream singleton FIRST so
         # boot-time `_log()` calls below already land in debug.jsonl.
-        # py-1.10.21 — Honour `cluster.yaml.debug.enabled: false` for
+        # py-1.10.21 — Honour cluster config `debug.enabled: false` for
         # downstream clusters that don't want the disk footprint.
         # Default is ON (this is MeshKore-native dogfooding).
         # DM7 — _DEBUG_LOG lives in utils.py. set_debug_log() wires it
@@ -114,10 +115,10 @@ class LifecycleMixin:
             )
         else:
             set_debug_log(None)
-            _log("debug stream: disabled by cluster.yaml.debug.enabled=false")
+            _log("debug stream: disabled by `debug.enabled` (cluster config)=false")
         handler = make_handler(self)
         # py-1.12.24 — Bounded worker pool. Cap configurable via
-        # cluster.yaml.daemon.http.max_workers (default 64). Prevents
+        # cluster config `daemon.http.max_workers` (default 64). Prevents
         # the unbounded thread spawn that caused the 2026-06-10 hang.
         d_block = (
             self.cluster.data.get("daemon")
@@ -219,7 +220,7 @@ class LifecycleMixin:
             f"tls={'on (daemon.meshkore.com)' if self.tls_enabled else 'off'})"
         )
         # D-CRON-02: start the scheduler. Ticks every 10s in a background
-        # thread; cluster.yaml.crons jobs fire from here, no LaunchAgent.
+        # thread; `crons` (cluster config) jobs fire from here, no LaunchAgent.
         # OC-1 (daemon-centralized) — start cron for EVERY registered project,
         # not just the default. Default mode = exactly one context (the boot
         # project) → identical to before; multi-project / future server mode →
@@ -231,8 +232,12 @@ class LifecycleMixin:
         # Initiative `quota-aware-dispatch`.
         self.quota_prober = QuotaProber(self)
         self.quota_prober.start()
+        # Standard v43 §46 — keep every project's store warm and the state of
+        # the members this daemon runs current, through the standard's tool.
+        self.project_store_sweeper = ProjectStoreSweeper(self)
+        self.project_store_sweeper.start()
         # py-1.12.1 — Periodic CDN poll + idle-aware self-update. Honors
-        # cluster.yaml.daemon.auto_update (opt-out) and
+        # cluster config `daemon.auto_update` (opt-out) and
         # auto_update_check_interval_sec (default 30 min). Keeps fleets
         # of long-running daemons current without operator action.
         self.version_watcher = VersionWatcher(self)
@@ -251,7 +256,7 @@ class LifecycleMixin:
             try:
                 for _ctx in self._registry.built_contexts():
                     _ctx.cron_scheduler.stop()
-                    # JL-1: stop WATCHING jobs.yaml — deliberately NOT the
+                    # JL-1: stop WATCHING the jobs record — deliberately NOT the
                     # child processes. A daemon restart (self-update) must
                     # not take the operator's dev servers down; the next
                     # boot re-adopts the ones still alive.
@@ -261,6 +266,8 @@ class LifecycleMixin:
             try:
                 if getattr(self, "quota_prober", None) is not None:
                     self.quota_prober.stop()
+                if getattr(self, "project_store_sweeper", None) is not None:
+                    self.project_store_sweeper.stop()
             except Exception:
                 pass
             try:
@@ -356,24 +363,22 @@ class LifecycleMixin:
         # Let the broadcast flush before tearing down
         time.sleep(0.2)
         self.hub.shutdown()
-        self.state_manager.shutdown()
+        self.store_watcher.shutdown()
         if self.server is not None:
             threading.Thread(target=self.server.shutdown, daemon=True).start()
 
     def cleanup(self) -> None:
         try:
-            if (
-                self.paths.pid_file.exists()
-                and self.paths.pid_file.read_text(encoding="utf-8").strip() == str(os.getpid())
-            ):
+            if self.paths.pid_file.exists() and self.paths.pid_file.read_text(
+                encoding="utf-8"
+            ).strip() == str(os.getpid()):
                 self.paths.pid_file.unlink()
         except OSError:
             pass
         try:
-            if (
-                self.paths.port_file.exists()
-                and self.paths.port_file.read_text(encoding="utf-8").strip() == str(self.port)
-            ):
+            if self.paths.port_file.exists() and self.paths.port_file.read_text(
+                encoding="utf-8"
+            ).strip() == str(self.port):
                 self.paths.port_file.unlink()
         except OSError:
             pass

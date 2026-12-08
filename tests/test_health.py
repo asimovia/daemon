@@ -21,7 +21,6 @@ def test_health_shape(daemon: Daemon) -> None:
     # ever drops, the cockpit's feature-gap detector lights up.
     for must_have in (
         "health",
-        "state",
         "chat",
         "chat.snapshot.v1",
         "diagnostics.sigusr1.v1",  # py-1.12.24 DM2

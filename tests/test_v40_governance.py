@@ -20,7 +20,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import team as team_mod  # noqa: E402
 from conformsvc import ConformanceMixin  # noqa: E402
 from convmeta import ConvMetaMixin  # noqa: E402
 from coordination import CoordinationMixin  # noqa: E402
@@ -29,13 +28,9 @@ from principals import PrincipalsMixin, report_commits  # noqa: E402
 from team import (  # noqa: E402
     A01_BODY,
     BASE_TEAM,
-    OPTIONAL_SEED_FILES,
+    OPTIONAL_SEEDS,
     TeamStore,
-    TeamValidationError,
-    body_is_shipped,
-    serialise_member,
-    split_member_file,
-    validate_member,
+    seed_members,
 )
 
 
@@ -293,76 +288,44 @@ def test_no_findings_no_line(tmp_path: Path) -> None:
 # ── E4a/c/d: team ──────────────────────────────────────────────────────
 
 
-def _fm(**kw: Any) -> Dict[str, Any]:
-    return {"id": "rev", "title": "R", "client": "claude-code", "model": "opus", **kw}
+def _store_project(root: Path) -> Path:
+    import shutil
 
+    from conftest import STANDARD_TOOL
+    from storesvc import store_init
 
-def test_can_be_validation() -> None:
-    validate_member(_fm(can_be=["reviewer", "tester"]))
-    validate_member(_fm())  # optional
-    with pytest.raises(TeamValidationError):
-        validate_member(_fm(can_be=["merger"]))
-    with pytest.raises(TeamValidationError):
-        validate_member(_fm(can_be="reviewer"))
-
-
-def test_can_be_round_trips_through_the_card() -> None:
-    text = serialise_member(_fm(can_be=["reviewer"]), "# R\n")
-    fm, _ = split_member_file(text)
-    assert fm["can_be"] == ["reviewer"]
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    store_init(root, "governance")
+    return root
 
 
 def test_optional_seeds_are_not_auto_added(tmp_path: Path) -> None:
-    store = TeamStore(_Paths(tmp_path))
-    assert store.seed_defaults() == len(BASE_TEAM)
-    store.ensure_canonical_members()
-    store.migrate_to_single_agent()
+    root = _store_project(tmp_path)
+    assert sorted(seed_members(root, BASE_TEAM)) == sorted(BASE_TEAM)
+    store = TeamStore(_Paths(root))
     assert sorted(store.ids()) == sorted(BASE_TEAM)
     for mid in ("planner", "reviewer", "tester"):
-        fm, _ = split_member_file(OPTIONAL_SEED_FILES[mid])
-        validate_member(fm)
+        fm, _ = OPTIONAL_SEEDS[mid]
         assert fm["can_be"]
 
 
-def test_optional_seed_on_request_and_survives_migration(tmp_path: Path) -> None:
-    store = TeamStore(_Paths(tmp_path))
-    store.seed_defaults()
+def test_optional_seed_on_request_never_overwrites(tmp_path: Path) -> None:
+    root = _store_project(tmp_path)
+    seed_members(root, BASE_TEAM)
+    store = TeamStore(_Paths(root))
     out = store.team_seed_optional(["reviewer", "tester", "bogus"])
     assert out["written"] == ["reviewer", "tester"]
     assert {s["id"] for s in out["skipped"]} == {"bogus"}
-    assert store.team_seed_optional(["reviewer"])["written"] == []  # never overwrites
-    # `tester` is a retired v29 seed id; the opt-in v40 card must survive.
-    assert store.migrate_to_single_agent()["archived"] == []
+    assert store.team_seed_optional(["reviewer"])["written"] == []
     assert store.exists("tester")
+    assert store.team_get("reviewer")["frontmatter"]["can_be"]
 
 
-def test_a01_body_upgrades_only_when_shipped(tmp_path: Path) -> None:
-    v38 = team_mod._SHIPPED_ARCHITECT_BODIES
-    assert "f7393c8127132ad19a98a844b75a68b7" in v38
+def test_a01_body_carries_the_governance_rules() -> None:
     assert "self-approval" in A01_BODY and "conform --target" in A01_BODY
     assert "conformance.yaml" in A01_BODY and "reviewer" in A01_BODY
-
-    store = TeamStore(_Paths(tmp_path))
-    store.seed_defaults()
-    f = store._path("a01")
-    fm, _ = split_member_file(f.read_text())
-    old = "# Architect Agent\n\nshipped v38 stand-in\n"
-    # Pretend the on-disk body is a shipped one: patch the digest set.
-    import hashlib
-
-    digest = hashlib.md5(old.strip().encode()).hexdigest()
-    team_mod._SHIPPED_ARCHITECT_BODIES = frozenset(v38 | {digest})
-    try:
-        f.write_text(serialise_member(fm, old))
-        assert body_is_shipped(old)
-        store.ensure_canonical_members()
-        assert split_member_file(f.read_text())[1].strip() == A01_BODY.strip()
-        # An edited card is the operator's and is left alone.
-        f.write_text(serialise_member(fm, "# Mine\n\nmy own rules\n"))
-        store.ensure_canonical_members()
-        assert "my own rules" in f.read_text()
-    finally:
-        team_mod._SHIPPED_ARCHITECT_BODIES = v38
 
 
 # ── E1: /conformance over a stub evaluator ─────────────────────────────

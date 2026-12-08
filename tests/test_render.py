@@ -1,23 +1,36 @@
-"""§17 agent-instructions renderer (render.py / AgentInstructionsRenderer).
+"""§17 agent files (render.py / AgentInstructionsRenderer), edition 43.
 
-Pure in-process tests — no daemon subprocess. Exercises the two jobs:
-per-CLI render (idempotent, v19-gated) and the preamble splice (must
-preserve OPERATOR_CONTENT byte-for-byte)."""
+The root agent files (CLAUDE.md, AGENTS.md, GEMINI.md) come only from the
+project tool's `render`, built from the `preamble` and `operator_block` config
+rows. The daemon renders at boot and whenever either row changes, stores a
+refreshed canonical preamble in the `preamble` row (refusing one that lost a
+required section), and surfaces standard-version drift. In-process tests on a
+real project store — no daemon subprocess."""
 
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conftest import STANDARD_TOOL, store_call  # noqa: E402
 from paths import Paths  # noqa: E402
 from render import (  # noqa: E402
     _REQUIRED_SECTION_MARKERS,
-    _TARGETS,
     AgentInstructionsRenderer,
     missing_required_sections,
 )
+from storesvc import store_config_get, store_config_set, store_init  # noqa: E402
+
+pytestmark = pytest.mark.skipif(
+    not STANDARD_TOOL.is_file(), reason="standard tool not checked out"
+)
+
+AGENT_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
 
 
 class _DummyHub:
@@ -28,94 +41,63 @@ class _DummyHub:
         self.events.append(ev)
 
 
-_PREAMBLE = "# Canonical preamble\n\nRule 1.\nRule 2.\n"
-_OPERATOR = (
-    "<!-- OPERATOR_CONTENT_BEGIN — this is your project. Edit freely. -->\n\n"
-    "# my-project\n\nProject rule A. Project rule B.\n\n"
-    "<!-- OPERATOR_CONTENT_END -->\n"
-)
-
-
-def _source_text(preamble: str = _PREAMBLE) -> str:
-    return (
-        "<!-- MESHKORE_PREAMBLE_BEGIN — managed by the daemon, do not hand-edit -->\n\n"
-        f"{preamble.strip()}\n\n"
-        "<!-- MESHKORE_PREAMBLE_END -->\n\n"
-        f"{_OPERATOR}"
-    )
-
-
-def _build_cluster(root: Path, std_version: int = 24) -> Paths:
-    (root / ".meshkore" / "public").mkdir(parents=True, exist_ok=True)
-    (root / ".meshkore" / "public" / "AGENT_INSTRUCTIONS.md").write_text(_source_text())
-    (root / ".meshkore" / "STANDARD_VERSION").write_text(f"{std_version}\n")
+def _project(root: Path) -> Paths:
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    store_init(root, "render-fixture")
+    store_config_set(root, "preamble", "# Canonical preamble\n\nRule 1.\n")
+    store_config_set(root, "operator_block", "# my-project\n\nProject rule A.\n")
     return Paths(root)
 
 
-def test_render_targets_v24_writes_all_five(tmp_path: Path) -> None:
-    paths = _build_cluster(tmp_path, std_version=24)
-    r = AgentInstructionsRenderer(paths, _DummyHub())  # boot render runs in __init__
+def test_boot_renders_every_agent_file_from_the_store(tmp_path: Path) -> None:
+    r = AgentInstructionsRenderer(_project(tmp_path), _DummyHub())
     r.shutdown()
-    for rel, audience, _min in _TARGETS:
-        dest = tmp_path / rel
-        assert dest.exists(), f"{rel} not rendered"
-        txt = dest.read_text()
-        assert txt.startswith("<!-- Auto-rendered from")
-        assert f"Audience: {audience}" in txt
-        # parity: everything after the 4-line header equals the source
-        body = "\n".join(txt.splitlines()[4:]) + "\n"
-        assert body == paths.public.joinpath("AGENT_INSTRUCTIONS.md").read_text()
+    for name in AGENT_FILES:
+        text = (tmp_path / name).read_text()
+        assert "Rule 1." in text and "Project rule A." in text
 
 
 def test_render_is_idempotent(tmp_path: Path) -> None:
-    paths = _build_cluster(tmp_path, std_version=24)
-    r = AgentInstructionsRenderer(paths, _DummyHub())
-    again = r.render_targets()  # nothing changed since boot render
+    r = AgentInstructionsRenderer(_project(tmp_path), _DummyHub())
+    assert r.render() == []
     r.shutdown()
-    assert again == [], f"expected no rewrites, got {again}"
 
 
-def test_v19_targets_gated_below_19(tmp_path: Path) -> None:
-    paths = _build_cluster(tmp_path, std_version=18)
-    r = AgentInstructionsRenderer(paths, _DummyHub())
+def test_a_hand_edited_agent_file_is_healed(tmp_path: Path) -> None:
+    paths = _project(tmp_path)
+    store_call(tmp_path, "render")
+    (tmp_path / "CLAUDE.md").write_text("hand edit\n")
+    hub = _DummyHub()
+    r = AgentInstructionsRenderer(paths, hub)
+    assert "Rule 1." in (tmp_path / "CLAUDE.md").read_text()
+    assert r.render() == []  # negative control: nothing left to heal
     r.shutdown()
-    assert (tmp_path / "CLAUDE.md").exists()
-    assert not (tmp_path / ".clinerules").exists()
-    assert not (tmp_path / ".cursor" / "rules" / "meshkore.mdc").exists()
 
 
-def test_refresh_replaces_preamble_preserves_operator(tmp_path: Path) -> None:
-    paths = _build_cluster(tmp_path, std_version=24)
-    r = AgentInstructionsRenderer(paths, _DummyHub())
-    new_preamble = "# Canonical preamble v2\n\nRule 1.\nRule 2.\nRule 3 (new).\n"
-    r._fetch_canonical = lambda: new_preamble  # type: ignore[assignment]
-    r._required_markers = lambda: []  # type: ignore[assignment]  # PRIV-2 tests below
-    changed = r.refresh_from_remote()
+def test_an_operator_block_change_reaches_the_files(tmp_path: Path) -> None:
+    paths = _project(tmp_path)
+    hub = _DummyHub()
+    r = AgentInstructionsRenderer(paths, hub)
+    store_config_set(tmp_path, "operator_block", "# my-project\n\nProject rule B.\n")
+    assert sorted(r.render()) == sorted(AGENT_FILES)
+    assert "Project rule B." in (tmp_path / "AGENTS.md").read_text()
+    assert any(e.get("type") == "agent_instructions.rendered" for e in hub.events)
     r.shutdown()
-    assert changed is True
-    src = (paths.public / "AGENT_INSTRUCTIONS.md").read_text()
-    assert "Rule 3 (new)." in src  # preamble updated
-    assert "Project rule A. Project rule B." in src  # operator block preserved
-    assert src.count("OPERATOR_CONTENT_BEGIN") == 1
-    assert src.count("MESHKORE_PREAMBLE_END") == 1
-    # second refresh with identical content is a no-op
-    assert r.refresh_from_remote() is False
-    # the per-CLI file picked up the new rule
-    assert "Rule 3 (new)." in (tmp_path / "CLAUDE.md").read_text()
 
 
 def test_standard_drift_detection(tmp_path: Path) -> None:
-    paths = _build_cluster(tmp_path, std_version=24)
+    paths = _project(tmp_path)
     hub = _DummyHub()
     r = AgentInstructionsRenderer(paths, hub)
-    # local 24, latest 25 → drift
-    r._fetch_standard_version = lambda: 25  # type: ignore[assignment]
+    local = r.local_standard_version
+    assert local is not None
+    r._fetch_standard_version = lambda: local + 1  # type: ignore[assignment]
     assert r.check_standard_drift() is True
-    assert r.standard_drift is True
-    assert r.local_standard_version == 24
-    assert r.latest_standard_version == 25
+    assert r.latest_standard_version == local + 1
     assert any(e.get("type") == "standard.drift" for e in hub.events)
-    # second poll while still drifted does NOT re-broadcast
+    # a second poll while still drifted does NOT re-broadcast
     n = len([e for e in hub.events if e.get("type") == "standard.drift"])
     r.check_standard_drift()
     assert len([e for e in hub.events if e.get("type") == "standard.drift"]) == n
@@ -123,50 +105,64 @@ def test_standard_drift_detection(tmp_path: Path) -> None:
 
 
 def test_no_drift_when_current(tmp_path: Path) -> None:
-    paths = _build_cluster(tmp_path, std_version=25)
-    r = AgentInstructionsRenderer(paths, _DummyHub())
-    r._fetch_standard_version = lambda: 25  # type: ignore[assignment]
+    r = AgentInstructionsRenderer(_project(tmp_path), _DummyHub())
+    local = r.local_standard_version
+    r._fetch_standard_version = lambda: local  # type: ignore[assignment]
     assert r.check_standard_drift() is False
-    assert r.standard_drift is False
     # a failed fetch (None) must not flip drift or crash
     r._fetch_standard_version = lambda: None  # type: ignore[assignment]
     assert r.check_standard_drift() is False
     r.shutdown()
 
 
-# ── PRIV-2: required sections (standard v42, §17.7, HR-28) ─────────────
+# ── PRIV-2: required sections (§17.7, HR-28) ────────────────────────────
 
-_FULL = "# Canonical\n\n" + "\n\n".join(f"## {m}\n\nrule." for m in _REQUIRED_SECTION_MARKERS) + "\n"
+_FULL = (
+    "# Canonical\n\n"
+    + "\n\n".join(f"## {m}\n\nrule." for m in _REQUIRED_SECTION_MARKERS)
+    + "\n"
+)
 
 
 def test_missing_sections_are_reported_case_insensitively() -> None:
     assert missing_required_sections(_FULL, _REQUIRED_SECTION_MARKERS) == []
     assert missing_required_sections(_FULL.upper(), _REQUIRED_SECTION_MARKERS) == []
     without = _FULL.replace("## Privacy & publication", "## Something else")
-    assert missing_required_sections(without, _REQUIRED_SECTION_MARKERS) == ["Privacy & publication"]
+    assert missing_required_sections(without, _REQUIRED_SECTION_MARKERS) == [
+        "Privacy & publication"
+    ]
 
 
-def test_refresh_refuses_a_preamble_without_a_required_section(tmp_path: Path) -> None:
-    paths = _build_cluster(tmp_path, std_version=42)
+def test_refresh_stores_the_preamble_row_and_refuses_one_without_a_required_section(
+    tmp_path: Path,
+) -> None:
+    paths = _project(tmp_path)
     hub = _DummyHub()
     r = AgentInstructionsRenderer(paths, hub)
     r._required_markers = lambda: list(_REQUIRED_SECTION_MARKERS)  # type: ignore[assignment]
-    before = (paths.public / "AGENT_INSTRUCTIONS.md").read_text(encoding="utf-8")
+    before = store_config_get(tmp_path, "preamble")
 
     r._fetch_canonical = lambda: _FULL.replace("Privacy & publication", "Notes")  # type: ignore[assignment]
     assert r.refresh_from_remote() is False
-    assert (paths.public / "AGENT_INSTRUCTIONS.md").read_text(encoding="utf-8") == before, "previous block kept"
-    assert {"type": "agent_instructions.missing_section", "missing": ["Privacy & publication"]} in hub.events
+    assert store_config_get(tmp_path, "preamble") == before, "previous row kept"
+    assert {
+        "type": "agent_instructions.missing_section",
+        "missing": ["Privacy & publication"],
+    } in hub.events
 
-    # Negative control: the complete preamble is taken.
+    # Negative control: the complete preamble is taken, and rendered at once.
     r._fetch_canonical = lambda: _FULL  # type: ignore[assignment]
     assert r.refresh_from_remote() is True
+    assert store_config_get(tmp_path, "preamble") == _FULL
+    assert "## Privacy & publication" in (tmp_path / "CLAUDE.md").read_text()
+    assert r.refresh_from_remote() is False  # identical content is a no-op
     r.shutdown()
-    assert "## Privacy & publication" in (paths.public / "AGENT_INSTRUCTIONS.md").read_text(encoding="utf-8")
 
 
 def test_offline_fallback_preamble_carries_the_privacy_rules() -> None:
     from scaffold import DEFAULT_STANDARD_VERSION, _fallback_preamble
 
     assert DEFAULT_STANDARD_VERSION >= 42
-    assert missing_required_sections(_fallback_preamble(), ["Privacy & publication"]) == []
+    assert (
+        missing_required_sections(_fallback_preamble(), ["Privacy & publication"]) == []
+    )

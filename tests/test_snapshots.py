@@ -187,19 +187,27 @@ def test_create_appends_to_the_daily_log(daemon: Daemon) -> None:
     target.write_text("content\n")
     r = _create(daemon, paths=[".meshkore/docs/logged.md"], agent_id="scribe")
     bucket, date = r.json()["id"], r.json()["date"]
-    entry = (daemon.root / ".meshkore" / "log" / f"{date}.md").read_text()
+    entry = daemon.get(f"/project/diary?day={date}", headers=daemon.auth).json()["text"]
     assert f"snapshot {bucket}" in entry
     assert "scribe" in entry
     assert ".meshkore/docs/logged.md" in entry
 
 
-# ── config (§20 config: cluster.yaml#snapshots.enabled) ──────────────────
+# ── config (§20: cluster config `snapshots.enabled`) ─────────────────────
 
 
-def test_disabled_by_cluster_yaml(daemon: Daemon) -> None:
-    cfg = daemon.root / ".meshkore" / "public" / "cluster.yaml"
-    cfg.write_text(cfg.read_text() + "snapshots:\n  enabled: false\n")
-    # cluster.yaml is re-read by the FS poller; give it a couple of ticks.
+def test_disabled_by_the_cluster_config(daemon: Daemon) -> None:
+    import json
+
+    from conftest import store_call
+
+    cfg = json.loads(store_call(daemon.root, "config", "get", "cluster")["text"])
+    cfg["snapshots"] = {"enabled": False}
+    tmp = daemon.root / "cluster.json.tmp"
+    tmp.write_text(json.dumps(cfg))
+    store_call(daemon.root, "config", "set", "cluster", "--file", str(tmp))
+    tmp.unlink()
+    # The store watcher reloads the cluster config; give it a couple of ticks.
     import time
 
     deadline = time.time() + 15

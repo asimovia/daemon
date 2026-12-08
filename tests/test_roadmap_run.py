@@ -10,6 +10,7 @@ how in its briefing, and nobody else is.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -17,9 +18,11 @@ from typing import Any, Dict, List, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from convmeta import ConvMetaMixin  # noqa: E402
+from conftest import STANDARD_TOOL, store_call  # noqa: E402
 from paths import Paths  # noqa: E402
 from prompts import BriefingPipeline  # noqa: E402
 from roadmapqueue import RUN_QUEUE_TEXT, RoadmapQueueMixin  # noqa: E402
+from storesvc import store_init  # noqa: E402
 
 
 class _Hub:
@@ -27,12 +30,21 @@ class _Hub:
         pass
 
 
-class _State:
-    def __init__(self, inits: List[Dict[str, Any]]) -> None:
-        self.inits = inits
-
-    def state(self) -> Dict[str, Any]:
-        return {"initiatives": self.inits}
+def _seed(root: Path, inits: List[Dict[str, Any]]) -> None:
+    """The roadmap in project.db, written through the project tool."""
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    store_init(root, "run")
+    for i in inits:
+        store_call(
+            root,
+            "new",
+            "initiatives",
+            f"id={i['id']}",
+            f"title={i['id']}",
+            f"status={i['status']}",
+        )
 
 
 class _Sessions:
@@ -57,10 +69,10 @@ class _Archive:
 
 class _Svc(ConvMetaMixin, RoadmapQueueMixin):
     def __init__(self, root: Path, inits: List[Dict[str, Any]]) -> None:
+        _seed(root, inits)
         self.paths = Paths(root)
         self.paths.runtime.mkdir(parents=True, exist_ok=True)
         self.hub = _Hub()
-        self.state_manager = _State(inits)
         self.chat_sessions = _Sessions()
         self.chat_archive = _Archive()
         self.dispatched: List[Dict[str, Any]] = []

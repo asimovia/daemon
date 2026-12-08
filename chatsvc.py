@@ -94,7 +94,7 @@ class ChatMixin:
         # py-1.10.19 — `initiative_id` + `task_id` (initiative
         # `agent-activity-surface`). Both already flow on the wire
         # (architect prompt + story-runner cockpit dispatch); now
-        # they're persisted so /state can join them and the cockpit
+        # they're persisted so the cockpit
         # can render per-initiative / per-task working state without
         # heuristics on the conv slug.
         initiative_id = body.get("initiative_id")

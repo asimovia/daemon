@@ -70,7 +70,7 @@ def test_register_isolate_unregister_second_project(daemon, tmp_path: Path) -> N
     assert r.status_code == 200, r.text
     ids_after = {p["id"] for p in daemon.get("/projects").json()["projects"]}
     assert b_id not in ids_after and a_id in ids_after
-    assert (b_root / ".meshkore" / "public" / "cluster.yaml").exists()
+    assert (b_root / ".meshkore" / "project.db").exists()
 
     # ── the default (boot) project cannot be unregistered ────────────────
     r = daemon.client.request(
@@ -203,8 +203,8 @@ def test_chat_dispatch_routes_to_its_project(daemon, tmp_path: Path) -> None:
 
 
 @pytest.mark.cluster("populated")
-def test_state_is_project_isolated(daemon, tmp_path: Path) -> None:
-    """GET /state routes by header — A (populated) has initiatives, a freshly
+def test_project_store_is_project_isolated(daemon, tmp_path: Path) -> None:
+    """/project routes by header — A (populated) has initiatives, a freshly
     registered B (empty scaffold) does not."""
     b_root = tmp_path / "proj-b-state"
     b_root.mkdir(parents=True, exist_ok=True)
@@ -212,20 +212,17 @@ def test_state_is_project_isolated(daemon, tmp_path: Path) -> None:
         "/projects", headers=daemon.auth, json={"path": str(b_root)}
     ).json()["id"]
     a_id = daemon.get("/projects").json()["default"]
-    sa = daemon.get(
-        "/state", headers={**daemon.auth, "X-MeshKore-Project": a_id}
-    ).json()
-    sb = daemon.get(
-        "/state", headers={**daemon.auth, "X-MeshKore-Project": b_id}
-    ).json()
-    a_inits = len(
-        (sa.get("initiatives") or sa.get("roadmap", {}).get("initiatives") or [])
-    )
-    b_inits = len(
-        (sb.get("initiatives") or sb.get("roadmap", {}).get("initiatives") or [])
-    )
-    assert a_inits >= 1, f"default project A should have initiatives: {a_inits}"
-    assert b_inits == 0, f"fresh project B should have no initiatives: {b_inits}"
+
+    def inits(pid: str) -> int:
+        r = daemon.get(
+            "/project/query?kind=initiatives",
+            headers={**daemon.auth, "X-MeshKore-Project": pid},
+        )
+        assert r.status_code == 200, r.text
+        return int(r.json()["total"])
+
+    assert inits(a_id) >= 1, "default project A should have initiatives"
+    assert inits(b_id) == 0, "fresh project B should have no initiatives"
 
 
 @pytest.mark.cluster("populated")
@@ -236,7 +233,7 @@ def test_cors_allows_project_header(daemon) -> None:
     an allowlisted origin must echo the header in Access-Control-Allow-Headers."""
     r = daemon.client.request(
         "OPTIONS",
-        daemon.base + "/state",
+        daemon.base + "/project",
         headers={
             "Origin": "https://architect.meshkore.com",
             "Access-Control-Request-Method": "GET",
@@ -360,7 +357,7 @@ def test_register_requires_auth_and_valid_path(daemon, tmp_path: Path) -> None:
     )
     assert r.status_code == 201, r.text
     assert r.json().get("scaffolded") is True, r.text
-    assert (tmp_path / "nope" / ".meshkore" / "public" / "cluster.yaml").exists()
+    assert (tmp_path / "nope" / ".meshkore" / "project.db").exists()
 
 
 @pytest.mark.cluster("populated")
@@ -378,7 +375,7 @@ def test_register_create_from_scratch_parent_name_and_allowlist(
     assert r.status_code == 201, r.text
     body = r.json()
     assert body.get("scaffolded") is True, body
-    assert (tmp_path / "cpl-smoke" / ".meshkore" / "public" / "cluster.yaml").exists()
+    assert (tmp_path / "cpl-smoke" / ".meshkore" / "project.db").exists()
     # A parent OUTSIDE the allowlist never scaffolds anywhere → 403.
     r = daemon.post(
         "/projects",
@@ -412,25 +409,34 @@ def test_register_same_folder_twice_is_idempotent(daemon, tmp_path: Path) -> Non
     assert after == before
 
 
+def _store_project(root: Path, cluster: dict) -> None:
+    import json
+    import shutil
+
+    from conftest import STANDARD_TOOL, store_call
+
+    tool = root / ".meshkore" / "tool" / "meshkore.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(STANDARD_TOOL, tool)
+    store_call(root, "init", str(cluster.get("name") or "x"))
+    cfg = root / "cluster.json.tmp"
+    cfg.write_text(json.dumps(cluster), encoding="utf-8")
+    store_call(root, "config", "set", "cluster", "--file", str(cfg))
+    cfg.unlink()
+
+
 @pytest.mark.cluster("populated")
-def test_register_adopt_existing_keeps_tree_and_id(daemon, tmp_path: Path) -> None:
-    # GH1-ADOPT (meshkore/daemon#1, issue 3): a pre-existing,
-    # standard-compliant folder (hand-authored .meshkore/, never registered)
-    # adopts as-is: the folder's cluster.yaml id wins over the onboarding
-    # name, nothing is scaffolded, and the file is byte-identical after.
+def test_register_adopt_existing_keeps_store_and_id(daemon, tmp_path: Path) -> None:
+    # GH1-ADOPT: an existing project (its own project.db, never registered)
+    # adopts as-is: the cluster config's id wins over the onboarding name,
+    # nothing is scaffolded, and the store is untouched.
     close = {"Connection": "close"}
     root = tmp_path / "mwmodel"
-    pub = root / ".meshkore" / "public"
-    pub.mkdir(parents=True, exist_ok=True)
-    cy = pub / "cluster.yaml"
-    cy.write_text(
-        'version: 1\nid: mwmodel-world\ntype: dev\nname: "MWModel"\n'
-        'description: "Hand-built before the daemon ever ran here."\n'
-        "daemon:\n  auto_update: true\n",
-        encoding="utf-8",
+    _store_project(
+        root,
+        {"id": "mwmodel-world", "name": "MWModel", "daemon": {"auto_update": True}},
     )
-    (root / ".meshkore" / "STANDARD_VERSION").write_text("30", encoding="utf-8")
-    before = cy.read_bytes()
+    before = (root / ".meshkore" / "project.db").read_bytes()
     r = daemon.post(
         "/projects",
         headers={**daemon.auth, **close},
@@ -438,23 +444,39 @@ def test_register_adopt_existing_keeps_tree_and_id(daemon, tmp_path: Path) -> No
     )
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["id"] == "mwmodel-world", body  # cluster.yaml wins, not --id/name
+    assert body["id"] == "mwmodel-world", body  # the cluster config wins
     assert body.get("scaffolded") is False, body
-    assert cy.read_bytes() == before, "adopt rewrote the operator's cluster.yaml"
+    assert (root / ".meshkore" / "project.db").read_bytes() == before
+
+
+@pytest.mark.cluster("populated")
+def test_register_unmigrated_tree_is_refused_with_the_fix(
+    daemon, tmp_path: Path
+) -> None:
+    # A folder still holding an edition-42 tree needs the tool's `migrate`;
+    # registering must not paper over it with a fresh store.
+    close = {"Connection": "close"}
+    root = tmp_path / "old-tree"
+    (root / ".meshkore" / "public").mkdir(parents=True)
+    (root / ".meshkore" / "public" / "cluster.yaml").write_text(
+        "version: 1\nid: old-tree\n"
+    )
+    r = daemon.post(
+        "/projects", headers={**daemon.auth, **close}, json={"path": str(root)}
+    )
+    assert r.status_code == 409, r.text
+    assert "migrate" in r.text
+    assert not (root / ".meshkore" / "project.db").exists()
 
 
 @pytest.mark.cluster("populated")
 def test_register_same_cluster_id_elsewhere_is_rejected(daemon, tmp_path: Path) -> None:
-    # AX23: a second folder carrying an already-registered cluster id
-    # (e.g. `<repo>/.meshkore` vs `<repo>/engine/.meshkore` sharing one id)
-    # is refused with 409 — registering would silently repoint the live entry.
+    # AX23: a second folder carrying an already-registered cluster id is
+    # refused with 409 — registering would silently repoint the live entry.
     close = {"Connection": "close"}
     a_id = daemon.get("/projects").json()["default"]
     clash = tmp_path / "project-clash"
-    (clash / ".meshkore" / "public").mkdir(parents=True, exist_ok=True)
-    (clash / ".meshkore" / "public" / "cluster.yaml").write_text(
-        f"id: {a_id}\nname: Clash\n"
-    )
+    _store_project(clash, {"id": a_id, "name": "Clash"})
     r = daemon.post(
         "/projects", headers={**daemon.auth, **close}, json={"path": str(clash)}
     )
@@ -473,21 +495,33 @@ def test_unknown_project_is_an_error_not_the_home_project(daemon) -> None:
     bogus = {**daemon.auth, "X-MeshKore-Project": "totally-bogus-xyz"}
     a_id = daemon.get("/projects").json()["default"]
 
-    r = daemon.get("/state", headers=bogus)
+    r = daemon.get("/project", headers=bogus)
     assert r.status_code == 404, r.text
     assert r.json()["error"] == "unknown_project"
 
     # A write must not land anywhere.
-    r = daemon.post("/chat/dispatch", headers=bogus, json={"text": "hi", "conv": "inc4"})
+    r = daemon.post(
+        "/chat/dispatch", headers=bogus, json={"text": "hi", "conv": "inc4"}
+    )
     assert r.status_code == 404, r.text
     convs = daemon.get("/chat/convs", headers=daemon.auth).text
     assert "inc4" not in convs
 
     # The query-string form is held to the same rule.
-    assert daemon.get("/state?project=totally-bogus-xyz", headers=daemon.auth).status_code == 404
+    assert (
+        daemon.get(
+            "/project?project=totally-bogus-xyz", headers=daemon.auth
+        ).status_code
+        == 404
+    )
 
     # Negative controls: no id → default project; a known id → served;
     # machine routes ignore an unknown id.
-    assert daemon.get("/state", headers=daemon.auth).status_code == 200
-    assert daemon.get("/state", headers={**daemon.auth, "X-MeshKore-Project": a_id}).status_code == 200
+    assert daemon.get("/project", headers=daemon.auth).status_code == 200
+    assert (
+        daemon.get(
+            "/project", headers={**daemon.auth, "X-MeshKore-Project": a_id}
+        ).status_code
+        == 200
+    )
     assert daemon.get("/projects", headers=bogus).status_code == 200

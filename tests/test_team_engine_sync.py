@@ -1,11 +1,10 @@
-"""test_team_engine_sync.py — ATM14g (agent-team).
+"""test_team_engine_sync.py — ATM14g (agent-team), edition 43.
 
 Editing a team member's engine (CLI client / LLM / effort) is a state change
 that must land on the agents ALREADY OPEN under that profile, and stay landed.
-Four earlier cockpit-only attempts (ATM14b/c/d/f) tried to compensate for this
-in the browser with pin timestamps and a localStorage save epoch; they could
-not, because the authority is the daemon's conv sidecar and a second tab —
-or a chained turn — never saw the browser's bookkeeping.
+The roster is the store's `members` table, edited through the project tool
+(`set <member> model=…`) by the cockpit, an agent CLI or a checkout; the
+daemon learns of it from the store watcher.
 
 These tests pin the daemon-side contract:
 
@@ -13,34 +12,43 @@ These tests pin the daemon-side contract:
    (on disk → survives restart; broadcast → reaches every open tab; already in
    the sidecar → in force on the very next turn, chained turns included),
 2. archived convs and convs bound to OTHER members are left alone,
-3. a prompt-only save does NOT release a conv the operator retuned by hand,
+3. a change that does not move the engine does NOT release a conv the
+   operator retuned by hand,
 4. the coordinator conv is bound + engine-stamped for EVERY project, not just
-   the boot one (the actual reason a second project's master chat kept running
-   the default CLI while its card said otherwise), and
+   the boot one, and
 5. the coordinator conv never loses the singleton race against a duplicate.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conftest import STANDARD_TOOL, store_call  # noqa: E402
 from convmeta import ConvMetaMixin  # noqa: E402
+from storesvc import store_init  # noqa: E402
 from team import TeamStore  # noqa: E402
 from teamsvc import COORDINATOR_CONV, TeamMixin  # noqa: E402
+
+pytestmark = pytest.mark.skipif(
+    not STANDARD_TOOL.is_file(), reason="standard tool not checked out"
+)
 
 
 class _Paths:
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.runtime = root / ".runtime"
-        self.team_dir = root / "team"
-        self.credentials = root / "credentials"
+        self.meshkore = root / ".meshkore"
+        self.runtime = self.meshkore / ".runtime"
+        self.credentials = self.meshkore / "credentials"
         self.runtime.mkdir(parents=True, exist_ok=True)
         self.credentials.mkdir(parents=True, exist_ok=True)
 
@@ -61,15 +69,30 @@ class _Hub:
         self.events.append(ev)
 
 
+class _Watcher:
+    def __init__(self) -> None:
+        self.listeners: List[Callable[[], None]] = []
+
+    def changed(self) -> None:
+        for fn in self.listeners:
+            fn()
+
+
 class _Daemon(TeamMixin, ConvMetaMixin):
-    """The two mixins under test, wired to a tmp project — the same way the
-    real Daemon combines them (every `self.*` resolves on one instance)."""
+    """The two mixins under test, wired to a tmp project store — the same way
+    the real Daemon combines them (every `self.*` resolves on one instance)."""
 
     def __init__(self, root: Path, archived: Optional[set] = None) -> None:
+        tool = root / ".meshkore" / "tool" / "meshkore.py"
+        if not tool.exists():
+            tool.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(STANDARD_TOOL, tool)
+            store_init(root, "engine-sync")
         self.paths = _Paths(root)
         self.hub = _Hub()
         self.chat_archive = _Archive(archived)
         self.team_store = TeamStore(self.paths)
+        self.store_watcher = _Watcher()
         self._req_local = threading.local()
         self.borrowed: List[Optional[str]] = []
 
@@ -79,10 +102,22 @@ class _Daemon(TeamMixin, ConvMetaMixin):
         self._req_local.project_id = project_id
 
 
-def _member(d: _Daemon, mid: str, **fm: Any) -> None:
-    payload: Dict[str, Any] = {"id": mid, "kind": "profile", "body": "hi"}
-    payload.update(fm)
-    d.team_store.team_create(payload, today="2026-09-13")
+def _member(d: _Daemon, mid: str, **fields: Any) -> None:
+    store_call(
+        d.paths.root,
+        "new",
+        "members",
+        f"id={mid}",
+        f"title={mid}",
+        *[f"{k}={v}" for k, v in fields.items()],
+        "body=hi",
+    )
+
+
+def _edit(d: _Daemon, mid: str, **fields: Any) -> None:
+    """A roster edit through the tool, then the watcher's change signal."""
+    store_call(d.paths.root, "set", mid, *[f"{k}={v}" for k, v in fields.items()])
+    d.store_watcher.changed()
 
 
 def _sidecar(d: _Daemon) -> Dict[str, Dict[str, Any]]:
@@ -99,11 +134,9 @@ def test_engine_change_lands_on_every_bound_live_conv(tmp_path: Path) -> None:
     for conv in ("c1", "c2", "old-conv"):
         d._conv_meta_set(conv, "custom", None, member="dev", model="opus")
     d._conv_meta_set("c3", "custom", None, member="other", model="sonnet")
+    d._team_watch_engines(None)
 
-    code, _ = d.team_update_http(
-        "dev", {"client": "muse", "model": "muse-spark-1.3-contributor"}
-    )
-    assert code == 200
+    _edit(d, "dev", client="muse", model="muse-spark-1.3-contributor")
 
     meta = _sidecar(d)
     for conv in ("c1", "c2"):
@@ -120,39 +153,39 @@ def test_engine_change_lands_on_every_bound_live_conv(tmp_path: Path) -> None:
 
 def test_engine_change_is_broadcast_per_conv(tmp_path: Path) -> None:
     """Every open cockpit tab learns about it without re-fetching: the sidecar
-    write emits conv.meta_updated, which is what ATM14c tried to fake in the
-    browser from a team.updated event."""
+    write emits conv.meta_updated."""
     d = _Daemon(tmp_path)
     _member(d, "dev", client="claude-code", model="opus")
     d._conv_meta_set("c1", "custom", None, member="dev", model="opus")
+    d._team_watch_engines(None)
     d.hub.events.clear()
 
-    d.team_update_http("dev", {"model": "sonnet"})
+    _edit(d, "dev", model="sonnet")
 
     updated = [e for e in d.hub.events if e.get("type") == "conv.meta_updated"]
     assert [e["conv"] for e in updated] == ["c1"]
     assert updated[0]["model"] == "sonnet"
-    assert any(e.get("type") == "team.updated" for e in d.hub.events)
 
 
-def test_prompt_only_save_leaves_a_hand_retuned_conv_alone(tmp_path: Path) -> None:
+def test_prompt_only_edit_leaves_a_hand_retuned_conv_alone(tmp_path: Path) -> None:
     d = _Daemon(tmp_path)
     _member(d, "dev", client="claude-code", model="opus")
     d._conv_meta_set("c1", "custom", None, member="dev", model="haiku")
+    d._team_watch_engines(None)
 
-    code, _ = d.team_update_http("dev", {"body": "a new prompt"})
+    _edit(d, "dev", title="Developer")
 
-    assert code == 200
     assert _sidecar(d)["c1"]["model"] == "haiku"
 
 
-def test_noop_save_changes_nothing(tmp_path: Path) -> None:
+def test_unchanged_engine_changes_nothing(tmp_path: Path) -> None:
     d = _Daemon(tmp_path)
     _member(d, "dev", client="claude-code", model="opus")
     d._conv_meta_set("c1", "custom", None, member="dev", model="haiku")
+    d._team_watch_engines(None)
     d.hub.events.clear()
 
-    d.team_update_http("dev", {"model": "opus"})
+    _edit(d, "dev", model="opus")
 
     assert _sidecar(d)["c1"]["model"] == "haiku"
     assert d.hub.events == []

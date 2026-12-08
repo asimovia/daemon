@@ -22,50 +22,27 @@ class Paths:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.meshkore = self.root / ".meshkore"
-        self.public = self.meshkore / "public"
-        self.cluster_yaml = self.public / "cluster.yaml"
-        # Standard §13 — deployment links registry. Optional file; the
-        # registry treats a missing file as { version: 1, modules: [] }.
-        self.links_yaml = self.public / "links.yaml"
-        # Initiative `jobs-and-links` (JL-1) — Jobs registry. DEFINITIONS are
-        # committable (a job is "how you run this project locally", project
-        # knowledge like links.yaml); RUNTIME state is not — a pid means
-        # nothing on another machine, so it lives under .runtime/ with the
-        # per-job output logs, next to the cron runner's.
-        self.jobs_yaml = self.public / "jobs.yaml"
-        # Standard §14 — workflows (reusable multi-scope ordered runbooks;
-        # renamed from "protocols" 2026-06-21 — "protocol" is reserved for
-        # agent-comms standards A2A/MCP). Legacy `protocols_*` kept for the
-        # back-compat read in WorkflowsRegistry until every cluster migrates.
-        self.workflows_dir = self.meshkore / "workflows"
-        self.workflows_log = self.workflows_dir / "log"
-        self.protocols_dir = self.meshkore / "protocols"
-        self.protocols_log = self.protocols_dir / "log"
+        # Standard v43 §46 — the project store. The daemon never opens these
+        # files itself: every read and write goes through the project's own
+        # tool (`storesvc.store_call`). Listed here for detection (a project
+        # is a folder whose project.db exists), the change watcher and the
+        # storage report.
+        self.project_db = self.meshkore / "project.db"
+        self.journal_db = self.meshkore / "journal.db"
+        self.cache_db = self.meshkore / "cache.db"
+        self.runtime_db = self.meshkore / "runtime.db"
+        self.tool = self.meshkore / "tool" / "meshkore.py"
+        self.assets_dir = self.meshkore / "assets"
+        self.artifacts_dir = self.meshkore / "artifacts"
         self.credentials = self.meshkore / "credentials"
         self.token_file = self.credentials / "portal-token"
         self.runtime = self.meshkore / ".runtime"
         self.pid_file = self.runtime / "daemon.pid"
         self.port_file = self.runtime / "port"
         self.timeline_dir = self.meshkore / "timeline"
-        self.modules_dir = self.meshkore / "modules"
-        self.docs_dir = self.meshkore / "docs"
-        # Standard v14 §3.5 — project-wide INVARIANT context tree. The
-        # canonical layout (overview/product/stack/architecture/
-        # constraints + glossary + decisions/ + criteria/). Served
-        # read-only over /context (tree) + /context/<path> (file body)
-        # for the cockpit's Context tab. Distinct from docs/context.md
-        # (the legacy single-file form predating v14).
-        self.context_dir = self.meshkore / "context"
-        # py-1.9.0 — daily narrative logs (operator/Claude prose, one
-        # file per day). Served read-only over /log/<YYYY-MM-DD>.md +
-        # listed under /log so the cockpit Diary tab can lazy-page.
-        self.log_dir = self.meshkore / "log"
         # py-1.2.0 — where /self-update writes daemon.py + daemon.py.bak.
         self.scripts_dir = self.meshkore / "scripts"
-        self.roadmap_dir = self.meshkore / "roadmap"
-        self.state_json = self.roadmap_dir / "state.json"
         self.agents_dir = self.meshkore / "agents"
-        self.initiatives = self.roadmap_dir / "initiatives"
         # Cron scheduler (D-CRON-01..05). State file is gitignored
         # under .meshkore/.runtime/; the logs dir holds per-run captures.
         self.crons_state_path = self.runtime / "crons.json"
@@ -80,21 +57,11 @@ class Paths:
         # py-1.12.21 — chat uploads. Image / file attachments sent with
         # /chat/dispatch land here under YYYY-MM-DD/ buckets so the
         # cockpit can render thumbnails. Gitignored (operator inputs
-        # may contain anything); retention via cluster.yaml.uploads
-        # (default 30 days), opportunistic GC on every upload.
+        # may contain anything); retention via the cluster config's
+        # `uploads` block (default 30 days), opportunistic GC on every upload.
         self.uploads_dir = self.meshkore / "uploads"
-        # Initiative `agent-team` (ATM2) — the team roster. One markdown
-        # file per member (frontmatter + init-prompt body) at
-        # `.meshkore/team/<id>.md`. Committed with the repo (part of the
-        # project's identity, no secrets); a chat conv becomes an INSTANCE
-        # of a member (ATM10). Seeded with the canonical 8-member team on
-        # first boot / init when the folder is missing or empty.
-        self.team_dir = self.meshkore / "team"
         # Standard §20 (v19) — pre-modification file snapshots. One dated
         # folder per day, one bucket per POST /snapshots call. Gitignored;
-        # retention via cluster.yaml.snapshots.retention_days (default 7),
-        # swept opportunistically on every create. DAH1 added this path: the
-        # standard has mandated the endpoint since v19 and every project's
-        # CLAUDE.md tells agents it is non-negotiable, but the daemon had no
-        # route and no path for it — every `POST /snapshots` 404'd.
+        # retention via the cluster config's snapshots.retention_days
+        # (default 7), swept opportunistically on every create.
         self.snapshots_dir = self.meshkore / "snapshots"

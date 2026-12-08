@@ -2,7 +2,7 @@
 
 Extracted from daemon.py (DA-CRON-01, daemon-architecture-v2). Replaces
 every external scheduler (LaunchAgent / cron-tab / GH Actions cron): the
-daemon ticks every 10s, decides which `cluster.yaml.crons:` jobs are due,
+daemon ticks every 10s, decides which cluster config `crons:` jobs are due,
 and spawns a subprocess per due job. No daemon backref — constructed with
 (paths, cluster, hub, identity); Cluster is a type-only reference."""
 
