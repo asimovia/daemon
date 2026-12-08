@@ -66,7 +66,7 @@ def test_external_ask_never_becomes_operator_context():
     import teamext
 
     src = open(teamext.__file__, encoding="utf-8").read()
-    block = src.split('docs = body.get("context_docs")', 1)[1].split(
+    block = src.split('isinstance(body.get("context_docs"), list)', 1)[1].split(
         "started_at = _iso_now()", 1
     )[0]
     remote_part, external_part = block.split("else:", 1)
