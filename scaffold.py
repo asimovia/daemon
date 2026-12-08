@@ -37,17 +37,11 @@ from pathlib import Path
 from typing import Optional
 
 from constants import PORT_RANGE
-from nethttp import FetchError, fetch_bytes, fetch_text
+from nethttp import FetchError, fetch_bytes
 from paths import Paths
 from storesvc import ST_TOOL_PINS, store_config_set, store_init, store_json
 from utils import _log
 
-# The standard edition this daemon build targets. Used only as the OFFLINE
-# fallback for the preamble text; the edition a new project is born at is the
-# tool's own (it writes STANDARD_VERSION).
-DEFAULT_STANDARD_VERSION = 43
-
-_PREAMBLE_URL = "https://api.meshkore.com/v1/standard/agent-instructions.md"
 TOOL_URL = "https://api.meshkore.com/v1/standard/tools/meshkore.py"
 _FETCH_TIMEOUT = 8
 
@@ -91,16 +85,6 @@ def _offline() -> bool:
     )
 
 
-def _fetch(url: str) -> Optional[str]:
-    if _offline():
-        return None
-    try:
-        return fetch_text(url, label="init", timeout=_FETCH_TIMEOUT)
-    except FetchError as e:
-        _log(f"init: fetch {url} failed ({e}) — using offline fallback")
-        return None
-
-
 def _tool_bytes() -> bytes:
     """The standard's tool, from `MESHKORE_TOOL_SOURCE` or the published URL,
     accepted only when its sha256 is pinned."""
@@ -126,31 +110,6 @@ def _tool_bytes() -> bytes:
             f"project tool build {sha[:12]} is not one this daemon accepts"
         )
     return data
-
-
-def _fallback_preamble() -> str:
-    """Minimal preamble used only when the canonical fetch fails offline. The
-    instructions renderer replaces it with the canonical text on its first
-    refresh tick."""
-    return (
-        "# MeshKore — agent instructions (canonical preamble)\n\n"
-        "> This is a placeholder. The daemon replaces it with the canonical\n"
-        "> preamble from <https://meshkore.com/standard> on its next refresh.\n"
-        "> Until then: this project follows the MeshKore standard\n"
-        "> (<https://meshkore.com/standard>). Run\n"
-        "> `python3 .meshkore/tool/meshkore.py base` before substantial work.\n"
-        "\n"
-        "## Privacy & publication (mandatory, §44–§45, v42)\n\n"
-        "1. Write records generically: the decision, the rule and the test that\n"
-        "   guards it, in plain technical language.\n"
-        "2. No personal data, no attribution, no saga: no names, emails, home\n"
-        "   paths, machine ids or IPs; roles and placeholders instead.\n"
-        "3. Secrets only in the private project repo (`.meshkore/credentials/`);\n"
-        "   a record names the file, never the value.\n"
-        "4. Public repos get sanitised content only; run the pre-publish privacy\n"
-        "   check before every push to one.\n"
-        "5. Keep a clean repo root: docs, plans and reports go under `.meshkore/`.\n"
-    )
 
 
 def _refuse_existing(paths: Paths) -> None:
@@ -213,13 +172,11 @@ def scaffold_cluster(
     store_config_set(
         paths.root, "cluster", json.dumps(cluster, indent=1, ensure_ascii=False)
     )
-    preamble = _fetch(_PREAMBLE_URL) or _fallback_preamble()
-    store_config_set(paths.root, "preamble", preamble.strip() + "\n")
     store_config_set(
         paths.root,
         "operator_block",
         f"# {name} — operator instructions\n\n{desc}\n\n"
-        "Project-specific rules go here; the daemon only manages the preamble.\n",
+        "Project-specific rules go here; the preamble comes with the standard's tool.\n",
     )
     store_json(
         paths.root,

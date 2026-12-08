@@ -52,7 +52,7 @@ from utils import _iso_now, _log
 # Every build of the tool this daemon accepts (standard.json → project_db.tool.pins).
 ST_TOOL_PINS = frozenset(
     {
-        "7266e08f304f5f7faca26c1d3ee3cf3bdf2efc7938ea6f3c2188570ba51d3bf5",
+        "8581a4efc34eb674f40484959515640244cc830166658e09780cc9b078cb4691",
     }
 )
 ST_READ_CMDS = (

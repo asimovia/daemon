@@ -5,14 +5,13 @@ Two layers:
 
 * **In-process** — call ``scaffold_cluster`` / ``slugify_id`` directly and
   assert the project it creates. Network-free: the autouse fixture sets
-  ``MESHKORE_DAEMON_NO_BOOT_UPDATE`` (the preamble fetch falls back to the
-  offline text) and ``MESHKORE_TOOL_SOURCE`` (the tool is the local
+  ``MESHKORE_DAEMON_NO_BOOT_UPDATE`` and ``MESHKORE_TOOL_SOURCE`` (the tool is the local
   standard checkout, still checked against the pins).
 
 * **Subprocess** — drive the real CLI: ``daemon.py init`` scaffolds and is a
   graceful no-op on re-run, and a bare ``daemon.py`` auto-scaffolds on first
   boot then serves ``/health``. These reuse conftest's hermetic spawn
-  helpers (same flag → offline scaffold).
+  helpers (same flag).
 """
 
 from __future__ import annotations
@@ -126,7 +125,7 @@ def test_the_tool_is_a_pinned_build(built: Paths) -> None:
 
 def test_standard_version_is_the_tools_edition(built: Paths) -> None:
     v = (built.meshkore / "STANDARD_VERSION").read_text().strip()
-    assert int(v) >= scaffold.DEFAULT_STANDARD_VERSION
+    assert int(v) >= 43
 
 
 def test_cluster_config_row(built: Paths) -> None:

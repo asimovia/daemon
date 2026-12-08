@@ -423,6 +423,7 @@ def _store_project(root: Path, cluster: dict) -> None:
     cfg.write_text(json.dumps(cluster), encoding="utf-8")
     store_call(root, "config", "set", "cluster", "--file", str(cfg))
     cfg.unlink()
+    store_call(root, "render")  # a current project: preamble row + agent files
 
 
 @pytest.mark.cluster("populated")

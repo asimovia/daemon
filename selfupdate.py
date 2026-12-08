@@ -99,8 +99,8 @@ class VersionWatcher:
         """Every project context already built, plus the default. Built-only
         on purpose: forcing a build here would construct every registered
         project on the first tick, which is work the operator did not ask
-        for. A project gets its preamble on the next tick after its first
-        request builds it."""
+        for. A project is checked on the next tick after its first request
+        builds it."""
         try:
             reg = getattr(self.daemon, "_registry", None)
             if reg is not None:
@@ -118,16 +118,9 @@ class VersionWatcher:
         if self._stop.wait(60):
             return
         while True:
-            # §17 (py-1.14.7) — keep the agent-CLI preamble fresh from the
-            # canonical standard. Independent of the auto_update opt-out:
-            # refreshing a doc is not a code upgrade. No-op when already
-            # current; re-renders the per-CLI files on any change.
-            # HD-11 — for EVERY project this daemon serves, not just the
-            # boot one. `self.daemon.instructions_renderer` is a per-request
-            # property that resolves to the DEFAULT project, so the loop used
-            # to refresh one cluster's CLAUDE.md and silently leave every
-            # other project on whatever preamble it was scaffolded with —
-            # the same shape of bug as the coordinator binding (ATM14g).
+            # Standard drift for EVERY project this daemon serves (HD-11), not
+            # just the default one. The preamble itself travels in each
+            # project's tool (standard §14.1): nothing to fetch here.
             try:
                 seen = set()
                 for ctx in self._built_contexts():
@@ -135,12 +128,10 @@ class VersionWatcher:
                     if r is None or id(r) in seen:
                         continue
                     seen.add(id(r))
-                    r.refresh_from_remote()
-                    # py-1.14.8 — detect+surface standard-version drift
-                    # (does NOT auto-migrate; surfaced via /health + WS).
+                    # detect + surface only; never migrates (/health + WS)
                     r.check_standard_drift()
             except Exception as e:
-                _log(f"version-watcher: preamble refresh raised: {e}")
+                _log(f"version-watcher: standard drift check raised: {e}")
             # TLS1 — renew the loopback cert before it expires, whatever the
             # version: an expired cert looks like a dead daemon to browsers.
             try:
