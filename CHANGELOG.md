@@ -1,3 +1,7 @@
+## py-1.45.1 — 2026-12-09 — Accept tool 43.0.1
+
+- Pins the standard's tool 43.0.1 (its canonical preamble states that `.meshkore/` is development-only and how credentials are kept, shared or encrypted). 43.0.0 stays accepted, so projects that have not refreshed their committed copy keep working; `render` with the new tool refreshes the agent files.
+
 ## py-1.45.0 — 2026-12-08 — Standard v43: the daemon as a client of the project store
 
 Projects on an earlier edition answer `409 not_migrated` on their project-data routes until they run `meshkore.py migrate` (guide: `https://api.meshkore.com/v1/standard/companions/migrate-to-v43.md`); chat keeps working, and the daemon never stops for them.

@@ -53,6 +53,7 @@ from utils import _iso_now, _log
 ST_TOOL_PINS = frozenset(
     {
         "8581a4efc34eb674f40484959515640244cc830166658e09780cc9b078cb4691",
+        "1e562de6fcd537b3fb104cc1055a0908a86f210677dd1633d2730fa50f8f02d2",
     }
 )
 ST_READ_CMDS = (
