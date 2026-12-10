@@ -1,3 +1,7 @@
+## py-1.45.2 — 2026-12-10 — Store refusals answer 409 on every route
+
+- A project whose tool the daemon will not run (unmigrated, or a tool build this daemon does not pin) now answers `409` with `error`, `detail` and `fix` on every route that reaches the store, the team gateway (`POST /team/<id>/ask`) included. It used to answer `500 internal daemon error` there, so an external caller could not tell a version lag from a crash. The `fix` names both remedies: update the daemon to the current release, or the tool to the published build.
+
 ## py-1.45.1 — 2026-12-09 — Accept tool 43.0.1
 
 - Pins the standard's tool 43.0.1 (its canonical preamble states that `.meshkore/` is development-only and how credentials are kept, shared or encrypted). 43.0.0 stays accepted, so projects that have not refreshed their committed copy keep working; `render` with the new tool refreshes the agent files.

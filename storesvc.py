@@ -209,6 +209,21 @@ def _http(code: int, res: Any) -> Tuple[int, Any]:
     return (422 if err else 400), (res if err else {"error": "failed", **(res or {})})
 
 
+def refusal_response(e: "ToolRefused") -> Tuple[int, Dict[str, Any]]:
+    """409 body for a project whose tool the daemon will not run. Every route
+    that reaches the store (the team gateway included) answers this, never 500:
+    the project is fine, the daemon and the tool disagree on the edition."""
+    reason = str(e)
+    if reason == "not_migrated":
+        fix = "migrate: python3 .meshkore/tool/meshkore.py migrate --apply"
+    else:
+        fix = (
+            "the project's tool is not pinned by this daemon: update the daemon "
+            "to the current release, or the tool to the published build"
+        )
+    return 409, {"error": reason.split(":")[0], "detail": reason, "fix": fix}
+
+
 class ProjectStoreMixin:
     """HTTP surface: a thin pass-through to the project's own tool."""
 
@@ -216,13 +231,7 @@ class ProjectStoreMixin:
         try:
             return _http(*store_call(self.paths.root, argv, stdin))
         except ToolRefused as e:
-            reason = str(e)
-            fix = (
-                "migrate: python3 meshkore.py migrate --apply"
-                if reason == "not_migrated"
-                else "update .meshkore/tool/meshkore.py to the published build"
-            )
-            return 409, {"error": reason.split(":")[0], "detail": reason, "fix": fix}
+            return refusal_response(e)
 
     def project_get(self, cmd: str, q: Dict[str, str]) -> Tuple[int, Any]:
         cmd = cmd or "base"

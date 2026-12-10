@@ -196,6 +196,32 @@ def test_member_set_internal_revokes_its_gateway_token(daemon: Daemon) -> None:
     assert r.status_code == 403 and r.json()["error"] == "member_not_exposed"
 
 
+def test_team_ask_on_an_unpinned_tool_is_409_not_500(daemon: Daemon) -> None:
+    """A daemon that lags the project's tool answers the team gateway with the
+    refusal (409 + fix), never an opaque 500: the gateway once went down with
+    500s because the tool was a newer build than the daemon pinned."""
+    from conftest import store_call
+
+    store_call(
+        daemon.root,
+        "new",
+        "members",
+        "id=helper",
+        "title=Helper",
+        "exposure=external",
+        "body=# Helper\n",
+    )
+    r = daemon.post("/team/helper/token/rotate", headers=daemon.auth)
+    assert r.status_code == 200, r.text
+    bearer = {"Authorization": f"Bearer {r.json()['token']}"}
+    tool = daemon.root / ".meshkore" / "tool" / "meshkore.py"
+    tool.write_text(tool.read_text() + "\n# newer build\n")
+    r = daemon.post("/team/helper/ask", headers=bearer, json={"text": "hi"})
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["error"] == "unpinned_tool" and "update the daemon" in body["fix"]
+
+
 def test_a_refused_project_never_stops_the_daemon(tmp_path: Path) -> None:
     """Negative control for boot: an unmigrated folder and an unpinned tool are
     recorded on the Cluster, not raised."""

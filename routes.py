@@ -41,6 +41,7 @@ import traceback  # py-1.16.0 (D-HTTP-500-01) — handler exception guard
 from routes_get import route_get
 from routes_post import route_post
 from constants import MAX_BODY_BYTES
+from storesvc import ToolRefused, refusal_response
 from utils import _debug_emit, _iso_now, _log  # DM7
 
 # INC-4 — routes that serve the machine, not a project: they answer whatever
@@ -435,6 +436,15 @@ def make_handler(daemon: Any):
                 fn()
             except (BrokenPipeError, ConnectionResetError):
                 pass
+            except ToolRefused as e:
+                # The project's tool is unmigrated or unpinned: a 409 that
+                # says so, not an opaque 500 (a lagging daemon took the
+                # team gateway down with 500s).
+                _log(f"{verb} {self.path.split('?')[0]}: refused — {e}")
+                try:
+                    self._json(*refusal_response(e))
+                except Exception:
+                    pass
             except Exception:
                 traceback.print_exc()  # → stderr → daemon.log
                 try:
