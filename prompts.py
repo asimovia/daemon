@@ -1128,7 +1128,7 @@ class BriefingPipeline:
             "## MeshKore standard (where things live)",
             "",
             "- The project is its store: `.meshkore/project.db` (modules, initiatives, tasks, members, docs, records, config) + `.meshkore/journal.db` (history + diary). Read and change it ONLY through the project tool, `python3 .meshkore/tool/meshkore.py` — never with sqlite or by hand.",
-            "- Read: `base` (the map), `show <id>` (`--outline`, `--section <heading>` for long ones), `search <words>`, `query task --open`, `query initiative status=active`, `ready` (open tasks whose dependencies are done), `agents`.",
+            "- Read: `base` (the map), `show <id>` (`--outline`, `--section <heading>` for long ones), `search <words>`, `query task --open`, `query initiative status=active`, `ready` (open tasks whose dependencies are done), `tree [<scope>] --open` (scopes → initiatives → tasks, in rank order; `query task under=<scope> --open` for one scope and its sub-scopes), `agents`.",
             "- Write: `new task id=… title=… module=… initiative=…`, `set <id> status=done` (statuses: `backlog` / `next` / `active` / `blocked` / `done` / `cancelled`), `replace` / `append` / `edit`+`save` for bodies.",
             '- `meshkore.py log "<text>"` — the daily diary. **One short paragraph per relevant event** (1–4 sentences, ≤ 1 200 chars). NEVER paste full diffs, full task lists, full file dumps — point at the artifact (`commit <sha>`, `task <id>`) and summarise the outcome. The diary must stay readable end-to-end; a turn that mutates ≥3 files writes ONE summary line, not one per file.',
             "- `.meshkore/agents/_types/<agent-type>/memory.md` — your role's long-term memory (see below).",

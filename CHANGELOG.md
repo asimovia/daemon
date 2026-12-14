@@ -1,3 +1,12 @@
+## py-1.46.0 — 2026-12-14 — Standard v44: pins tool 44.0.0
+
+- `ST_TOOL_PINS` adds tool 44.0.0, the build of standard edition 44 (§4.6,
+  the scope tree). The earlier builds stay accepted.
+- A project on edition 44 needs this daemon. An older one answers
+  `409 unpinned_tool`.
+- The agent briefing lists `tree [<scope>] --open` and
+  `query task under=<scope>` with the read commands.
+
 ## py-1.45.2 — 2026-12-10 — Store refusals answer 409 on every route
 
 - A project whose tool the daemon will not run (unmigrated, or a tool build this daemon does not pin) now answers `409` with `error`, `detail` and `fix` on every route that reaches the store, the team gateway (`POST /team/<id>/ask`) included. It used to answer `500 internal daemon error` there, so an external caller could not tell a version lag from a crash. The `fix` names both remedies: update the daemon to the current release, or the tool to the published build.
