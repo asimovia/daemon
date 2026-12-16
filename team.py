@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from storesvc import store_get, store_json, store_rows
+from storesvc import StoreError, store_config_get, store_get, store_json, store_rows
 
 _MEMBER_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 
@@ -284,6 +284,8 @@ class TeamStore:
             mid = str(raw or "").strip()
             if mid not in OPTIONAL_SEEDS:
                 skipped.append({"id": mid, "reason": "not an optional card"})
+            elif mid in retired_ids(self.paths.root):
+                skipped.append({"id": mid, "reason": "retired by the project"})
             elif self.exists(mid):
                 skipped.append({"id": mid, "reason": "already on the roster"})
             else:
@@ -329,8 +331,9 @@ Everything is in the project store, through `python3 .meshkore/tool/meshkore.py`
 - **Delegate, don't absorb.** For each step write a short brief (what,
   acceptance, where the code is), `delegate` it to the member from
   `## Your team`, and end your turn — the daemon wakes you with the report.
-  The usual chain is `developer` (build + test) → `git-manager` (commit,
-  PR or release) → `deployer` (ship + verify). Skip the steps a change does
+  When the team has them, the usual chain is `developer` (build + test) →
+  `git-manager` (commit, PR or release) → `deployer` (ship + verify); a team
+  of one does every step itself, in the order its workflow gives. Skip the steps a change does
   not need; give independent steps to different teammates at once.
 - **Independence.** Reviews go to a FRESH `reviewer` session briefed with
   the spec and the code, never with the author's conclusions. Append your
@@ -564,6 +567,16 @@ def _seed(
     (BASE_SEEDS if target is None else target)[mid] = (fm, body)
 
 
+def retired_ids(root: Path) -> set:
+    """Members the project retired (`meshkore.py retire`, Standard v45 §15.3):
+    no seed brings them back."""
+    try:
+        v = json.loads(store_config_get(root, "retired_members") or "{}")
+    except (ValueError, StoreError):
+        return set()
+    return {str(x) for x in (v if isinstance(v, (list, dict)) else [])}
+
+
 def seed_members(
     root: Path,
     ids: Any,
@@ -574,9 +587,10 @@ def seed_members(
     written."""
     source = BASE_SEEDS if source is None else source
     have = {str(r["id"]) for r in store_rows(root, "members")}
+    gone = retired_ids(root)
     written: List[str] = []
     for mid in ids:
-        if mid in have or mid not in source:
+        if mid in have or mid in gone or mid not in source:
             continue
         fm, body = source[mid]
         argv = (
@@ -596,7 +610,10 @@ def seed_members(
 #: that coordinates, and the four shapes of work it hands out on every real
 #: project. `context` is each card's slice — the knowledge nodes its turns
 #: get in full; the Architect's `[]` means "the project's default set".
-BASE_TEAM = ("a01", "developer", "git-manager", "deployer", "consultant")
+#: Standard v45 §15.3 — a project is born with ONE member, the Architect; every
+#: other card is opt-in (`POST /team/optional`), and an id the project retired
+#: (`meshkore.py retire`) is never seeded again.
+BASE_TEAM = ("a01",)
 
 _seed(SINGLE_AGENT_ID, SINGLE_AGENT_TITLE, "opus", [], A01_BODY)
 _seed(
@@ -605,9 +622,24 @@ _seed(
     "opus",
     ["architecture", "stack", "constraints", "criteria", "glossary"],
     DEVELOPER_BODY,
+    target=OPTIONAL_SEEDS,
 )
-_seed("git-manager", "Git Manager", "sonnet", ["constraints"], GIT_MANAGER_BODY)
-_seed("deployer", "Deployer", "sonnet", ["constraints"], DEPLOYER_BODY)
+_seed(
+    "git-manager",
+    "Git Manager",
+    "sonnet",
+    ["constraints"],
+    GIT_MANAGER_BODY,
+    target=OPTIONAL_SEEDS,
+)
+_seed(
+    "deployer",
+    "Deployer",
+    "sonnet",
+    ["constraints"],
+    DEPLOYER_BODY,
+    target=OPTIONAL_SEEDS,
+)
 _seed(
     "consultant",
     "Consultant",
@@ -615,11 +647,20 @@ _seed(
     ["overview", "product", "architecture", "glossary"],
     CONSULTANT_BODY,
     exposure="external",
+    target=OPTIONAL_SEEDS,
 )
 
 #: v40 §38 — the opt-in roles. Each `can_be` names what the card may take
 #: on a change; the planner authors designs, never code.
-OPTIONAL_TEAM = ("planner", "reviewer", "tester")
+OPTIONAL_TEAM = (
+    "developer",
+    "git-manager",
+    "deployer",
+    "consultant",
+    "planner",
+    "reviewer",
+    "tester",
+)
 _seed(
     "planner",
     "Planner",

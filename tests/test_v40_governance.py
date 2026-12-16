@@ -323,6 +323,24 @@ def test_optional_seed_on_request_never_overwrites(tmp_path: Path) -> None:
     assert store.team_get("reviewer")["frontmatter"]["can_be"]
 
 
+def test_a_retired_member_is_never_seeded_again(tmp_path: Path) -> None:
+    """Standard v45 §15.3 — an id in `retired_members` stays retired."""
+    root = _store_project(tmp_path)
+    seed_members(root, BASE_TEAM)
+    store = TeamStore(_Paths(root))
+    assert store.team_seed_optional(["deployer"])["written"] == ["deployer"]
+    from storesvc import store_json
+
+    store_json(root, ["retire", "deployer", "--to", "a01", "--apply"])
+    assert not store.exists("deployer")
+    assert seed_members(root, ["deployer"], OPTIONAL_SEEDS) == []
+    out = store.team_seed_optional(["deployer"])
+    assert out["written"] == [] and out["skipped"] == [
+        {"id": "deployer", "reason": "retired by the project"}
+    ]
+    assert not store.exists("deployer")
+
+
 def test_a01_body_carries_the_governance_rules() -> None:
     assert "self-approval" in A01_BODY and "conform --target" in A01_BODY
     assert "conformance.yaml" in A01_BODY and "reviewer" in A01_BODY
@@ -449,6 +467,10 @@ def test_live_routes_are_private_and_advertised(daemon) -> None:
     assert [a["id"] for a in listed] == [r.json()["id"]]
     opt = daemon.post("/team/optional", json={}, headers=daemon.auth)
     assert opt.status_code == 200 and opt.json()["available"] == [
+        "consultant",
+        "deployer",
+        "developer",
+        "git-manager",
         "planner",
         "reviewer",
         "tester",

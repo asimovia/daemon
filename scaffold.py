@@ -23,7 +23,7 @@ Layout written:
 
     .meshkore/STANDARD_VERSION, project.db, journal.db, tool/meshkore.py
     .meshkore/{credentials (0700), timeline}/
-    CLAUDE.md, AGENTS.md                 (the tool's `render`)
+    CLAUDE.md, AGENTS.md                 (the tool's `render`; `agent_files` chooses)
     .gitignore                           (repo root — local state)
 """
 
@@ -204,8 +204,8 @@ def scaffold_cluster(
         ],
     )
 
-    # The base team, and a bearer token for every member exposed externally
-    # (the consultant). Tokens are credentials: they live in credentials/.
+    # The base team (v45: the Architect alone), and a bearer token for every
+    # member exposed externally. Tokens are credentials: they live in credentials/.
     from team import BASE_TEAM, TeamStore, seed_members
     from teamext import TeamTokenStore
 

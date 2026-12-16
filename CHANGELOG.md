@@ -1,3 +1,16 @@
+## py-1.47.0 — 2026-12-16 — Standard v45: pins tool 45.0.0, a team of one
+
+- `ST_TOOL_PINS` adds tool 45.0.0, the build of standard edition 45. Earlier
+  published builds stay accepted.
+- New projects are seeded with the Architect (`a01`) alone. `developer`,
+  `git-manager`, `deployer` and `consultant` are optional cards, offered with
+  `planner`, `reviewer` and `tester` through `POST /team/optional`.
+- An id in the project's `retired_members` config row (`meshkore.py retire`)
+  is never seeded again, and `POST /team/optional` skips it with the reason.
+- The agent-files renderer also re-renders when the `agent_files` config row
+  changes; the tool writes only the files the project selects (standard
+  §14.4).
+
 ## py-1.46.0 — 2026-12-14 — Standard v44: pins tool 44.0.0
 
 - `ST_TOOL_PINS` adds tool 44.0.0, the build of standard edition 44 (§4.6,

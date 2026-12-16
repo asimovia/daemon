@@ -1,6 +1,7 @@
 """Agent-instructions keeper (Standard §17 + §46).
 
-The root agent files (`CLAUDE.md`, `AGENTS.md`) are rendered by
+The root agent files (by default `CLAUDE.md` and `AGENTS.md`; the project's
+`agent_files` config row chooses them, Standard v45 §14.4) are rendered by
 the project tool (`meshkore.py render`) from two config rows of the store:
 `preamble` (the standard's canonical text) and `operator_block` (the
 project's own rules). The daemon keeps them true:
@@ -34,7 +35,7 @@ from utils import _log
 # or drift detection. The human-readable standard still lives on the web.
 STANDARD_VERSION_URL = "https://api.meshkore.com/v1/standard/version"
 
-_RENDER_KEYS = ("preamble", "operator_block")
+_RENDER_KEYS = ("preamble", "operator_block", "agent_files")
 
 
 class AgentInstructionsRenderer:

@@ -72,25 +72,23 @@ def test_an_unknown_member_still_gets_a_glyph() -> None:
 
 @needs_tool
 def test_a_new_project_is_born_with_the_base_team(tmp_path: Path) -> None:
-    """BT-1 (v38) — an Architect that coordinates and four profiles it hands
-    work to."""
+    """Standard v45 §15.3 — a new project is born with the Architect alone;
+    the profiles it hands work to are optional cards."""
     p = _project(tmp_path)
-    assert len(T.seed_members(tmp_path, T.BASE_TEAM)) == 5
+    assert T.seed_members(tmp_path, T.BASE_TEAM) == ["a01"]
     store = T.TeamStore(p)
-    assert sorted(store.ids()) == [
-        "a01",
-        "consultant",
-        "deployer",
-        "developer",
-        "git-manager",
-    ]
+    assert sorted(store.ids()) == ["a01"]
     card = store.team_get("a01")
     assert card["frontmatter"]["title"] == "Architect Agent"
     # `context: []` — the Architect gets the pinned base; every other card
     # declares the narrow slice its work needs.
     assert card["frontmatter"]["context"] == []
-    assert store.team_get("deployer")["frontmatter"]["context"] == ["constraints"]
     assert T.seed_members(tmp_path, T.BASE_TEAM) == []  # never overwrites
+    assert {"developer", "git-manager", "deployer", "consultant"} <= set(
+        T.OPTIONAL_SEEDS
+    )
+    assert store.team_seed_optional(["deployer"])["written"] == ["deployer"]
+    assert store.team_get("deployer")["frontmatter"]["context"] == ["constraints"]
 
 
 @needs_tool

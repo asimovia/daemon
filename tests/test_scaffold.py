@@ -145,9 +145,10 @@ def test_modules_starter_task_and_base_team(built: Paths) -> None:
     t1 = store_call(built.root, "show", "T1")
     assert t1["module"] == "general" and t1["status"] == "backlog"
     members = {m["id"] for m in store_call(built.root, "query", "members")["results"]}
-    assert members == {"a01", "consultant", "deployer", "developer", "git-manager"}
-    # the consultant is exposed: its gateway token is minted at birth
-    assert "consultant" in (built.credentials / "team-tokens.yaml").read_text()
+    assert members == {"a01"}  # Standard v45 §15.3: the Architect alone
+    # no member is exposed at birth, so no gateway token is minted
+    tokens = built.credentials / "team-tokens.yaml"
+    assert not tokens.exists() or "consultant" not in tokens.read_text()
 
 
 def test_agent_files_render_from_the_preamble_and_operator_block(built: Paths) -> None:
