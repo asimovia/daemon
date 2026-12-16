@@ -1,3 +1,8 @@
+## py-1.47.1 — 2026-12-16 — Pins tool 45.1.0 (communications as records)
+
+- `ST_TOOL_PINS` adds tool 45.1.0 (standard §5.6, HR-35, and the extra-field
+  filters of `query`). Earlier published builds stay accepted.
+
 ## py-1.47.0 — 2026-12-16 — Standard v45: pins tool 45.0.0, a team of one
 
 - `ST_TOOL_PINS` adds tool 45.0.0, the build of standard edition 45. Earlier

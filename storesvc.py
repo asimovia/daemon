@@ -56,6 +56,7 @@ ST_TOOL_PINS = frozenset(
         "1e562de6fcd537b3fb104cc1055a0908a86f210677dd1633d2730fa50f8f02d2",
         "1c881fc066adacda0c6ac5146b5943f7894872a18889669e2149896dfde68e78",
         "e8139fff75fb8ecf2b5d1e1795f4818a92e212277cdfed49067ca980d47ac494",
+        "8fb4419ac6c02eee3c8408665774ec884f6dfbd32ffb7ac6da7311e3b837d99d",
     }
 )
 ST_READ_CMDS = (
