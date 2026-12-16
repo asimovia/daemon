@@ -100,7 +100,6 @@ def test_writes_the_store_and_agent_files(built: Paths) -> None:
         ".gitignore",
         "CLAUDE.md",
         "AGENTS.md",
-        "GEMINI.md",
     ):
         assert (root / rel).is_file(), f"missing {rel}"
     for rel in (".meshkore/timeline", ".meshkore/credentials"):
@@ -156,7 +155,7 @@ def test_agent_files_render_from_the_preamble_and_operator_block(built: Paths) -
     op = store_call(built.root, "config", "get", "operator_block")["text"]
     assert "Privacy & publication" in pre
     assert "Reddit intel" in op
-    for cli in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
+    for cli in ("CLAUDE.md", "AGENTS.md"):
         text = (built.root / cli).read_text()
         assert "Privacy & publication" in text and "Reddit intel" in text
     assert store_call(built.root, "render")["written"] == []  # already current

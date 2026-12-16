@@ -1,6 +1,6 @@
 """Agent-instructions keeper (Standard §17 + §46).
 
-The root agent files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) are rendered by
+The root agent files (`CLAUDE.md`, `AGENTS.md`) are rendered by
 the project tool (`meshkore.py render`) from two config rows of the store:
 `preamble` (the standard's canonical text) and `operator_block` (the
 project's own rules). The daemon keeps them true:

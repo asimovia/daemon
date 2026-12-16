@@ -1,6 +1,6 @@
 """§17 agent files (render.py / AgentInstructionsRenderer), edition 43.
 
-The root agent files (CLAUDE.md, AGENTS.md, GEMINI.md) come only from the
+The root agent files (CLAUDE.md, AGENTS.md) come only from the
 project tool's `render`, built from the `preamble` and `operator_block` config
 rows. The daemon renders at boot and whenever either row changes, and surfaces
 standard-version drift; the preamble itself comes with the tool. In-process tests on a
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(
     not STANDARD_TOOL.is_file(), reason="standard tool not checked out"
 )
 
-AGENT_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+AGENT_FILES = ("CLAUDE.md", "AGENTS.md")
 
 
 class _DummyHub:

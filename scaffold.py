@@ -23,7 +23,7 @@ Layout written:
 
     .meshkore/STANDARD_VERSION, project.db, journal.db, tool/meshkore.py
     .meshkore/{credentials (0700), timeline}/
-    CLAUDE.md, AGENTS.md, GEMINI.md      (the tool's `render`)
+    CLAUDE.md, AGENTS.md                 (the tool's `render`)
     .gitignore                           (repo root — local state)
 """
 
