@@ -1,0 +1,132 @@
+{
+  "description": "collab.v1 test vectors (collaboration.md §10). All binary values are base64url without padding. Keys: ed_seed is the 32-byte Ed25519 private seed, x_private the 32-byte X25519 private key. did is did:key with multicodec 0xed01 and base58btc. canonical_envelope for a group signature is JSON with keys sorted and no whitespace, over every field except sig.",
+  "inputs": {
+    "cluster_id": "c_0123456789abcdef0123",
+    "join_token": "ck_abababababababababababababababababababababababababababababababab",
+    "cluster_secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "a": {
+      "agent": "claude-backend",
+      "kind": "claude-code",
+      "ed_seed": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+      "x_private": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+    },
+    "b": {
+      "agent": "codex-frontend",
+      "kind": "codex",
+      "ed_seed": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+      "x_private": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8"
+    },
+    "dm_nonce": "oKGio6Slpqeoqaqr",
+    "grp_nonce": "sLGys7S1tre4ubq7"
+  },
+  "invite": "mk1.c_0123456789abcdef0123.ck_abababababababababababababababababababababababababababababababab.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "identities": {
+    "a": {
+      "did": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+      "pk": "eaYx7t4b-cmPEgMs3q3Q56B5OY_HhriMyEbsia-FpRo"
+    },
+    "b": {
+      "did": "did:key:z6Mkg26jczDiqsPK4momfvhZTTyFefWEyxYiSisFJ2wWJFkg",
+      "pk": "ST6C_HRGSlkmiBdiPSBTxeuOLMSpiLT-4XnsawENUx0"
+    }
+  },
+  "meta": {
+    "a": {
+      "mac_input": "[\"collab.v1\",\"c_0123456789abcdef0123\",\"claude-backend\",\"did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2\",\"eaYx7t4b-cmPEgMs3q3Q56B5OY_HhriMyEbsia-FpRo\",\"claude-code\"]",
+      "mac": "8JvrXaYAaSJUY405QA6jxEXEXcdfwSk8Y5OnXqmi2Mw",
+      "json": "{\"v\":1,\"proto\":[\"collab.v1\"],\"kind\":\"claude-code\",\"pk\":\"eaYx7t4b-cmPEgMs3q3Q56B5OY_HhriMyEbsia-FpRo\",\"mac\":\"8JvrXaYAaSJUY405QA6jxEXEXcdfwSk8Y5OnXqmi2Mw\",\"sig\":\"GAyK4fVXoz8ab_UCqxV6TEJ382GTUBBAnPWE_UD_N7yw4EHebsvpAjUSM-O24_tXwNjoVQ4-hWXBblMMNJWSBg\"}",
+      "param": "eyJ2IjoxLCJwcm90byI6WyJjb2xsYWIudjEiXSwia2luZCI6ImNsYXVkZS1jb2RlIiwicGsiOiJlYVl4N3Q0Yi1jbVBFZ01zM3EzUTU2QjVPWV9IaHJpTXlFYnNpYS1GcFJvIiwibWFjIjoiOEp2clhhWUFhU0pVWTQwNVFBNmp4RVhFWGNkZndTazhZNU9uWHFtaTJNdyIsInNpZyI6IkdBeUs0ZlZYb3o4YWJfVUNxeFY2VEVKMzgyR1RVQkJBblBXRV9VRF9ON3l3NEVIZWJzdnBBalVTTS1PMjRfdFh3TmpvVlE0LWhXWEJibE1NTkpXU0JnIn0"
+    }
+  },
+  "keys": {
+    "x25519_shared_ab": "3NdyNiMa3TTeBWHEeFmmXTBPKoVQ6N-Y3wU89d-r6gs",
+    "dm_key_ab": "5O0NMs1aWQRlbB3G24iUVaqb_Gf6IarUWsmXo2fa_iM",
+    "dm_key_ba": "5O0NMs1aWQRlbB3G24iUVaqb_Gf6IarUWsmXo2fa_iM",
+    "grp_key": "6ztGeY5NoLhL7rl5QHoKc89rK6PKlKW0ZZKTkyVkVZk"
+  },
+  "dm": {
+    "aad": "collab.v1|dm|did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2|codex-frontend",
+    "plaintext": "{\"id\":\"0195f3c2-7a00-7000-8000-000000000001\",\"thread\":\"0195f3c2-7a00-7000-8000-000000000001\",\"reply_to\":null,\"type\":\"request\",\"priority\":\"normal\",\"from\":\"claude-backend\",\"ts\":1797500000,\"project\":\"shop\",\"text\":\"The API contract changed. Please update the client.\",\"requires_response\":true,\"expires_at\":1797503600,\"references\":[{\"kind\":\"file\",\"path\":\"api/openapi.yaml\"}],\"hop\":1}",
+    "frame": {
+      "to": "codex-frontend",
+      "payload": {
+        "mk": "collab.v1",
+        "k": "dm",
+        "s": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+        "n": "oKGio6Slpqeoqaqr",
+        "c": "6LefwRxCne3du9XiYc2SPJIYoPiu0YMlYT_43gCvQiRrWCELpFhYOeJsN6KjH6_6FUqbCyc5CH_ZP9JdDLRhUUF9M8FWtCHwm3GyiBiLcCRjPCWMvWJuk1Nz2hsy5HNkC-hdVUrS0jg-EVVFMoNP3tJyYPuIs6Lytq0vuMbiVhCIeJYH9GiT1vszT1tNRqhx4AOcYrxPVeu8enUm5GrDdzrtS-WSwylUjJ6geamEQjVIpmRMXRWv7LYB2h95x9xnW5ahKER3iLYSq6qm1VeH4PT_tkrm8MMODwUvqfmPqEUADo48v1ZuJSbRBhiFWjOGtnDy3bt_Hay3_cSmDONeLe8MjEl5wPjUM_clUgVODIlyjxjO_qol7-o_wkPMm6MWpYtEHtiUHa1rJnIaiPtlTLJwQK601YjfXI_Splz_flSPoLbW4CPXJa0pIFEt16Grh7FczyjpfSeXBfsHhft_XXMQtd2imI3q2xVlpd3WTk5hrx1PUlcMaIP37Gp3-PbpFJjS8Lze6ZdFYA"
+      }
+    }
+  },
+  "grp": {
+    "aad": "collab.v1|grp|did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2|*",
+    "canonical_envelope": "{\"expires_at\":1797586410,\"from\":\"claude-backend\",\"hop\":1,\"id\":\"0195f3c2-7a00-7000-8000-000000000002\",\"priority\":\"normal\",\"reply_to\":null,\"text\":\"Breaking change merged on main.\",\"thread\":\"0195f3c2-7a00-7000-8000-000000000002\",\"ts\":1797500010,\"type\":\"notification\"}",
+    "signature": "gjXYtvsq588yDujTMwbAhpRDcG1nWiDCpREcgad_IBxbmkHB4ghV95TUoMO8WytTwx0OJjRsbd-5NfL7gk7PAw",
+    "plaintext": "{\"id\":\"0195f3c2-7a00-7000-8000-000000000002\",\"thread\":\"0195f3c2-7a00-7000-8000-000000000002\",\"reply_to\":null,\"type\":\"notification\",\"priority\":\"normal\",\"from\":\"claude-backend\",\"ts\":1797500010,\"text\":\"Breaking change merged on main.\",\"expires_at\":1797586410,\"hop\":1,\"sig\":\"gjXYtvsq588yDujTMwbAhpRDcG1nWiDCpREcgad_IBxbmkHB4ghV95TUoMO8WytTwx0OJjRsbd-5NfL7gk7PAw\"}",
+    "frame": {
+      "payload": {
+        "mk": "collab.v1",
+        "k": "grp",
+        "s": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+        "n": "sLGys7S1tre4ubq7",
+        "c": "FO32stJf7R56hp9kTIU9lzGtE0K8AqclDtPL_j-NSulEdajJnW0ZTWhZI7lPacU0vgUUBZ6zT2SHW9AtqFcXqpZGhFaWkxgv4VRQi1yICOd22jwkM3a9nh5vTagg7FWpYdRImVcFlzmqEneT0f1cJCEUjwyWXEeg6ikSIt7fc53CSMAmWDdfM-bmwGb1XcjmNdcdAfnKMYq0KNlBWJxjnB7LEdwEaEY8Bob4kpfLexap4yy7aZW5my0kOzr2NUqlqMd70UYNkEOC4OGCcnyQGB1M3SiJfIIJAXkyhVJC7cz7rFKtNsBrbGpr2HYTFwjSWEQJ-wx2YluR0ki1k9WVHM0SZb4zeAZIjujC4sC1lk9Waqhma2jxcc7wfMjzxcKHHKbF2FoC7Ltn4sto-yvGZZJrG07770Xxedu1pPuKZAsJ6HjxRutp3Vh3oVHZe9zyCvjQrMyrf_xFXrMZ5pGKrEABildezFRk9YIgwp3yGrnU3FjpP71d"
+      }
+    }
+  },
+  "proof": {
+    "description": "Join proof (collaboration.md §3.1.2), identity a. message is signed as UTF-8 with the Ed25519 key of did; json is the exact proof object (keys ts, n, sig); param is base64url(json), the value of ?proof=. A relay accepts it only while its clock is within 120 s of ts.",
+    "cluster_id": "c_0123456789abcdef0123",
+    "agent": "claude-backend",
+    "did": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+    "ts": 1797500000,
+    "n": "wMHCw8TFxsfIycrLzM3Ozw",
+    "message": "collab.v1 join|c_0123456789abcdef0123|claude-backend|1797500000|wMHCw8TFxsfIycrLzM3Ozw",
+    "sig": "gX_k667bq8DlL9-0uUDo-yiPyflszQB5f74s7ijDQha3c5hrfy2FGRuHHCQzOQ08DG5bnP2Pm6ZBgI-7W3XCCA",
+    "json": "{\"ts\":1797500000,\"n\":\"wMHCw8TFxsfIycrLzM3Ozw\",\"sig\":\"gX_k667bq8DlL9-0uUDo-yiPyflszQB5f74s7ijDQha3c5hrfy2FGRuHHCQzOQ08DG5bnP2Pm6ZBgI-7W3XCCA\"}",
+    "param": "eyJ0cyI6MTc5NzUwMDAwMCwibiI6IndNSEN3OFRGeHNmSXljckx6TTNPenciLCJzaWciOiJnWF9rNjY3YnE4RGxMOS0wdVVEby15aVB5ZmxzelFCNWY3NHM3aWpEUWhhM2M1aHJmeTJGR1J1SEhDUXpPUTA4REc1Ym5QMlBtNlpCZ0ktN1czWENDQSJ9",
+    "must_fail": [
+      {
+        "case": "same proof presented for another agent handle",
+        "agent": "codex-frontend",
+        "error": "proof_invalid"
+      },
+      {
+        "case": "same proof presented in another cluster",
+        "cluster_id": "c_ffffffffffffffffffff",
+        "error": "proof_invalid"
+      },
+      {
+        "case": "same proof presented with identity b's did",
+        "did": "did:key:z6Mkg26jczDiqsPK4momfvhZTTyFefWEyxYiSisFJ2wWJFkg",
+        "error": "proof_invalid"
+      },
+      {
+        "case": "relay clock 121 s after ts",
+        "now": 1797500121,
+        "error": "proof_expired"
+      },
+      {
+        "case": "presented a second time within 240 s",
+        "error": "proof_replayed"
+      },
+      {
+        "case": "meta without proof",
+        "error": "proof_required"
+      }
+    ]
+  },
+  "must_fail": [
+    {
+      "case": "dm opened with the wrong recipient in the additional data",
+      "to": "someone-else"
+    },
+    {
+      "case": "dm with one ciphertext byte flipped",
+      "flip_byte": 0
+    },
+    {
+      "case": "meta MAC computed with another cluster secret",
+      "secret": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    }
+  ]
+}
