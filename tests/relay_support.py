@@ -100,8 +100,13 @@ class WSTestClient:
     collects JSON frames in `frames`, raw non-JSON text in `texts`, and answers
     protocol pings (unless `answer_pings` is off)."""
 
-    def __init__(self, sock: socket.socket, *, start: bool = True) -> None:
+    def __init__(
+        self, sock: socket.socket, *, start: bool = True, pending: bytes = b""
+    ) -> None:
         self.sock = sock
+        # bytes read past the handshake's blank line: on a plain socket the
+        # relay's first frame can arrive in the same segment as its 101
+        self._pending = bytearray(pending)
         self.frames: List[Dict[str, Any]] = []
         self.texts: List[str] = []
         self.pongs = 0
@@ -122,7 +127,8 @@ class WSTestClient:
 
     # ── reading ──
     def _recv_exact(self, n: int) -> bytes:
-        buf = bytearray()
+        buf = bytearray(self._pending[:n])
+        del self._pending[:n]
         while len(buf) < n:
             chunk = self.sock.recv(n - len(buf))
             if not chunk:
@@ -345,9 +351,8 @@ def upgrade(
         k, _, v = ln.partition(":")
         got[k.strip().lower()] = v.strip()
     if status == 101:
-        assert not rest, "frames before the client asked for any"
         raw.settimeout(None)
-        return Upgrade(status, got, b"", WSTestClient(raw))
+        return Upgrade(status, got, b"", WSTestClient(raw, pending=rest))
     want = int(got.get("content-length", "0"))
     while len(rest) < want:
         chunk = raw.recv(4096)

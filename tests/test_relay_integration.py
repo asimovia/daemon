@@ -510,3 +510,115 @@ def test_delete_needs_the_admin_token_and_ends_the_cluster(daemon: Daemon) -> No
     )
     # the daemon is none the worse for it
     assert daemon.get("/health").status_code == 200
+
+
+def fill_to_the_caps(base: str, http) -> dict:
+    """Fill a real daemon's relay to both connection caps (64 in a cluster,
+    256 in all), exchange one sealed broadcast per cluster, then leave every
+    way a member can: a closing handshake, a dropped connection, a deleted
+    cluster. `http` is an httpx client. Returns what it measured."""
+
+    def health_ms() -> float:
+        t = time.monotonic()
+        assert http.get(base + "/health").status_code == 200
+        return (time.monotonic() - t) * 1000
+
+    def join(c: dict, agent: str):
+        for _ in range(20):
+            up = upgrade(base, ws_path(c["cluster_id"], c["token"], agent))
+            if up.status != 429:  # the per-cluster join rate: wait as told
+                return up
+            time.sleep(0.3)
+        return up
+
+    per, total = 64, 256
+    clusters = []
+    for i in range(total // per + 1):
+        r = http.post(base + "/v1/clusters", json={"name": f"load-{i}"})
+        assert r.status_code == 201, r.text
+        clusters.append(r.json())
+    spare = clusters.pop()
+    members: list[list] = []
+    t0 = time.monotonic()
+    for c in clusters:
+        row = []
+        for k in range(per):
+            up = join(c, f"m{k}")
+            assert up.status == 101, (c["name"], k, up.status, up.body)
+            row.append(up.ws)
+        members.append(row)
+    fill_s = time.monotonic() - t0
+    for row in members:
+        ready = row[-1].wait_frame("ready")
+        assert ready and len(ready["online"]) == per - 1
+    busy_health = health_ms()
+
+    # one more in a full cluster, one more on a full relay
+    for c in (clusters[0], spare):
+        up = join(c, "one-too-many")
+        assert (up.status, up.json.get("error")) == (503, "too_many_connections")
+
+    # every member of a full cluster gets a broadcast; nobody else does
+    for i, row in enumerate(members):
+        marks = [m.mark() for m in row]
+        row[0].send({"payload": {**sealed("bc"), "c": f"cluster-{i}"}})
+        ack = row[0].wait(lambda cl, mk=marks[0]: cl.since(mk, "ack"))[0]
+        assert ack["delivered"] == per - 1, ack
+        for m, mk in zip(row[1:], marks[1:]):
+            got = m.wait(lambda cl, mk=mk: cl.since(mk, "message"))[0]
+            assert got["payload"]["c"] == f"cluster-{i}"
+        assert not row[0].since(marks[0], "message")
+
+    # leaving: half of the first cluster says goodbye, half just vanishes
+    first = members[0]
+    for m in first[: per // 2]:
+        m.close()
+        assert m.close_code == 1000, "the relay answers a close with a close"
+    for m in first[per // 2 :]:
+        m.kill()
+    deadline = time.monotonic() + 10
+    while True:  # the places come back, all of them
+        up = join(clusters[0], "after")
+        if up.status == 101:
+            ready = up.ws.wait_frame("ready")
+            if ready["online"] == []:
+                break
+            up.ws.close()
+        assert time.monotonic() < deadline, (up.status, up.body)
+        time.sleep(0.2)
+    up.ws.close()
+
+    # a deleted cluster tells its 64 members and closes them
+    c = clusters[1]
+    r = http.delete(
+        base + f"/v1/clusters/{c['cluster_id']}",
+        headers={"Authorization": f"Bearer {c['admin_token']}"},
+    )
+    assert r.status_code == 200
+    for m in members[1]:
+        assert m.wait_frame("closed")
+        assert m.wait(lambda cl: cl.close_code, 5) == 1000
+        assert m.eof.wait(5)
+    # the freed places are usable at once
+    up = join(spare, "now-there-is-room")
+    assert up.status == 101, (up.status, up.body)
+    up.ws.close()
+    for row in members[2:]:
+        for m in row:
+            m.close()
+    for c in [clusters[0], *clusters[2:], spare]:
+        r = http.delete(
+            base + f"/v1/clusters/{c['cluster_id']}?token={c['admin_token']}"
+        )
+        assert r.status_code == 200
+    return {"fill_s": fill_s, "busy_health_ms": busy_health, "idle_ms": health_ms()}
+
+
+def test_full_to_both_connection_caps_and_empty_again(daemon: Daemon) -> None:
+    got = fill_to_the_caps(daemon.base, daemon.client)
+    assert got["busy_health_ms"] < 2000, "256 open sockets do not slow the daemon"
+    assert (daemon.work / "global-ledger" / "relay" / "clusters.json").read_text()
+    records = json.loads(
+        (daemon.work / "global-ledger" / "relay" / "clusters.json").read_text()
+    )
+    assert "load-" not in json.dumps(records), "every test cluster is gone"
