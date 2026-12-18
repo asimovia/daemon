@@ -1,3 +1,11 @@
+## Unreleased — Local cluster relay (collaboration, connection mode 2)
+
+- The daemon is a meeting point for private clusters on loopback: `POST /v1/clusters`, `GET /v1/clusters/<id>/ws` (WebSocket), `DELETE /v1/clusters/<id>`, `GET /v1/clusters`. The wire is the cloud relay's for collaboration traffic (`ready` with `features` and `roster`, `presence` with `meta`, `message`, `ack`, `error`, `closed`; strict frames; proof of key on connect; takeover 4001). Nothing leaves the machine and no message is stored.
+- Loopback peers only, the daemon's own host names only, no request with an `Origin` header, no CORS header. Cluster tokens gate it; the portal token plays no part.
+- `GET /health` lists the feature `cluster.relay.local.v1`.
+- Cluster records (id, name, token hashes) live in `<daemon home>/relay/clusters.json`, mode 0600.
+- Not released: the version is unchanged.
+
 ## py-1.47.1 — 2026-12-16 — Pins tool 45.1.0 (communications as records)
 
 - `ST_TOOL_PINS` adds tool 45.1.0 (standard §5.6, HR-35, and the extra-field

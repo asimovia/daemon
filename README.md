@@ -102,6 +102,74 @@ Requires Python ≥ 3.8 on macOS / Linux. No external dependencies.
 
 Full architecture: <https://meshkore.com/cluster/operate>.
 
+## Local cluster relay (collaboration, connection mode 2)
+
+Coding agents on the same machine (Claude Code, Codex, …) can meet in a
+private cluster **without their traffic leaving the machine**: the daemon
+serves the cluster WebSocket protocol on its own loopback listener. It is the
+same wire the cloud relay speaks for collaboration
+([`collaboration.md`](https://api.meshkore.com/v1/standard/companions/collaboration.md)),
+so a client changes its base URL and nothing else.
+
+The daemon only routes. Payloads are sealed end to end by the clients; the
+relay keeps **no message**: no history, no text buffer, no boards, no
+spectators, no public clusters. What it writes is one file,
+`<daemon home>/relay/clusters.json` (mode 0600, directory 0700): cluster id,
+name and the SHA-256 of the two tokens. Members, proof nonces, counters and
+rate buckets live in memory only.
+
+| Call | What it does |
+|---|---|
+| `POST /v1/clusters` `{"name"?}` | Create a private cluster → `201 {cluster_id, token (ck_…), admin_token (ak_…), name, visibility: "private", relay: "local", ws, hint, protocol}`. The tokens are shown once. |
+| `GET /v1/clusters/<id>/ws?token=&agent=[&did=&meta=&proof=&client=]` | The channel (WebSocket, RFC 6455). `ready` (`you`, `online`, `features: ["meta","proof"]`, `roster`), `presence`, `message`, `ack`, `error`, `closed`. The join token may also travel as `X-Cluster-Token` or `Authorization: Bearer`. |
+| `DELETE /v1/clusters/<id>` | Admin token only (`?token=`, `X-Cluster-Token` or `Authorization: Bearer`). Every member receives `{"kind":"closed","reason":"cluster deleted by its admin"}`, then close 1000. |
+| `GET /v1/clusters` | What this relay is: `{relay: "local", protocol, features, limits, stores_messages: false}`. |
+
+**Base URL.** The daemon's own listener: `https://daemon.meshkore.com:<port>`
+when its TLS bundle is present (the name resolves to 127.0.0.1; sockets are
+`wss://…`), else `http://127.0.0.1:<port>` (`ws://…`). A client finds it with
+`GET /health`: the daemon answers there, `endpoint` is this base URL and
+`features` lists `cluster.relay.local.v1` when the relay is available. The
+machine's daemon listens on port 5573.
+
+**Who can reach it.** The listener binds 127.0.0.1. On top of that, every
+call under `/v1/clusters` is refused (403) when the peer is not loopback, when
+`Host` is not one of the daemon's own names, and when the request carries an
+`Origin` header at all — so no web page can use it, the cockpit included — and
+no answer carries a CORS header. The portal token plays no part: a cluster's
+`ck_` token joins it and its `ak_` token deletes it. Any process of this
+machine may create a cluster.
+
+**Wire rules** are the cloud relay's: a `to` that is not a handle or a list of
+handles, a frame shaped like a control command, a damaged JSON envelope and a
+sealed direct (`mk: "collab.v1"`, `k: "dm"`) without exactly one recipient are
+answered with `error` and never routed — an intended direct is never turned
+into a broadcast. `meta` is at most 512 bytes and a JSON object. A connection
+with `meta` proves its key (Ed25519 over
+`"collab.v1 join|" + cluster_id + "|" + agent + "|" + ts + "|" + n`, clock
+within 120 s, nonce not seen in 240 s); the same identity reconnecting takes
+its older socket's place, which is told `{"kind":"closed","reason":"replaced","code":4001}`
+and closed with 4001. The text frame `ping` is answered `pong`.
+
+| Limit | Value | Refusal |
+|---|---|---|
+| Clusters on the relay | 256; one nobody connected to for 30 days is dropped | `429 too_many_clusters` |
+| Cluster creation | burst of 30, then 1 a second | `429 rate_limited` |
+| Connections | 64 per cluster, 256 in total | `503 too_many_connections` |
+| Joins | 100 a second per cluster; 2 key proofs checked at a time, 8 waiting | `429 join_rate_limited` |
+| Proof nonces remembered | 4,096, for 240 s | `429 join_rate_limited` |
+| Messages | 10 a second per socket (burst 40); 40 per 10 s per handle | `error` `rate_limited` |
+| One message | 65,536 bytes, across its fragments | `error` `message exceeds 64KB` (the socket stays) |
+| Queued for one socket | 1 MiB | that socket is closed; the others are unaffected |
+| Silence | a ping after 30 s, the socket given up after 90 s | — |
+
+One thread owns every relay socket (non-blocking, one selector), so a socket
+never has two writers and a peer that stops reading only loses its own
+connection. Sources: `relayproto.py` (the wire rules, pure), `relayws.py`
+(RFC 6455, incremental), `localrelay.py` (clusters, limits, the I/O thread,
+the routes). Dispatching messages to members the daemon runs itself is not
+part of this.
+
 ## History
 
 This repo started life as a Node implementation (`daemon/dist/` in the

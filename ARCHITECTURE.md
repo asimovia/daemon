@@ -40,6 +40,8 @@ is **one flat module namespace**. Consequences you must respect:
 | `nethttp.py` | the ONE outbound HTTP fetch (`fetch_bytes`/`fetch_text`/`fetch_head_bytes`) — scheme allow-list + read ceiling + one User-Agent convention. Every CDN/TLS/standard/API call goes through it |
 | `sweeper.py` | `ProjectSweeper` — the per-project background loop (bind project → `tick()` → unbind) shared by `ChatSessionReaper` and `QuotaProber` |
 | `wsframe.py` | the ONE RFC-6455 frame codec (`encode`/`encode_text`/`close_frame`/`read_frame`) + the inbound payload ceiling. Shared by `hub.WSClient` (unmasked server writes), `routes._ws_read_frame` (masked server reads) and `verify._WS` (masking client) — three different halves of the protocol that each used to carry their own copy of the arithmetic |
+| `relayproto.py` | the cluster relay's wire rules as pure functions (`rp_*`): `meta` shape, roster, client-frame classification and refusals, join-proof verification (reuses `crypto_ed25519`), nonce cache, token hashing. A port of the cloud relay's rules, checked against the companion's shared vectors |
+| `relayws.py` | the server half of RFC 6455, incremental (`RwDecoder`): masking enforced, fragments reassembled, control frames interleaved, a 64 KiB message limit that never buffers what it refuses. Frame arithmetic is `wsframe`'s |
 | `debuglog.py` | `DebugLog` ring stream (`/debug/tail`) |
 | `agent_prompts/` | the declarative `AGENT_PROMPTS` registry (split into per-role fragments + `_roadmap_architect` SOP) |
 | `agent_types.py` | agent-type resolution (`_agent_manifest`, `_agent_type_normalised`, `_agent_type_from_conv_slug`) |
@@ -58,6 +60,7 @@ is **one flat module namespace**. Consequences you must respect:
 | `storage.py` / `uploads.py` / `chatqueue.py` | `ChatArchive`+`StorageReport` / `UploadStore` / `ChatQueueManager` |
 | `chat.py` / `chatreaper.py` | `ChatSessions` / `ChatSessionReaper` |
 | `http_server.py` | `PoolHTTPServer` (bounded thread pool, TLS, keep-alive) |
+| `localrelay.py` | `LocalRelay` — the daemon as a loopback meeting point for private clusters (`/v1/clusters`, collaboration connection mode 2), and its routes (`rl_http`, own gate: loopback peer, own `Host`, no `Origin`, cluster tokens). ONE `relay-io` thread owns every relay socket (non-blocking, one selector): request workers validate a join and hand the socket over, so no socket has two writers and a slow peer never blocks another. Persists only `<global root>/relay/clusters.json` (0600, token hashes); made on first use |
 | `bootstrap.py` / `bootupdate.py` | pre-Daemon identity/token/port + boot self-update |
 | `selfupdate.py` / `quota.py` / `quotaprober.py` / `cron.py` / `cronsched.py` | `VersionWatcher` / `QuotaState` / `QuotaProber` / `CronRunner` / `CronScheduler` |
 | `prompts.py` | `BriefingPipeline` — composes the prompt for one agent turn (+ `_conversation_history`) |
@@ -139,6 +142,15 @@ behaviour:
 - `tests/test_wsframe.py` — the frame codec: every length boundary masked and
   unmasked, mask symmetry, the payload ceiling refused before the body is
   read, control opcodes, fragmentation, truncation.
+- `tests/test_relay_proto.py`, `test_relay_ws.py`, `test_relay_core.py`,
+  `test_relay_integration.py` — the local cluster relay: wire rules against
+  the collaboration companion's shared vectors (`tests/fixtures/collab-vectors.json`
+  is the copy used when the standard's repo is not alongside); the RFC 6455
+  decoder byte by byte; every limit, a peer that stops reading, a silent
+  socket and the 0600 hashed records, in-process over socket pairs; and a real
+  daemon with two and three WebSocket clients (discovery, sealed direct,
+  broadcast, takeover, refusals, no web origin). `tests/relay_support.py` is
+  their independent client and signing identity.
 - `tests/test_v40_governance.py` — v40: principal recorded at delegation and
   bound on report, `409 self-approval`, unbound commits reported, `can_be`,
   reviewer `findings` reaching the parent, opt-in cards never auto-added,
