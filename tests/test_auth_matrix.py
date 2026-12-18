@@ -103,6 +103,17 @@ ANONYMOUS_OK = {
     # confined to .meshkore/.runtime/verify/ and requires the exact ?path=.
     ("GET", "/chat/uploads/2099-01-01/x.png"),
     ("GET", "/verify/shot"),
+    #
+    # ── the local cluster relay (AC-20) ──
+    # Not portal-gated on purpose, and stricter in another way: its own gate
+    # (`localrelay.rl_gate`) refuses any peer that is not loopback, any `Host`
+    # that is not the daemon's and any request with an `Origin` header, so no
+    # web page reaches it. Inside, a cluster's own tokens decide: `ck_` joins,
+    # `ak_` deletes. It carries no project content and stores no message.
+    # Proven in test_relay_integration.py.
+    ("GET", "/v1/clusters"),
+    ("POST", "/v1/clusters"),
+    ("DELETE", "/v1/clusters/c_probe?token=ak_probe"),
 }
 
 
@@ -198,6 +209,8 @@ def test_post_is_fail_closed() -> None:
         "/shutdown",  # gates itself on the next line
         "/team/",  # TEG-2 ask — member token, validated in the handler
         "/projects",  # CPL-2 — portal token OR machine remote token
+        "/v1/clusters",  # AC-20 — the local relay: its own gate, cluster tokens
+        "/v1/clusters/",
     }, (
         "a POST route is matched BEFORE the global auth gate: "
         f"{sorted(pre_gate_routes)}. Anything there is UNAUTHENTICATED unless "

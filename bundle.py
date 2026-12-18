@@ -114,6 +114,9 @@ MODULES = [
     "providersvc.py",  # MPV1 (multi-provider-agents) — /config/providers mixin + key store + resolve_provider; deps: clidrivers, providers, fsatomic, utils
     "quota.py",
     "quotaprober.py",
+    "relayproto.py",  # AC-20 — the cluster relay's wire rules (pure); deps: crypto_ed25519
+    "relayws.py",  # AC-20 — RFC 6455 server half, incremental; deps: wsframe
+    "localrelay.py",  # AC-20 — the daemon as a loopback cluster relay; deps: relayproto, relayws, utils
     "routes_get.py",
     "routes_post.py",
     "routes.py",

@@ -17,6 +17,7 @@ from constants import DAEMON_VERSION
 from pathlib import Path
 
 from http_server import PoolHTTPServer, _build_tls_context
+from localrelay import rl_shutdown
 from tlsrenew import DEFAULT_SOURCE, refresh_tls_if_expiring
 from storesvc import ProjectStoreSweeper
 from quotaprober import QuotaProber
@@ -363,6 +364,7 @@ class LifecycleMixin:
         # Let the broadcast flush before tearing down
         time.sleep(0.2)
         self.hub.shutdown()
+        rl_shutdown(self)  # the local cluster relay: close its sockets
         self.store_watcher.shutdown()
         if self.server is not None:
             threading.Thread(target=self.server.shutdown, daemon=True).start()

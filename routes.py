@@ -35,6 +35,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Dict, Optional, Tuple
 
 from hub import WSClient
+from localrelay import rl_http
 from wsframe import OP_CLOSE, Frame, FrameTooLarge, read_frame
 import traceback  # py-1.16.0 (D-HTTP-500-01) — handler exception guard
 
@@ -60,6 +61,7 @@ _MACHINE_ROUTES = (
     "/restart",
     "/shutdown",
     "/debug/",
+    "/v1/clusters",  # the local cluster relay: machine-level, no project
 )
 
 
@@ -339,6 +341,13 @@ def make_handler(daemon: Any):
 
         # ── verb dispatch ──────────────────────────────────────────────
         def do_OPTIONS(self):  # noqa: N802
+            # The local cluster relay grants no preflight: no web page may
+            # call it, so it answers without a single CORS header.
+            if urllib.parse.urlsplit(self.path).path.startswith("/v1/clusters"):
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             self.send_response(204)
             self._cors()
             self.end_headers()
@@ -495,6 +504,9 @@ def make_handler(daemon: Any):
 
         def _do_DELETE(self):  # noqa: N802
             p, _ = self._path()
+            # The local cluster relay: deleting a cluster takes ITS admin token.
+            if p.startswith("/v1/clusters/"):
+                return rl_http(self, daemon, "DELETE")
             if self._need_auth():
                 return
             if p.startswith("/credentials/"):

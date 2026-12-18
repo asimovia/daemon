@@ -13,6 +13,7 @@ import urllib.parse
 
 from chatqueue import queue_route_get
 from debuglog import debug_tail_http
+from localrelay import rl_http
 from uploads import content_type_for
 from utils import _iso_now
 
@@ -31,10 +32,11 @@ from utils import _iso_now
 # discovery, the live roadmap overlay the cockpit paints before a token is
 # pasted, metadata, or a URL that IS the capability.
 #
-# Two entries authenticate INSIDE their handler and must not be portal-gated
+# Three entries authenticate INSIDE their handler and must not be portal-gated
 # here or they would 401 before reaching it:
 #   /auth/local-token   — gated on exact cockpit origins (stricter than a token)
 #   /team/requests/     — gated on the MEMBER token, or the CPL-2 remote token
+#   /v1/clusters[/…]    — the local cluster relay: no web origin, cluster tokens
 PUBLIC_GET_EXACT = frozenset(
     {
         # boot discovery + wire-version handshake
@@ -53,6 +55,9 @@ PUBLIC_GET_EXACT = frozenset(
         "/chat/archives",
         # confined to .meshkore/.runtime/verify/ and needs the exact ?path=
         "/verify/shot",
+        # the local cluster relay — gated in its handler (localrelay.rl_gate:
+        # loopback peer, own Host, no Origin), then by the cluster's own tokens
+        "/v1/clusters",
     }
 )
 
@@ -62,6 +67,7 @@ PUBLIC_GET_PREFIXES = (
     # /team/requests/ authenticates itself
     "/team/",
     "/chat/uploads/",  # random-suffixed filename; the URL is the capability
+    "/v1/clusters/",  # the local cluster relay — see PUBLIC_GET_EXACT
 )
 
 
@@ -81,6 +87,11 @@ def _get_is_public(path: str) -> bool:
 
 def route_get(self, daemon):  # noqa: N802
     p, q = self._path()
+    # The local cluster relay (connection mode 2). Before every other gate: it
+    # is loopback-only, refuses any web origin and authenticates with the
+    # cluster's own tokens — the portal token plays no part.
+    if p == "/v1/clusters" or p.startswith("/v1/clusters/"):
+        return rl_http(self, daemon, "GET")
     # WebSocket upgrade. Resolved before the HTTP gate below because it has
     # its OWN gate — `_ws_authorized`, which checks Origin plus the portal
     # token from `?token=` (browsers cannot set headers on a WebSocket, so the

@@ -339,6 +339,9 @@ class QueryMixin:
         feats.extend(
             ["cron.tick", "cron.list", "cron.trigger", "cron.cancel", "cron.log"]
         )
+        # AC-20 — the daemon is a loopback meeting point for private clusters
+        # (collaboration companion, connection mode 2): /v1/clusters.
+        feats.append("cluster.relay.local.v1")
         # Standard §13: deployment links registry.
         feats.extend(["links.read", "links.write"])
         # Standard §14: protocols registry (read-only this version).

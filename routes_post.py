@@ -14,12 +14,16 @@ import urllib.parse
 from chatqueue import queue_route_post
 from debuglog import debug_ingest_http
 from folderpick import pick_folder_http
+from localrelay import rl_http
 from quota import quota_pause_http
 from utils import _debug_emit, _iso_now
 
 
 def route_post(self, daemon):  # noqa: N802
     p, _ = self._path()
+    # The local cluster relay: its own gate and credentials (see routes_get).
+    if p == "/v1/clusters" or p.startswith("/v1/clusters/"):
+        return rl_http(self, daemon, "POST")
     if p == "/shutdown":
         if self._need_auth():
             return

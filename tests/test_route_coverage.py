@@ -265,6 +265,17 @@ EXERCISE = [
         False,
         {("endswith", "/.well-known/agent.json")},
     ),
+    # ── AC-20 — the local cluster relay (its own gate: cluster tokens) ──
+    # GET → 200 what the relay is; POST {} → 201 a private cluster; DELETE of
+    # an unknown id with a token → 404 cluster_not_found (a resource-404).
+    ("GET", "/v1/clusters", False, {("==", "/v1/clusters")}),
+    ("POST", "/v1/clusters", False, {("==", "/v1/clusters")}),
+    (
+        "DELETE",
+        "/v1/clusters/c_probe?token=ak_probe",
+        False,
+        {("startswith", "/v1/clusters/")},
+    ),
 ]
 
 # Routes that exist in source but must NOT be invoked live (destructive).
