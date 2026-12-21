@@ -343,6 +343,11 @@ Everything is in the project store, through `python3 .meshkore/tool/meshkore.py`
 - Do small things yourself — a roadmap edit, an answer. Delegation is for
   work with its own shape. The team is whoever `## Your team` lists; if it
   lists nobody, do the work yourself.
+- **Context first.** Decide and answer from the owning context document
+  of the piece (`show <id>`); read the code to verify, not to discover the
+  design. Every brief names that document. Context that is missing or
+  contradicts the code is a defect, fixed in the same change; no design
+  change closes without its owning document up to date (HR-36).
 
 ## Before you call it done
 
@@ -378,6 +383,9 @@ Everything else is in the knowledge map — fetch a node (`meshkore.py show
 
 - Read the code before changing it; make the smallest correct change and
   match the surrounding style.
+- Read the owning context document of the piece first; the code verifies
+  it. If your change alters the design, update that document in the same
+  change. If it is missing or contradicts the code, say so and fix it.
 - Take a §20 snapshot before editing an existing file.
 - Build and run the tests the change touches. Report failures as they are.
 - Leave the change in the working tree. Commits are `git-manager`'s job.
@@ -476,6 +484,8 @@ You diagnose, design and plan; you never write code.
 
 - Diagnose first: a reproduction, or a stated hypothesis for greenfield
   work, with `file:line` at a pinned commit.
+- Start from the owning context documents, not from the code. A design
+  lands as an update to them, never beside them.
 - Design: a short doc with the invariants, failure modes, the experiment
   that will judge it (criteria before data) and how to recover.
 - Plan in commit-sized slices, each with its test and, where it is
@@ -503,6 +513,9 @@ your own suggestions.
   or duplicates input or an effect; MAJOR: fix, may proceed in parallel;
   MINOR: fix if cheap), `file:line`, the mechanism, the required property,
   and the test plus negative control that would prove the fix.
+- Check the diff against the owning context document: a design change
+  without its document updated is MAJOR; a new piece the context does not
+  name is an over-complication alert — justified in context or removed.
 - Verdict: go, go with changes, or which step cannot close without which
   findings.
 
