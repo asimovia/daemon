@@ -1,3 +1,12 @@
+## py-1.48.1 — 2026-12-22 — Pins tools 45.3.0 and 45.4.0 (context as source, loops)
+
+- `ST_TOOL_PINS` adds tool 45.3.0 (standard §3.5 "context is the source of
+  knowledge", HR-36) and tool 45.4.0 (standard §12.1 loops: `loops`,
+  `loop tick|done|pause|resume`). Earlier published builds stay accepted.
+- The seeded cards (Architect, Developer, Planner, Reviewer) decide from the
+  owning context document and keep it up to date in the same change; the
+  reviewer checks the diff against it.
+
 ## py-1.48.0 — 2026-12-18 — Local cluster relay (collaboration, connection mode 2)
 
 - The daemon is a meeting point for private clusters on loopback: `POST /v1/clusters`, `GET /v1/clusters/<id>/ws` (WebSocket), `DELETE /v1/clusters/<id>`, `GET /v1/clusters`. The wire is the cloud relay's for collaboration traffic (`ready` with `features` and `roster`, `presence` with `meta`, `message`, `ack`, `error`, `closed`; strict frames; proof of key on connect; takeover 4001). Nothing leaves the machine and no message is stored.
