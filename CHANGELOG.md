@@ -1,3 +1,7 @@
+## py-1.48.2 — 2026-12-26 — Standard 46 context contracts
+
+- Accept tool 46.0.0 alongside earlier pins. Seed principal and delegated roles with the context and evidence checks in HR-37.
+
 ## py-1.48.1 — 2026-12-22 — Pins tools 45.3.0 and 45.4.0 (context as source, loops)
 
 - `ST_TOOL_PINS` adds tool 45.3.0 (standard §3.5 "context is the source of

@@ -577,6 +577,12 @@ def _seed(
         fm["sessions"] = "single"
     if can_be:
         fm["can_be"] = list(can_be)
+    body += (
+        "\n\nRead the canonical context map and owning contract before answering, "
+        "designing or implementing, including delegated work (HR-37). Separate "
+        "target, simulation and verified evidence. Reconcile gaps in this task "
+        "and run meshkore.py context-map --require <node> before closure.\n"
+    )
     (BASE_SEEDS if target is None else target)[mid] = (fm, body)
 
 
