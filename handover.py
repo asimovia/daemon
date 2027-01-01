@@ -147,6 +147,11 @@ class Handovers:
         with self.lock:
             return self._all().get(key)
 
+    def ids(self) -> Dict[str, str]:
+        """Handover id → service key."""
+        with self.lock:
+            return {v["id"]: k for k, v in self._all().items() if v.get("id")}
+
     def put(self, key: str, rec: Optional[Dict[str, Any]]) -> None:
         with self.lock:
             data = {k: v for k, v in self._all().items() if k != key}

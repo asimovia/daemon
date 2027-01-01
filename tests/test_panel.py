@@ -25,7 +25,7 @@ from test_services import _define, mgr  # noqa: E402, F401
 
 @pytest.fixture
 def cloud(monkeypatch) -> Iterator[SimpleNamespace]:
-    state = SimpleNamespace(calls=[], status=200)
+    state = SimpleNamespace(calls=[], status=200, answers={})
 
     class H(http.server.BaseHTTPRequestHandler):
         def _do(self) -> None:
@@ -42,7 +42,10 @@ def cloud(monkeypatch) -> Iterator[SimpleNamespace]:
             if state.status == 302:
                 self.send_header("Location", "/elsewhere")
             self.end_headers()
-            self.wfile.write(b'{"stop": "machine/a", "command": "x"}')
+            said = state.answers.get(self.path)
+            self.wfile.write(
+                json.dumps(said or {"stop": "machine/a", "command": "x"}).encode()
+            )
 
         do_POST = do_DELETE = do_GET = _do  # noqa: N815
 
@@ -231,3 +234,58 @@ def test_the_owners_order_is_data_and_nothing_else_is_taken(box, cloud) -> None:
     assert r.state()["main"] is None, "the answer's `stop` and `command` do nothing"
     assert panel._names(["a", 1, "b" * 200]) == ["a", "b" * 80]
     assert panel._names({"a": 1}) is None
+
+
+# ── the one thing the panel can ask (MSV-11) ─────────────────────────────
+def _asked(cloud: SimpleNamespace) -> list[Any]:
+    return [b for _, p, b, _ in cloud.calls if p.endswith("/orders/result")]
+
+
+def test_the_owner_ends_a_handover_from_the_panel(box, cloud) -> None:
+    m, key = box.services, "machine/a"
+    _define(m, id="a", command="sleep 60", always_on=True)
+    panel_cli("on", box.global_ledger.root, open_page=False)
+    r = PanelReporter(box)
+    assert r.tick() == 200
+    cloud.calls.clear()
+    assert r.orders(0.0) == [] and cloud.calls == [], "nobody holds anything"
+
+    m.take(key, {"session": "s"})
+    hid = m.get(key)["handover"]["id"]
+    bad = [
+        {"id": "1", "handover": "ff" * 8},
+        {"id": "2", "handover": key, "action": "stop"},
+        {"id": "3", "service": key},
+        {"id": "4", "handover": [hid]},
+        {"handover": hid},
+        "x",
+    ]
+    cloud.answers["/api/machine/orders"] = {"orders": bad, "command": "x"}
+    assert r.orders(100.0) == ["already_ended"] * 4
+    assert m.get(key)["handover"]["id"] == hid, "only that handover's id ends it"
+
+    cloud.answers["/api/machine/orders"] = {"orders": [{"id": "9", "handover": hid}]}
+    assert r.orders(105.0) == [], "not before its turn"
+    cloud.calls.clear()
+    assert r.orders(111.0) == ["started"]
+    assert _asked(cloud) == [{"id": "9", "result": "started"}]
+    row = m.get(key)
+    assert row["handover"] is None and row["status"] == "running"
+
+    m.take(key, {"session": "s"})  # a later one: the old order does not reach it
+    assert r.orders(200.0) == ["already_ended"]
+    assert m.get(key)["handover"] is not None
+
+
+def test_a_broken_handover_file_does_not_end_reporting(box, cloud, monkeypatch) -> None:
+    panel_cli("on", box.global_ledger.root, open_page=False)
+    box.services.handovers.path.write_text("{broken")
+    monkeypatch.setattr(panel, "_TICK_SEC", 0.02)
+    r = PanelReporter(box)
+    r.start()
+    for _ in range(100):
+        if r.state()["connected"]:
+            break
+        threading.Event().wait(0.05)
+    r.stop()
+    assert r.state()["connected"]

@@ -7,7 +7,11 @@ anywhere, behind a passkey.
 * **Nothing is sent until the owner asks.** `daemon.py panel` creates this
   machine's key in `<ledger>/panel.json` (0600), asks the panel for a one-time
   link and opens it in the browser. Without that file this module does nothing.
-* **Outbound only.** The daemon calls the panel; an answer is never an order.
+* **Outbound only.** The daemon calls the panel, and an answer is not an order,
+  with one exception (MSV-11): while an agent holds a service here, the daemon
+  asks the panel whether the owner ended that handover. It can only say so by a
+  handover's id; anything else in the answer is ignored. At worst it starts a
+  service that was already defined and running before.
 * **What leaves the machine** is `snapshot()` and nothing else: project and
   service names, phase, port, link, whether it is always-on, and which kind of
   agent, from which project, holds it. Never commands, paths, notes, logs,
@@ -41,6 +45,7 @@ PANEL_URL = "https://projects.meshkore.com"
 _TICK_SEC = 5.0
 _MIN_GAP_SEC = 20.0
 _BEAT_SEC = 300.0
+_ORDERS_SEC = 10.0  # only while an agent holds something
 
 
 def _file(ledger_root: Path) -> Path:
@@ -148,6 +153,7 @@ class PanelReporter:
         self._wait = 0.0  # extra wait after a failure
         self._status: Optional[int] = None  # of the last report
         self._reported: Optional[str] = None  # when the panel last took one
+        self._asked_at = float("-inf")
         self._main: Optional[List[str]] = None  # the owner's main projects
 
     def start(self) -> None:
@@ -158,10 +164,11 @@ class PanelReporter:
 
     def _loop(self) -> None:
         while not self._stop.wait(_TICK_SEC):
-            try:
-                self.tick()
-            except Exception as e:  # noqa: BLE001 — the panel must never cost the daemon anything
-                _log(f"panel: {e}")
+            for step in (self.orders, self.tick):
+                try:
+                    step()
+                except Exception as e:  # noqa: BLE001 — the panel must never cost the daemon anything
+                    _log(f"panel: {e}")
 
     def tick(self, now: Optional[float] = None) -> Optional[int]:
         """→ the status of the report sent, or None when none was due."""
@@ -193,6 +200,41 @@ class PanelReporter:
             self._wait = min(max(self._wait, _MIN_GAP_SEC) * 2, _BEAT_SEC)
             _log(f"panel: report failed ({code} {answer.get('error', '')})")
         return code
+
+    def orders(self, now: Optional[float] = None) -> List[str]:
+        """Handovers the owner ended at the panel → what came of each."""
+        now = time.monotonic() if now is None else now
+        held = self.daemon.services.handovers.ids()
+        cred = _load(self.path) if held else None
+        if cred is None or self._status != 200 or now - self._asked_at < _ORDERS_SEC:
+            return []
+        self._asked_at = now
+        code, answer = _call(cred, "POST", "/api/machine/orders", {})
+        rows = answer.get("orders") if code == 200 else None
+        done = []
+        for o in rows if isinstance(rows, list) else []:
+            if not isinstance(o, dict) or not isinstance(o.get("id"), str):
+                continue
+            wanted = o.get("handover")
+            key = held.get(wanted) if isinstance(wanted, str) else None
+            result = "already_ended"
+            if key is not None:
+                _log(f"panel: the owner ended the handover of {key}")
+                status, r = self.daemon.services.cancel(key, wanted)
+                if status == 200:
+                    result = "started" if r["started"] else "returned"
+                    if r["wanted"] and not r["started"]:
+                        result = "not_started"
+            done.append(result)
+            _call(
+                cred,
+                "POST",
+                "/api/machine/orders/result",
+                {"id": o["id"], "result": result},
+            )
+        if done:
+            self._wait = 0.0  # the page is waiting to see it
+        return done
 
     def state(self) -> Dict[str, Any]:
         on = _load(self.path) is not None

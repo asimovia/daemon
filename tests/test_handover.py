@@ -331,6 +331,9 @@ def test_command_and_mcp(daemon: Daemon, monkeypatch, capsys) -> None:
     capsys.readouterr()
 
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "m1")
+    monkeypatch.setenv("CLAUDE_CODE_HOST_SESSION_ID", "h1")
+    other = svccli.who(session="c9", agent="Codex")
+    assert (other["host_session"], other["pid"]) == ("", None), "not this process's"
     asks = [
         {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
         {"method": "notifications/initialized"},

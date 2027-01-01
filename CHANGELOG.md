@@ -1,3 +1,8 @@
+## py-1.54.0 — 2027-01-01 — The owner can end a handover from the panel
+
+- While an agent holds a service, the daemon asks projects.meshkore.com every 10 s whether the owner ended that handover. It is the only thing the panel can ask, by the handover's id and nothing else; each order is signed with the owner's passkey there, delivered once and dropped after two minutes. The daemon checks that this handover is still the current one, gives the service back as `/cancel` does, and reports the outcome.
+- `services take --session …` no longer takes the surrounding Claude session for the agent's own.
+
 ## py-1.53.0 — 2027-01-01 — A service can be lent to an agent
 
 - `POST /services/<key>/take` and `/release`: an agent takes a service before it stops, restarts or replaces it. The daemon stops its own copy (unless `keep`), pauses always-on and refuses every other start, stop or change, also from `/jobs`, until it is given back; then it starts the service again if it was running. One holder at a time, kept in `<ledger>/handovers.json` (0600) across restarts.

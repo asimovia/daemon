@@ -997,6 +997,7 @@ class ServiceManager:
         return 200, {
             "ok": True,
             "started": started_it,
+            "wanted": bool(rec.get("resume")),
             "message": said,
             "service": self.get(key),
         }

@@ -98,6 +98,9 @@ def who(**given: Any) -> Dict[str, Any]:
         "pid": pid,
         "project": _project(),
     }
+    if given.get("session"):
+        # Somebody else says who they are: nothing of this process is theirs.
+        me.update(agent="", host_session="", pid=None)
     me.update({k: v for k, v in given.items() if v})
     if not me["session"]:
         raise CliError(
