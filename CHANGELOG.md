@@ -1,3 +1,7 @@
+## py-1.52.1 — 2027-01-01 — A stop ends the process
+
+- After a clean stop the process ends at once. It used to wait for its HTTP workers, so a client that kept its connection in use (the menu bar app, an open cockpit) could hold the process and its port for good.
+
 ## py-1.52.0 — 2027-01-01 — A key of its own for the menu bar app
 
 - `<ledger>/local-app.json` (0600): the daemon's address and a key that opens only `GET /services*`, the start, stop, restart and always-on of services already defined, and `/panel`. It cannot define or delete a service, nor reach any project. Feature `localapp.v1`.

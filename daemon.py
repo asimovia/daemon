@@ -42,6 +42,7 @@ exist on first run we generate one (mode 0600).
 
 from __future__ import annotations
 
+import os
 import re
 import signal
 import sys
@@ -648,6 +649,12 @@ def main() -> None:
 
     daemon.serve_forever()
     _log("daemon stopped cleanly")
+    # Everything is saved and stopped by now. The interpreter would still wait for
+    # the HTTP workers, and a client that keeps its connection in use (the menu bar
+    # app, an open cockpit) would hold the process, and the port, for good.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":
