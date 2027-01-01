@@ -82,23 +82,48 @@ def _port_listening(port: int, timeout: float = 0.5) -> bool:
         return False
 
 
+def _ps(field: str) -> Dict[str, str]:
+    out = subprocess.run(
+        ["/bin/ps", "-axwwo", f"pid=,{field}="],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=5,
+    ).stdout
+    rows = (line.strip().partition(" ") for line in out.splitlines())
+    return {pid: text.strip() for pid, _, text in rows}
+
+
+_INTERPRETER_RE = re.compile(
+    r"^-?(python|node|bun|deno|ruby|perl|java|php|sh|bash|zsh|dash)[\d.]*$", re.I
+)
+_INLINE_CODE_RE = re.compile(r"^\S*\s+-\w*[ce]\b")  # `sh -c …`, `node -e …`
+
+
 def _process_running(match: str) -> bool:
-    """Is there a process whose command line holds this text? How an app with
-    no port is seen."""
+    """Is this program running? How an app with no port is seen.
+
+    The text has to be in the program itself: the path of the executable, or the
+    script an interpreter runs. A shell, an editor or a search that only mentions
+    it is not the app."""
     try:
-        out = subprocess.run(
-            ["/bin/ps", "-axwwo", "pid=,command="],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=5,
-        ).stdout
+        commands = _ps("command")
+        hits = {pid for pid, c in commands.items() if match in c}
+        hits.discard(str(os.getpid()))
+        if not hits:
+            return False
+        programs = _ps("comm")
     except (OSError, subprocess.SubprocessError):
         return False
-    me = str(os.getpid())
-    for line in out.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        if pid != me and match in command:
+    for pid in hits:
+        program = programs.get(pid, "")
+        if match in program:
+            return True
+        command = commands[pid]
+        # argv[0] may hold spaces; the interpreters we know do not sit in such paths.
+        if _INTERPRETER_RE.match(
+            os.path.basename(program)
+        ) and not _INLINE_CODE_RE.match(command):
             return True
     return False
 

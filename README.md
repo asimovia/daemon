@@ -117,8 +117,7 @@ mark, live in `<daemon home>/services.json` (machine-local, 0600).
 | `DELETE /services/machine/<id>` | Stop and forget a machine service. |
 
 `health` is `{"type": "http"|"https"|"tcp", "port"?, "path"?, "ok"?: [200]}`,
-always against loopback, or `{"type": "process", "match": "<part of its command
-line>"}` for an app with no port. `stop_command` says how to stop a service
+always against loopback, or `{"type": "process", "match": "<part of its path>"}` for an app with no port. `stop_command` says how to stop a service
 whose process is not the one the daemon holds: a Mac app opened with `open -W`
 closes with its own command, not with the wait. All calls need the portal token.
 

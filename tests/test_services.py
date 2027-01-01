@@ -465,11 +465,13 @@ def app(tmp_path: Path) -> Iterator[SimpleNamespace]:
     exe = tmp_path / "Fake Player.app" / "Contents" / "MacOS" / "player"
     exe.parent.mkdir(parents=True)
     exe.write_text("import time\ntime.sleep(60)\n")
+    # Anchored on the interpreter: another `pgrep` that names it is not the app.
+    seen = f"ytho[n][^ ]* {exe}"
     opener = tmp_path / "opener.py"
     opener.write_text(
         "import subprocess, sys, time\n"
-        f"m = {str(exe)!r}\n"
-        "def up(): return subprocess.run(['pgrep', '-f', m], capture_output=True).returncode == 0\n"
+        f"m, seen = {str(exe)!r}, {seen!r}\n"
+        "def up(): return subprocess.run(['pgrep', '-f', seen], capture_output=True).returncode == 0\n"
         "if not up(): subprocess.Popen([sys.executable, m], start_new_session=True)\n"
         "time.sleep(0.5)\n"
         "while up(): time.sleep(0.1)\n"
@@ -482,9 +484,7 @@ def app(tmp_path: Path) -> Iterator[SimpleNamespace]:
             "health": {"type": "process", "match": "Fake Player.app/Contents/MacOS"},
         },
         exe=exe,
-        up=lambda: (
-            subprocess.run(["pgrep", "-f", str(exe)], capture_output=True).stdout
-        ),
+        up=lambda: subprocess.run(["pgrep", "-f", seen], capture_output=True).stdout,
     )
     subprocess.run(kill, shell=True)
 
@@ -516,3 +516,39 @@ def test_an_app_opened_by_somebody_else_is_external_and_not_doubled(mgr, app) ->
     mgr.tick(1000)
     assert mgr.get("machine/app")["status"] == "running", "closed → the daemon opens it"
     mgr.control("machine/app", "stop")
+
+
+def test_a_process_that_only_mentions_the_app_is_not_the_app(tmp_path) -> None:
+    exe = tmp_path / "Real One.app" / "Contents" / "MacOS" / "sleeper"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("import time\ntime.sleep(60)\n")
+    match = "Real One.app/Contents/MacOS"
+    mentions = [
+        ["/bin/sh", "-c", f"sleep 30; echo '{exe}'"],
+        [sys.executable, "-c", f"import time; time.sleep(30)  # {exe}"],
+        ["/usr/bin/tail", "-f", str(exe)],
+    ]
+    procs = [subprocess.Popen(a, stdout=subprocess.DEVNULL) for a in mentions]
+    try:
+        time.sleep(0.5)
+        assert all(p.poll() is None for p in procs)
+        assert not services._process_running(match)
+        procs.append(subprocess.Popen([sys.executable, str(exe)]))
+        assert _wait(lambda: services._process_running(match))
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="full paths in `ps comm`")
+def test_a_native_app_is_seen_by_its_path(tmp_path) -> None:
+    exe = tmp_path / "Native One.app" / "Contents" / "MacOS" / "one"
+    exe.parent.mkdir(parents=True)
+    exe.symlink_to("/bin/sleep")
+    p = subprocess.Popen([str(exe), "30"])
+    try:
+        assert _wait(lambda: services._process_running("Native One.app/Contents/MacOS"))
+    finally:
+        p.kill()
+        p.wait()

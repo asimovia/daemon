@@ -1,3 +1,7 @@
+## py-1.51.1 — 2027-01-01 — A mention of an app is not the app
+
+- `health: {"type": "process"}` looks at the program (its executable path, or the script an interpreter runs), not at the whole command line: a shell or a search that named the app was taken for it.
+
 ## py-1.51.0 — 2027-01-01 — The machine's services at projects.meshkore.com
 
 - `daemon.py panel` connects this machine to the private panel: it creates the machine's key (`<ledger>/panel.json`, 0600) and opens a one-time link where the owner creates a passkey. `daemon.py panel off` removes the machine and its data. Nothing is sent before the first run.
