@@ -122,6 +122,21 @@ line>"}` for an app with no port. `stop_command` says how to stop a service
 whose process is not the one the daemon holds: a Mac app opened with `open -W`
 closes with its own command, not with the wait. All calls need the portal token.
 
+`link` is a service's public address (https, no credentials, query or fragment).
+A service with only a link is something published elsewhere: the daemon checks
+every 10 minutes that it answers.
+
+### See them from anywhere
+
+```bash
+python3 .meshkore/scripts/daemon.py panel
+```
+
+It opens <https://projects.meshkore.com> with a one-time link, where you create a
+passkey; that passkey is the only way in. The running daemon then reports names,
+state, ports and links, and nothing else. Run it again for a new link (another
+browser, a lost passkey); `panel off` removes the machine and its data.
+
 ## Local cluster relay (collaboration, connection mode 2)
 
 Coding agents on the same machine (Claude Code, Codex, …) can meet in a

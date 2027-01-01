@@ -70,6 +70,7 @@ from credapi import CredMixin  # noqa: E402
 from readapi import QueryMixin  # noqa: E402
 from residency import wait_if_already_served  # noqa: E402
 from services import ServiceManager  # noqa: E402
+from panel import PanelReporter, panel_cli  # noqa: E402
 from snapshots import SnapshotsMixin  # noqa: E402
 from storesvc import ProjectStoreMixin  # noqa: E402
 from principals import PrincipalsMixin  # noqa: E402 — v40 §29.4 principals + §36.4 approvals
@@ -313,6 +314,7 @@ class Daemon(
         # MSV-2 — always-on + machine-wide services. Inert until start(), which
         # serve_forever calls once the port is ours.
         self.services = ServiceManager(self)
+        self.panel = PanelReporter(self)  # MSV-5 — silent until `daemon.py panel`
 
         # ── runtime (global) ────────────────────────────────────────────
         self.stopping = threading.Event()
@@ -562,6 +564,13 @@ def _parse_args(argv: List[str]) -> Dict[str, Any]:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["panel"]:  # MSV-5 — show this machine at the panel
+        rest = sys.argv[2:]
+        if rest not in ([], ["off"], ["--print"]):
+            raise SystemExit("usage: daemon.py panel [off | --print]")
+        raise SystemExit(
+            panel_cli("off" if rest == ["off"] else "on", open_page=not rest)
+        )
     args = _parse_args(sys.argv[1:])
 
     # `init` — authoritative first-boot scaffolder. Runs BEFORE the

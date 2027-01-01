@@ -46,7 +46,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -64,6 +66,7 @@ _SVC_PROBE_SEC = 15.0
 _SVC_ROTATE_SEC = 30.0
 _BACKOFF = (2, 5, 15, 30, 60, 120, 300)  # seconds before retry 1, 2, 3…
 _MAX_FAILURES = 8
+_LINK_EVERY_SEC = 600.0
 _STABLE_SEC = 60.0  # a run this long wipes the failure count
 _EXTERNAL_RETRY_SEC = 30.0
 # Reasons the jobs registry records for a stop a person (or an agent) asked for.
@@ -141,6 +144,37 @@ def _probe(health: Dict[str, Any], port: int, timeout: float = 3.0) -> Dict[str,
     return {"ok": ok, "detail": f"HTTP {code}"}
 
 
+def _bad_link(link: Any) -> Optional[str]:
+    """A link is a public address and nothing more: a token travels in the user
+    info, the query or the fragment, so those are refused."""
+    if not isinstance(link, str) or len(link) > 300 or re.search(r"\s", link):
+        return "link must be an https address"
+    try:
+        u = urllib.parse.urlsplit(link)
+        host = u.hostname
+    except ValueError:
+        return "link must be an https address"
+    if u.scheme != "https" or not host:
+        return "link must be an https address"
+    if "@" in u.netloc or "?" in link or "#" in link:
+        return "link cannot carry credentials, a query or a fragment"
+    return None
+
+
+def _probe_link(link: str, timeout: float = 10.0) -> Dict[str, Any]:
+    """Does a public address answer? A door that asks who we are is an answer."""
+    req = urllib.request.Request(link, headers={"User-Agent": "Mozilla/5.0 meshcore"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            code = r.status
+    except urllib.error.HTTPError as e:
+        code = e.code
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        return {"ok": False, "detail": type(e).__name__}
+    ok = code < 400 or code in (401, 403, 405, 429)
+    return {"ok": ok, "detail": f"HTTP {code}"}
+
+
 def _launchd_jobs() -> Dict[str, Dict[str, Any]]:
     """label → {pid, exit} of every job in this user's launchd session."""
     if sys.platform != "darwin":
@@ -191,8 +225,16 @@ def _validate_service(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]
         if not isinstance(label, str) or not _LAUNCHD_LABEL_RE.match(label):
             return None, f"{sid}: launchd must be a job label"
         out["launchd"] = label
+    link = raw.get("link")
+    if link not in (None, ""):
+        bad = _bad_link(link)
+        if bad:
+            return None, f"{sid}: {bad}"
+        out["link"] = link
     command = raw.get("command")
     observed = bool(raw.get("observed")) or bool(label) or bool(out.get("parent"))
+    # Only a link: something published, that runs somewhere else.
+    observed = observed or bool(link and command in (None, ""))
     if observed:
         if command not in (None, ""):
             return None, f"{sid}: an observed service has no command"
@@ -337,6 +379,7 @@ class ServiceManager:
         self._sup: Dict[str, Dict[str, Any]] = {}
         self._health: Dict[str, Dict[str, Any]] = {}
         self._launchd: Dict[str, Dict[str, Any]] = {}
+        self._links: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._stop = threading.Event()
         self._threads: List[threading.Thread] = []
 
@@ -513,6 +556,7 @@ class ServiceManager:
                     t = self._target(d)
                     if t:
                         targets[f"{pid}/{d['id']}"] = t
+        self._probe_links(services)
         if any(s.get("launchd") for s in services):
             self._launchd = _launchd_jobs()
         results: Dict[str, Dict[str, Any]] = {}
@@ -523,6 +567,30 @@ class ServiceManager:
                 ):
                     results[key] = {**res, "at": _iso_now()}
         self._health = results
+
+    def _probe_links(self, services: List[Dict[str, Any]]) -> None:
+        """Services that are only a link, seldom: they are somebody's servers."""
+        now = time.monotonic()
+        links = {
+            s["link"]
+            for s in services
+            if s.get("link") and s.get("observed") and not self._local(s)
+        }
+        due = [
+            k
+            for k in links
+            if now - self._links.get(k, (-1e9, {}))[0] > _LINK_EVERY_SEC
+        ]
+        fresh: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        if due:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for k, res in zip(due, pool.map(_probe_link, due)):
+                    fresh[k] = (now, {**res, "at": _iso_now()})
+        self._links = {k: v for k, v in {**self._links, **fresh}.items() if k in links}
+
+    @staticmethod
+    def _local(s: Dict[str, Any]) -> bool:
+        return bool(s.get("health") or s.get("launchd") or s.get("parent"))
 
     # ── read surface ─────────────────────────────────────────────────
     def _managed_view(
@@ -559,6 +627,7 @@ class ServiceManager:
             "always_on": mark is not None,
             "failures": int(sup.get("failures") or 0),
             "note": sup.get("note"),
+            "link": definition.get("link"),
             "health": definition.get("health"),
             "health_status": health if running or phase == "external" else None,
         }
@@ -572,11 +641,14 @@ class ServiceManager:
             if not up and health is not None and health["ok"]:
                 up = True  # alive, outside its launchd job
         else:
+            if s.get("link") and not self._local(s):
+                health = self._links.get(s["link"], (0, None))[1]
             up = health["ok"] if health is not None else None
         if up is None:
             phase = "unknown"
         elif not up:
-            phase = "stopped"
+            # A published address that fails is a problem, not a choice.
+            phase = "unhealthy" if s.get("link") and not self._local(s) else "stopped"
         else:
             phase = (
                 "unhealthy" if health is not None and not health["ok"] else "running"
@@ -595,6 +667,7 @@ class ServiceManager:
             "exit_code": job["exit"] if job and not job["pid"] else None,
             "launchd": s.get("launchd"),
             "parent": s.get("parent"),
+            "link": s.get("link"),
             "notes": s.get("notes"),
             "note": "running outside its launchd job" if detached else None,
             "health": s.get("health"),

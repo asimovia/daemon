@@ -245,6 +245,7 @@ class LifecycleMixin:
         self.version_watcher = VersionWatcher(self)
         self.version_watcher.start()
         self.services.start()  # MSV-2 — only now: the port is ours
+        self.panel.start()
         # py-1.12.16 — Chat-session reaper. Sweeps every 30 s for slots
         # whose subprocess exited without runner.done.set() (leaving the
         # conv stuck `live: true`) and for slots running past the
@@ -257,6 +258,7 @@ class LifecycleMixin:
             self.server.serve_forever(poll_interval=0.5)
         finally:
             try:
+                self.panel.stop()
                 self.services.shutdown()
                 for _ctx in self._registry.built_contexts():
                     _ctx.cron_scheduler.stop()

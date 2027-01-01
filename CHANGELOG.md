@@ -1,3 +1,9 @@
+## py-1.51.0 — 2027-01-01 — The machine's services at projects.meshkore.com
+
+- `daemon.py panel` connects this machine to the private panel: it creates the machine's key (`<ledger>/panel.json`, 0600) and opens a one-time link where the owner creates a passkey. `daemon.py panel off` removes the machine and its data. Nothing is sent before the first run.
+- While connected, the daemon reports project and service names, phase, port, link and always-on, when they change and every 5 minutes. Commands, paths, notes, logs and keys never leave the machine, and the panel's answer is never an order.
+- `link` on a service: its public address (https, with no credentials, query or fragment). A service with only a link is something published elsewhere; the daemon checks every 10 minutes that it answers. Feature `panel.v1`.
+
 ## py-1.50.0 — 2027-01-01 — Services that are apps: how to stop them, how to see them
 
 - `stop_command` on a machine service: run first when it is stopped or restarted, for services whose process is not the one the daemon holds (`open -W` on a Mac app). The process group is still signalled afterwards.
