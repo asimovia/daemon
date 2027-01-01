@@ -315,6 +315,7 @@ def _spawn(
     # ledger (the central-server topology): the boot cluster becomes the HOME,
     # which must never appear in /projects. Otherwise keep them separate so the
     # boot cluster is a normal project.
+    env["MESHKORE_PANEL_URL"] = "http://127.0.0.1:9"  # never the real panel
     env["MESHKORE_GLOBAL_ROOT"] = str(
         (root / ".meshkore") if server_home else (work / "global-ledger")
     )

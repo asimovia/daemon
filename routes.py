@@ -42,6 +42,7 @@ import traceback  # py-1.16.0 (D-HTTP-500-01) — handler exception guard
 from routes_get import route_get
 from routes_post import route_post
 from constants import MAX_BODY_BYTES
+from panel import panel_http
 from services import services_delete
 from storesvc import ToolRefused, refusal_response
 from utils import _debug_emit, _iso_now, _log  # DM7
@@ -63,6 +64,7 @@ _MACHINE_ROUTES = (
     "/shutdown",
     "/debug/",
     "/services",  # MSV-2: every service on the machine; the key names the project
+    "/panel",  # MSV-4/5: this machine at projects.meshkore.com
     "/v1/clusters",  # the local cluster relay: machine-level, no project
 )
 
@@ -178,6 +180,9 @@ def make_handler(daemon: Any):
             # used hmac; the portal token (the most privileged of the three)
             # was the one still on `==`.
             if tok and hmac.compare_digest(tok, daemon.token):
+                return False
+            # MSV-4 — the menu bar app's own key: services and the panel only.
+            if daemon.local_app.opens(tok, self.command, self._path()[0]):
                 return False
             self._json(401, {"error": "unauthorized"})
             return True
@@ -522,6 +527,8 @@ def make_handler(daemon: Any):
                 if not jid:
                     return self._json(400, {"error": "job id required"})
                 return self._json(*daemon.jobs_registry.delete(jid))
+            if p == "/panel":
+                return self._json(*panel_http(daemon, "DELETE", p))
             if p.startswith("/services/"):
                 return self._json(*services_delete(daemon, p))
             # Standard §20 (v19) — operator-driven snapshot cleanup.

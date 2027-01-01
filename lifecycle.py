@@ -246,6 +246,7 @@ class LifecycleMixin:
         self.version_watcher.start()
         self.services.start()  # MSV-2 — only now: the port is ours
         self.panel.start()
+        self.local_app.publish(self.port, self.tls_enabled)
         # py-1.12.16 — Chat-session reaper. Sweeps every 30 s for slots
         # whose subprocess exited without runner.done.set() (leaving the
         # conv stuck `live: true`) and for slots running past the

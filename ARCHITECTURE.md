@@ -64,6 +64,7 @@ is **one flat module namespace**. Consequences you must respect:
 | `jobs.py` | `JobsRegistry` — one project's long-running processes: spawn in an own session, stop the group, adopt after a restart, logs. Never starts anything by itself |
 | `services.py` | `ServiceManager` — the whole machine: every project's jobs + machine services (`<ledger>/services.json`, 0600) + observed services (launchd, other apps). Always-on supervision (marks machine-local, command fingerprinted, backoff, halt, a requested stop holds). Started by `serve_forever` after the bind, never before. Routes `/services*`, portal-gated, machine-level |
 | `panel.py` | `PanelReporter` + `panel_cli` — the machine's services at projects.meshkore.com. Off until `daemon.py panel` writes `<ledger>/panel.json` (0600). Outbound only; `snapshot()` is the whole list of what leaves the machine |
+| `localapp.py` | `LocalAppKey` — the menu bar app's key (`<ledger>/local-app.json`, 0600), checked in `_need_auth` after the portal token; `allowed()` is its whole scope |
 | `residency.py` | under launchd with another daemon on our port: wait, then take over |
 | `bootstrap.py` / `bootupdate.py` | pre-Daemon identity/token/port + boot self-update |
 | `selfupdate.py` / `quota.py` / `quotaprober.py` / `cron.py` / `cronsched.py` | `VersionWatcher` / `QuotaState` / `QuotaProber` / `CronRunner` / `CronScheduler` |

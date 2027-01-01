@@ -1,3 +1,9 @@
+## py-1.52.0 — 2027-01-01 — A key of its own for the menu bar app
+
+- `<ledger>/local-app.json` (0600): the daemon's address and a key that opens only `GET /services*`, the start, stop, restart and always-on of services already defined, and `/panel`. It cannot define or delete a service, nor reach any project. Feature `localapp.v1`.
+- `GET /panel`, `POST /panel/pair` (a one-time link) and `DELETE /panel`: the same as `daemon.py panel`, over HTTP.
+- `GET /services` rows carry `project_name` and `page` (the address to open).
+
 ## py-1.51.1 — 2027-01-01 — A mention of an app is not the app
 
 - `health: {"type": "process"}` looks at the program (its executable path, or the script an interpreter runs), not at the whole command line: a shell or a search that named the app was taken for it.

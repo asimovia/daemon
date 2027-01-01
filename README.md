@@ -136,6 +136,10 @@ passkey; that passkey is the only way in. The running daemon then reports names,
 state, ports and links, and nothing else. Run it again for a new link (another
 browser, a lost passkey); `panel off` removes the machine and its data.
 
+A local app does not need the portal token: `<daemon home>/local-app.json` (0600)
+holds the daemon's port and a key limited to reading services, starting and
+stopping the defined ones, and `/panel`.
+
 ## Local cluster relay (collaboration, connection mode 2)
 
 Coding agents on the same machine (Claude Code, Codex, …) can meet in a

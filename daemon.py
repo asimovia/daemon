@@ -71,6 +71,7 @@ from readapi import QueryMixin  # noqa: E402
 from residency import wait_if_already_served  # noqa: E402
 from services import ServiceManager  # noqa: E402
 from panel import PanelReporter, panel_cli  # noqa: E402
+from localapp import LocalAppKey  # noqa: E402
 from snapshots import SnapshotsMixin  # noqa: E402
 from storesvc import ProjectStoreMixin  # noqa: E402
 from principals import PrincipalsMixin  # noqa: E402 — v40 §29.4 principals + §36.4 approvals
@@ -315,6 +316,7 @@ class Daemon(
         # serve_forever calls once the port is ours.
         self.services = ServiceManager(self)
         self.panel = PanelReporter(self)  # MSV-5 — silent until `daemon.py panel`
+        self.local_app = LocalAppKey(self.global_ledger.root)  # MSV-4
 
         # ── runtime (global) ────────────────────────────────────────────
         self.stopping = threading.Event()

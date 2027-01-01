@@ -14,6 +14,7 @@ import urllib.parse
 from chatqueue import queue_route_get
 from debuglog import debug_tail_http
 from localrelay import rl_http
+from panel import panel_http
 from services import services_get
 from uploads import content_type_for
 from utils import _iso_now
@@ -441,6 +442,8 @@ def route_get(self, daemon):  # noqa: N802
     # Initiative `jobs-and-links` (JL-1) — the Jobs registry. Portal-gated
     # (NOT in PUBLIC_GET_EXACT): this surface controls processes, and even
     # reading it discloses what runs on this machine.
+    if p == "/panel":
+        return self._json(*panel_http(daemon, "GET", p))
     if p == "/services" or p.startswith("/services/"):
         return self._json(*services_get(daemon, p))
     if p == "/jobs":

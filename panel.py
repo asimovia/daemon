@@ -33,7 +33,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from constants import DAEMON_VERSION
 from globalledger import GlobalLedger
-from utils import _log
+from services import project_names
+from utils import _iso_now, _log
 
 PANEL_URL = "https://projects.meshkore.com"
 _TICK_SEC = 5.0
@@ -92,22 +93,8 @@ def _call(
     return code, data if isinstance(data, dict) else {}
 
 
-def _page(s: Dict[str, Any]) -> Optional[str]:
-    """The link of a service: its own, or the page it serves on this machine. A
-    health path other than `/` is an endpoint, not a page."""
-    if s.get("link"):
-        return s["link"]
-    h = s.get("health") or {}
-    if s.get("port") and h.get("type") in ("http", "https") and h.get("path") == "/":
-        return f"{h['type']}://localhost:{s['port']}/"
-    return None
-
-
 def snapshot(daemon: Any, salt: str) -> Dict[str, Any]:
-    names = {
-        str(p.get("id")): str(p.get("name") or p.get("id"))
-        for p in daemon.global_ledger.load_projects().get("projects") or []
-    }
+    names = project_names(daemon)
 
     def ref(key: Optional[str]) -> Optional[str]:
         # A project id may come from a folder path, so ids leave as opaque tags.
@@ -115,22 +102,17 @@ def snapshot(daemon: Any, salt: str) -> Dict[str, Any]:
             return None
         return hashlib.sha256(f"{salt}:{key}".encode()).hexdigest()[:20]
 
-    def project(name: str) -> str:
-        if name == "machine":
-            return ""
-        return names.get(name, name)
-
     rows = [
         {
             "key": ref(s["key"]),
             "name": s["name"],
-            "project": project(s["project"]),
+            "project": s["project_name"],
             "phase": s["phase"],
             "managed": s["kind"] == "managed",
             "always_on": s["always_on"],
             "port": s.get("port"),
             "parent": ref(s.get("parent")),
-            "link": _page(s),
+            "link": s["page"],
         }
         for s in daemon.services.list()["services"]
     ]
@@ -149,6 +131,8 @@ class PanelReporter:
         self._sent: Optional[str] = None  # digest of the last report taken
         self._at = float("-inf")  # when we last tried
         self._wait = 0.0  # extra wait after a failure
+        self._status: Optional[int] = None  # of the last report
+        self._reported: Optional[str] = None  # when the panel last took one
 
     def start(self) -> None:
         threading.Thread(target=self._loop, name="panel", daemon=True).start()
@@ -179,8 +163,9 @@ class PanelReporter:
         if digest == self._sent and now - self._at < _BEAT_SEC:
             return None
         code, answer = _call(cred, "POST", "/api/machine/snapshot", body)
-        self._at = now
+        self._at, self._status = now, code
         if code == 200:
+            self._reported = _iso_now()
             self._sent, self._wait = digest, _MIN_GAP_SEC
         elif code == 401:
             _log("panel: this machine was removed from the panel; reporting ends")
@@ -192,24 +177,21 @@ class PanelReporter:
             _log(f"panel: report failed ({code} {answer.get('error', '')})")
         return code
 
+    def state(self) -> Dict[str, Any]:
+        on = _load(self.path) is not None
+        return {
+            "connected": on and self._status == 200,
+            "waiting": on and self._status in (None, 409),
+            "reported_at": self._reported if on else None,
+            "url": PANEL_URL,
+        }
 
-def panel_cli(action: str, root: Optional[Path] = None, open_page: bool = True) -> int:
-    """`daemon.py panel [off]`. Works on the file alone; a running daemon sees it."""
-    path = _file(root or GlobalLedger().root)
+
+def connect(root: Path) -> Tuple[Optional[str], str]:
+    """A one-time link that connects this machine, or adds a passkey to it.
+    → (link, "") or (None, what went wrong)."""
+    path = _file(root)
     cred = _load(path)
-    if action == "off":
-        if cred is None:
-            print("This machine is not connected to the panel.")
-            return 0
-        code, answer = _call(cred, "DELETE", "/api/machine")
-        if code not in (200, 401):
-            print(
-                f"Could not disconnect ({answer.get('error') or code}). Nothing changed."
-            )
-            return 1
-        path.unlink(missing_ok=True)
-        print("Disconnected: this machine and its data are gone from the panel.")
-        return 0
     if cred is None:
         cred = {"machine_id": secrets.token_hex(12), "key": secrets.token_urlsafe(32)}
         if os.environ.get("MESHKORE_PANEL_URL"):
@@ -219,24 +201,56 @@ def panel_cli(action: str, root: Optional[Path] = None, open_page: bool = True) 
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(cred) + "\n")
-    code_word = secrets.token_urlsafe(32)
-    status, answer = _call(
-        cred,
-        "POST",
-        "/api/machine/pair",
-        {"code_hash": hashlib.sha256(code_word.encode()).hexdigest()},
-    )
+    word = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(word.encode()).hexdigest()
+    status, answer = _call(cred, "POST", "/api/machine/pair", {"code_hash": digest})
     if status == 401:
         path.unlink(missing_ok=True)
-        print("This machine had been removed from the panel. Run the command again.")
-        return 1
+        return None, "This machine had been removed from the panel. Try again."
     if status != 200:
-        print(f"The panel did not answer ({answer.get('error') or status}). Try again.")
+        return None, f"The panel did not answer ({answer.get('error') or status})."
+    return f"{cred.get('url') or PANEL_URL}/#code={word}", ""
+
+
+def disconnect(root: Path) -> str:
+    """→ "" once this machine and its data are gone, or what went wrong."""
+    path = _file(root)
+    cred = _load(path)
+    if cred is not None:
+        code, answer = _call(cred, "DELETE", "/api/machine")
+        if code not in (200, 401):
+            return f"Could not disconnect ({answer.get('error') or code}). Nothing changed."
+        path.unlink(missing_ok=True)
+    return ""
+
+
+def panel_cli(action: str, root: Optional[Path] = None, open_page: bool = True) -> int:
+    """`daemon.py panel [off]`. Works on the file alone; a running daemon sees it."""
+    root = root or GlobalLedger().root
+    if action == "off":
+        error = disconnect(root)
+        print(error or "Disconnected: this machine is not in the panel.")
+        return 1 if error else 0
+    link, error = connect(root)
+    if link is None:
+        print(error)
         return 1
-    link = f"{cred.get('url') or PANEL_URL}/#code={code_word}"
     print(
         "Opening the panel: create your passkey there. The link works once, for 10 minutes."
     )
     if not open_page or not webbrowser.open(link):
         print(link)
     return 0
+
+
+def panel_http(daemon: Any, method: str, path: str) -> Tuple[int, Dict[str, Any]]:
+    root = daemon.global_ledger.root
+    if method == "GET" and path == "/panel":
+        return 200, daemon.panel.state()
+    if method == "POST" and path == "/panel/pair":
+        link, error = connect(root)
+        return (200, {"link": link}) if link else (502, {"error": error})
+    if method == "DELETE" and path == "/panel":
+        error = disconnect(root)
+        return (502, {"error": error}) if error else (200, {"ok": True})
+    return 404, {"error": "not found", "path": path}

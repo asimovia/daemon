@@ -54,7 +54,10 @@ class _Registry:
 @pytest.fixture
 def mgr(tmp_path: Path) -> Iterator[ServiceManager]:
     daemon = SimpleNamespace(
-        global_ledger=SimpleNamespace(root=tmp_path / "ledger"), _registry=_Registry()
+        global_ledger=SimpleNamespace(
+            root=tmp_path / "ledger", load_projects=lambda: {"projects": []}
+        ),
+        _registry=_Registry(),
     )
     m = ServiceManager(daemon)
     yield m

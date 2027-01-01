@@ -89,6 +89,7 @@ MODULES = [
     "jobs.py",  # jobs-and-links (JL-1) — JobsRegistry; deps: storesvc, cron (_curated_path_entries), fsatomic, paths, utils
     "services.py",  # machine-services (MSV-2) — always-on + machine-wide view; deps: jobs, fsatomic, utils
     "panel.py",  # machine-services (MSV-5) — what projects.meshkore.com shows; deps: constants, globalledger, utils
+    "localapp.py",  # machine-services (MSV-4) — the menu bar app's key; stdlib only
     "roadmapqueue.py",  # ORC2 (orchestrator-that-plans) — server-side execution queue; deps: fsatomic, utils, paths
     "agent_prompts",  # package folder — see _expand_module()
     "agent_types.py",

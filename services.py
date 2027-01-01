@@ -287,6 +287,25 @@ def _validate_service(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]
     return out, None
 
 
+def _page(s: Dict[str, Any]) -> Optional[str]:
+    """The link of a service: its own, or the page it serves on this machine. A
+    health path other than `/` is an endpoint, not a page."""
+    if s.get("link"):
+        return s["link"]
+    h = s.get("health") or {}
+    if s.get("port") and h.get("type") in ("http", "https") and h.get("path") == "/":
+        return f"{h['type']}://localhost:{s['port']}/"
+    return None
+
+
+def project_names(daemon: Any) -> Dict[str, str]:
+    """Project id → the name its owner gave it."""
+    return {
+        str(p.get("id")): str(p.get("name") or p.get("id"))
+        for p in daemon.global_ledger.load_projects().get("projects") or []
+    }
+
+
 class ServicesFile:
     """`<ledger>/services.json`: machine service definitions + always-on marks.
 
@@ -720,6 +739,11 @@ class ServiceManager:
             for s in self.file.read()["services"]
             if s.get("observed")
         )
+        names = project_names(self.daemon)
+        for r in rows:
+            pid = r["project"]
+            r["project_name"] = "" if pid == MACHINE else names.get(pid, pid)
+            r["page"] = _page(r)
         return {"version": 1, "services": rows, "errors": errors}
 
     def get(self, key: str) -> Optional[Dict[str, Any]]:

@@ -138,6 +138,7 @@ EXERCISE = [
     ("GET", "/jobs", True, {("==", "/jobs")}),
     ("GET", "/jobs/__probe__", True, {("startswith", "/jobs/")}),
     ("GET", "/services", True, {("==", "/services")}),
+    ("GET", "/panel", True, {("==", "/panel")}),
     ("GET", "/services/machine/__probe__", True, {("startswith", "/services/")}),
     # ── POST, exact (auth → reaches the route table past the global gate) ──
     ("POST", "/chat/dispatch", True, {("==", "/chat/dispatch")}),
@@ -209,12 +210,14 @@ EXERCISE = [
     ("POST", "/jobs/__probe__/start", True, {("endswith", "/start")}),
     ("DELETE", "/jobs/__probe__", True, {("startswith", "/jobs/")}),
     ("POST", "/services", True, {("==", "/services")}),
+    ("POST", "/panel/pair", True, {("==", "/panel/pair")}),
     (
         "POST",
         "/services/machine/__probe__/start",
         True,
         {("startswith", "/services/")},
     ),
+    ("DELETE", "/panel", True, {("==", "/panel")}),
     ("DELETE", "/services/machine/__probe__", True, {("startswith", "/services/")}),
     ("POST", "/admission/__probe__", True, {("startswith", "/admission/")}),
     ("POST", "/credentials/probecred", True, {("startswith", "/credentials/")}),
