@@ -28,6 +28,9 @@ Supervision, for always-on services only:
 * already up without us (its port is taken, or its `process` check finds it) →
   `external`: leave it alone and look again later.
 
+A service an agent has TAKEN (`handover.py`, MSV-10) is left alone: not
+supervised, and every start, stop or change is refused until it is given back.
+
 The process work itself (spawn in its own session, stop the whole group, adopt
 after a daemon restart, logs) is `JobsRegistry`'s; machine services reuse it
 with a different place for the definitions.
@@ -40,6 +43,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import socket
 import ssl
 import subprocess
@@ -56,6 +60,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 from fsatomic import atomic_write_text
+from handover import Handovers, port_holders, same_session, started
 from jobs import _JOB_ID_RE, JobsRegistry, _validate_health
 from utils import _iso_now, _log
 
@@ -415,6 +420,10 @@ class ServiceManager:
         self.daemon = daemon
         root = Path(daemon.global_ledger.root)
         self.file = ServicesFile(root / "services.json")
+        self.handovers = Handovers(root / "handovers.json")
+        # key → (pid, when it started): an agent's copy still up after it gave
+        # the service back. The only process `replace` may stop.
+        self._leftover: Dict[str, Tuple[int, str]] = {}
         self._root = root
         self._machine: Optional[MachineJobs] = None
         self._lock = threading.RLock()
@@ -504,6 +513,9 @@ class ServiceManager:
             self._sup.pop(key, None)
 
     def _supervise(self, key: str, mark: Dict[str, Any], now: float) -> None:
+        if self.handovers.get(key) is not None:
+            self._sup.pop(key, None)
+            return
         project, _, jid = key.partition("/")
         sup = self._sup.setdefault(key, {})
         reg = self._jobs_of(project)
@@ -543,6 +555,8 @@ class ServiceManager:
             latest = reg.get(jid)
             if latest is None or latest["reason"] in _ASKED:
                 return
+            if self.handovers.get(key) is not None:
+                return  # taken meanwhile
             reg.start(jid, reason="always-on")
 
     def _count_failure(
@@ -744,6 +758,7 @@ class ServiceManager:
             pid = r["project"]
             r["project_name"] = "" if pid == MACHINE else names.get(pid, pid)
             r["page"] = _page(r)
+            self._lend(r)
         return {"version": 1, "services": rows, "errors": errors}
 
     def get(self, key: str) -> Optional[Dict[str, Any]]:
@@ -756,7 +771,16 @@ class ServiceManager:
             return None
         reg.reload(broadcast=False)
         job, d = reg.get(jid), reg._def(jid)
-        return self._managed_view(project, job, d) if job and d else None
+        return self._lend(self._managed_view(project, job, d)) if job and d else None
+
+    def _lend(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            rec = self.handovers.get(row["key"]) if row["kind"] == "managed" else None
+        except ValueError as e:
+            rec, row["note"] = None, str(e)[:200]
+        row["handover"] = Handovers.view(rec) if rec else None
+        row["leftover"] = self._left(row["key"]) is not None
+        return row
 
     # ── write surface ────────────────────────────────────────────────
     def define(self, body: Any) -> Tuple[int, Dict[str, Any]]:
@@ -768,6 +792,9 @@ class ServiceManager:
         always_on = body.get("always_on")
         # Before taking the file lock: the registry takes its own first.
         running = bool((self.get(key) or {}).get("pid"))
+        held = self.held(key)
+        if held:
+            return held
         if always_on and svc.get("observed"):
             return 400, {"error": "an observed service cannot be always-on"}
         with self.file.lock:
@@ -797,6 +824,9 @@ class ServiceManager:
             return 409, {"error": "a project's job is deleted with DELETE /jobs/<id>"}
         if self.get(key) is None:
             return 404, {"error": "unknown service", "key": key}
+        held = self.held(key)
+        if held:
+            return held
         # The mark goes first, or the supervisor would bring it back.
         with self.file.lock:
             data = self.file.read()
@@ -818,6 +848,9 @@ class ServiceManager:
         is and only stops watching it."""
         if self._observed(key) is not None:
             return 409, {"error": "another process owns this service", "key": key}
+        held = self.held(key)
+        if held:
+            return held
         project, _, jid = key.partition("/")
         reg = self._jobs_of(project)
         if reg is not None:
@@ -856,6 +889,9 @@ class ServiceManager:
             return 409, {"error": "another process owns this service", "key": key}
         if self.get(key) is None:
             return 404, {"error": "unknown service", "key": key}
+        held = self.held(key)
+        if held:
+            return held
         project, _, jid = key.partition("/")
         reg = self._jobs_of(project)
         assert reg is not None  # get() just resolved it
@@ -869,6 +905,160 @@ class ServiceManager:
             ok, msg = self._start(key)
         if not ok:
             return 409, {"error": msg, "key": key}
+        return 200, {"ok": True, "service": self.get(key)}
+
+    # ── handover to an agent (MSV-10) ────────────────────────────────
+    def held(self, key: str) -> Optional[Tuple[int, Dict[str, Any]]]:
+        """The refusal to give while an agent holds this service, or None."""
+        try:
+            rec = self.handovers.get(key)
+        except ValueError as e:
+            return 409, {"error": str(e), "key": key}
+        if rec is None:
+            return None
+        h = Handovers.view(rec)
+        by = " · ".join(x for x in (h["agent"] or "an agent", h["project"]) if x)
+        return 409, {
+            "error": f"{by} holds this service since {h['since']}",
+            "key": key,
+            "handover": h,
+        }
+
+    def take(self, key: str, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict) or not str(body.get("session") or "").strip():
+            return 400, {"error": "`session` is required"}
+        if self._observed(key) is not None:
+            return 409, {"error": "another process owns this service", "key": key}
+        row = self.get(key)
+        if row is None:
+            return 404, {"error": "unknown service", "key": key}
+        project, _, jid = key.partition("/")
+        reg = self._jobs_of(project)
+        assert reg is not None  # get() just resolved it
+        with self.handovers.lock:
+            old = self.handovers.get(key)
+            if old is not None and not same_session(
+                old, body["session"], body.get("host_session")
+            ):
+                refused = self.held(key)
+                assert refused is not None
+                return refused
+            resume = row["status"] == "running" or (
+                row["always_on"] and row["reason"] not in _ASKED
+            )
+            rec = Handovers.record(body, resume)
+            if old is not None:  # the same holder again, maybe resumed elsewhere
+                rec.update({k: old[k] for k in ("id", "since", "resume")})
+            # Written before the stop, or the supervisor would bring it back.
+            self.handovers.put(key, rec)
+        self._leftover.pop(key, None)
+        stopped = False
+        if not body.get("keep"):
+            stopped, _ = reg.stop(jid, reason="stopping")
+        what = "its copy is stopped" if stopped else "nothing of its own was stopped"
+        _log(f"services: {key} taken by {rec['agent'] or 'an agent'}")
+        return 200, {
+            "ok": True,
+            "stopped": stopped,
+            "message": f"{key} is yours: {what}. Release it when you finish.",
+            "service": self.get(key),
+        }
+
+    def release(self, key: str, body: Any) -> Tuple[int, Dict[str, Any]]:
+        """Given back by its holder."""
+        rec = self.handovers.get(key)
+        if rec is None:
+            return 404, {"error": "nobody holds this service", "key": key}
+        body = body if isinstance(body, dict) else {}
+        if not same_session(rec, body.get("session"), body.get("host_session")):
+            refused = self.held(key)
+            return refused or (404, {"error": "nobody holds this service"})
+        return self._take_back(key, rec["id"])
+
+    def cancel(self, key: str, handover_id: Any) -> Tuple[int, Dict[str, Any]]:
+        """Taken back by the operator. It names the handover, so an old order
+        cannot end a newer one."""
+        return self._take_back(key, handover_id)
+
+    def _take_back(self, key: str, handover_id: Any) -> Tuple[int, Dict[str, Any]]:
+        with self.handovers.lock:
+            rec = self.handovers.get(key)
+            if rec is None or not handover_id or rec["id"] != handover_id:
+                return 409, {"error": "that handover has already ended", "key": key}
+            self.handovers.put(key, None)
+        _log(f"services: {key} given back")
+        started_it, why = self._resume(key) if rec.get("resume") else (False, "")
+        if started_it:
+            said = f"{key} is back with the daemon, and running."
+        elif why:
+            said = f"{key} is back with the daemon, not started: {why}."
+        else:
+            said = f"{key} is back with the daemon, stopped as it was."
+        return 200, {
+            "ok": True,
+            "started": started_it,
+            "message": said,
+            "service": self.get(key),
+        }
+
+    def _resume(self, key: str) -> Tuple[bool, str]:
+        project, _, jid = key.partition("/")
+        reg = self._jobs_of(project)
+        d = reg._def(jid) if reg is not None else None
+        if reg is None or d is None:
+            return False, "the service no longer exists"
+        mark = self.file.read()["always_on"].get(key)
+        if mark is not None:
+            # The stop was for the handover: without this it would hold for ever.
+            with reg._lock:
+                st = reg._state.get(jid)
+                if st and st.get("status") != "running":
+                    st["reason"] = "handover"
+                    reg._save_state()
+            self._sup.pop(key, None)
+            if self._changed(project, d, mark):
+                return False, "its command changed, turn always-on on again"
+        job = reg.get(jid)
+        if job and job["status"] == "running":
+            return True, ""  # it was kept running
+        port = d.get("port")
+        for pid in port_holders(port) if port else []:
+            since = started(pid)
+            if since and pid != os.getpid():
+                self._leftover[key] = (pid, since)
+                break
+        ok, why = self._start(key)
+        return ok, "" if ok else why
+
+    def _left(self, key: str) -> Optional[int]:
+        left = self._leftover.get(key)
+        if left is None:
+            return None
+        if started(left[0]) != left[1]:
+            self._leftover.pop(key, None)
+            return None
+        return left[0]
+
+    def replace(self, key: str) -> Tuple[int, Dict[str, Any]]:
+        """Stop the copy an agent left behind and start ours. Only that process:
+        never whatever happens to hold the port today."""
+        held = self.held(key)
+        if held:
+            return held
+        row, pid = self.get(key), self._left(key)
+        if row is None or pid is None or pid not in port_holders(row["port"] or 0):
+            return 409, {"error": "no agent's copy is in the way", "key": key}
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError as e:
+            return 409, {"error": f"could not stop it: {e}", "key": key}
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and _port_listening(row["port"]):
+            time.sleep(0.2)
+        ok, why = self._start(key)
+        if not ok:
+            return 409, {"error": why, "key": key}
+        self._leftover.pop(key, None)
         return 200, {"ok": True, "service": self.get(key)}
 
     @staticmethod
@@ -892,6 +1082,10 @@ class ServiceManager:
 #   DELETE /services/machine/<id>
 #   POST   /services/<project>/<id>/start|stop|restart
 #   POST   /services/<project>/<id>/always-on   {"enabled": bool}
+#   POST   /services/<project>/<id>/take      {"session", "agent"?, "pid"?, …}
+#   POST   /services/<project>/<id>/release   {"session"}        by its holder
+#   POST   /services/<project>/<id>/cancel    {"handover": id}   by the operator
+#   POST   /services/<project>/<id>/replace   stop the copy an agent left
 
 
 def _svc_key(path: str) -> str:
@@ -915,6 +1109,16 @@ def services_post(daemon: Any, path: str, body: Any) -> Tuple[int, Dict[str, Any
         key, _, action = _svc_key(path).rpartition("/")
         if action in ("start", "stop", "restart"):
             return daemon.services.control(key, action)
+        if action == "take":
+            return daemon.services.take(key, body)
+        if action == "release":
+            return daemon.services.release(key, body)
+        if action == "cancel":
+            return daemon.services.cancel(
+                key, body.get("handover") if isinstance(body, dict) else None
+            )
+        if action == "replace":
+            return daemon.services.replace(key)
         if action == "always-on":
             enabled = body.get("enabled") if isinstance(body, dict) else None
             if not isinstance(enabled, bool):

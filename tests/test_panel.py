@@ -134,6 +134,7 @@ def test_only_the_agreed_fields_leave(box, cloud) -> None:
         "always_on",
         "port",
         "parent",
+        "handover",
         "link",
     }
     assert a["link"] == "http://localhost:9/"
@@ -220,3 +221,13 @@ def test_a_published_address_is_checked_seldom(mgr, monkeypatch) -> None:  # noq
     answer = {"ok": False, "detail": "HTTP 500"}
     mgr.probe_all()
     assert mgr.get("machine/a")["phase"] == "unhealthy"
+
+
+def test_the_owners_order_is_data_and_nothing_else_is_taken(box, cloud) -> None:
+    root = box.global_ledger.root
+    panel_cli("on", root, open_page=False)
+    r = PanelReporter(box)
+    assert r.tick() == 200
+    assert r.state()["main"] is None, "the answer's `stop` and `command` do nothing"
+    assert panel._names(["a", 1, "b" * 200]) == ["a", "b" * 80]
+    assert panel._names({"a": 1}) is None

@@ -7,6 +7,7 @@ listens and holds a key that opens only `allowed()`:
 
 * read the services and the panel's state;
 * start, stop, restart and always-on, for services that are already defined;
+* take a service, give it back, or end somebody's hold on it (`handover.py`);
 * connect this machine to the panel, and disconnect it.
 
 It cannot define or delete a service: a definition is a command, and choosing
@@ -23,7 +24,9 @@ import secrets
 from pathlib import Path
 from typing import Any, Optional
 
-_DRIVE_RE = re.compile(r"^/services/[^?#]+/(start|stop|restart|always-on)$")
+_DRIVE_RE = re.compile(
+    r"^/services/[^?#]+/(start|stop|restart|always-on|take|release|cancel|replace)$"
+)
 
 
 def allowed(method: str, path: str) -> bool:

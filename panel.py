@@ -9,8 +9,9 @@ anywhere, behind a passkey.
   link and opens it in the browser. Without that file this module does nothing.
 * **Outbound only.** The daemon calls the panel; an answer is never an order.
 * **What leaves the machine** is `snapshot()` and nothing else: project and
-  service names, phase, port, link, and whether it is always-on. Never commands,
-  paths, notes, logs, errors, process ids or keys.
+  service names, phase, port, link, whether it is always-on, and which kind of
+  agent, from which project, holds it. Never commands, paths, notes, logs,
+  errors, process or session ids, an agent's reason, or keys.
 * A report goes out when something changed (at most every `_MIN_GAP_SEC`), and
   every `_BEAT_SEC` so that the panel can tell "off" from "no news".
 * The key is refused (401) once its owner removes the machine from the panel:
@@ -29,7 +30,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from constants import DAEMON_VERSION
 from globalledger import GlobalLedger
@@ -113,6 +114,7 @@ def snapshot(daemon: Any, salt: str) -> Dict[str, Any]:
             "port": s.get("port"),
             "parent": ref(s.get("parent")),
             "link": s["page"],
+            "handover": _held(s.get("handover")),
         }
         for s in daemon.services.list()["services"]
     ]
@@ -121,6 +123,19 @@ def snapshot(daemon: Any, salt: str) -> Dict[str, Any]:
         "projects": [names[i] for i in daemon._registry.ids() if i in names],
         "services": rows,
     }
+
+
+def _held(h: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Who has it. Not why: the reason is the agent's own words."""
+    keys = ("id", "agent", "project", "since", "holder")
+    return {k: h[k] for k in keys} if h else None
+
+
+def _names(v: Any) -> Optional[List[str]]:
+    """The projects the owner put first at the panel. Names to sort by, no more."""
+    if not isinstance(v, list):
+        return None
+    return [x[:80] for x in v[:200] if isinstance(x, str)]
 
 
 class PanelReporter:
@@ -133,6 +148,7 @@ class PanelReporter:
         self._wait = 0.0  # extra wait after a failure
         self._status: Optional[int] = None  # of the last report
         self._reported: Optional[str] = None  # when the panel last took one
+        self._main: Optional[List[str]] = None  # the owner's main projects
 
     def start(self) -> None:
         threading.Thread(target=self._loop, name="panel", daemon=True).start()
@@ -166,6 +182,7 @@ class PanelReporter:
         self._at, self._status = now, code
         if code == 200:
             self._reported = _iso_now()
+            self._main = _names(answer.get("main"))
             self._sent, self._wait = digest, _MIN_GAP_SEC
         elif code == 401:
             _log("panel: this machine was removed from the panel; reporting ends")
@@ -184,6 +201,7 @@ class PanelReporter:
             "waiting": on and self._status in (None, 409),
             "reported_at": self._reported if on else None,
             "url": PANEL_URL,
+            "main": self._main if on else None,
         }
 
 

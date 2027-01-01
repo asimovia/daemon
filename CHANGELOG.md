@@ -1,3 +1,11 @@
+## py-1.53.0 — 2027-01-01 — A service can be lent to an agent
+
+- `POST /services/<key>/take` and `/release`: an agent takes a service before it stops, restarts or replaces it. The daemon stops its own copy (unless `keep`), pauses always-on and refuses every other start, stop or change, also from `/jobs`, until it is given back; then it starts the service again if it was running. One holder at a time, kept in `<ledger>/handovers.json` (0600) across restarts.
+- `/cancel` ends a handover by its id, for the operator. `/replace` stops the copy an agent left on the port after giving the service back, and only that process.
+- `GET /services` rows carry `handover` (who, why, since, and whether the holder's session is `alive`, `ended` or `unknown`) and `leftover`. An ended session is shown, never acted on.
+- `daemon.py services [take|release <service>]` and `daemon.py services mcp` (stdio), also as `<ledger>/bin/services`. Feature `handover.v1`.
+- The panel is told the kind of agent, its project, since when and the session's state. `GET /panel` carries `main`, the projects the owner put first at the panel.
+
 ## py-1.52.1 — 2027-01-01 — A stop ends the process
 
 - After a clean stop the process ends at once. It used to wait for its HTTP workers, so a client that kept its connection in use (the menu bar app, an open cockpit) could hold the process and its port for good.

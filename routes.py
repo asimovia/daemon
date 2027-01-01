@@ -526,7 +526,8 @@ def make_handler(daemon: Any):
                 jid = urllib.parse.unquote(p[len("/jobs/") :]).strip("/")
                 if not jid:
                     return self._json(400, {"error": "job id required"})
-                return self._json(*daemon.jobs_registry.delete(jid))
+                held = daemon.services.held(f"{daemon._current_project_id()}/{jid}")
+                return self._json(*(held or daemon.jobs_registry.delete(jid)))
             if p == "/panel":
                 return self._json(*panel_http(daemon, "DELETE", p))
             if p.startswith("/services/"):

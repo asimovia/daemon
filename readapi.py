@@ -267,6 +267,7 @@ class QueryMixin:
             # py-1.2.0 — Standard v7 §10.4 daemon self-update.
             "self_update",
             "services.v1",  # MSV-2 — GET /services, always-on
+            "handover.v1",  # MSV-10 — take, release, cancel, replace on /services/<key>
             "localapp.v1",  # MSV-4 — `<ledger>/local-app.json`, /panel
             "panel.v1",  # MSV-5 — `daemon.py panel`, services that are a link
             "version_header",

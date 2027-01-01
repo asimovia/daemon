@@ -73,6 +73,7 @@ from residency import wait_if_already_served  # noqa: E402
 from services import ServiceManager  # noqa: E402
 from panel import PanelReporter, panel_cli  # noqa: E402
 from localapp import LocalAppKey  # noqa: E402
+from svccli import services_cli  # noqa: E402
 from snapshots import SnapshotsMixin  # noqa: E402
 from storesvc import ProjectStoreMixin  # noqa: E402
 from principals import PrincipalsMixin  # noqa: E402 — v40 §29.4 principals + §36.4 approvals
@@ -574,6 +575,8 @@ def main() -> None:
         raise SystemExit(
             panel_cli("off" if rest == ["off"] else "on", open_page=not rest)
         )
+    if sys.argv[1:2] == ["services"]:  # MSV-10 — take and release, for agents
+        raise SystemExit(services_cli(sys.argv[2:]))
     args = _parse_args(sys.argv[1:])
 
     # `init` — authoritative first-boot scaffolder. Runs BEFORE the

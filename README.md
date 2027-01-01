@@ -113,8 +113,16 @@ mark, live in `<daemon home>/services.json` (machine-local, 0600).
 | `GET /services` | Every project's jobs (`<project>/<job>`), machine services and observed ones (`machine/<id>`), with `phase`: `running`, `starting`, `unhealthy`, `waiting`, `halted`, `stopped`, `failed`, `changed`, `external`, `unknown`. |
 | `POST /services` `{"id","command","cwd"?,"port"?,"env"?,"health"?,"stop_command"?,"always_on"?,"replace"?}` | Define a machine service. `{"id","launchd":"<label>"}`, `{"id","observed":true,"port"}` or `{"id","parent":"<key>","port"}` define one the daemon only watches. |
 | `POST /services/<key>/always-on` `{"enabled": bool}` | On also starts it. Off leaves it as it is. |
+| `POST /services/<key>/take` `{"session","agent"?,"project"?,"reason"?,"pid"?,"keep"?}` | Lend it to an agent: the daemon stops its copy and leaves the service alone. |
+| `POST /services/<key>/release` `{"session"}` | Given back by its holder; it starts again if it was running. |
+| `POST /services/<key>/cancel` `{"handover": "<id>"}` | The operator ends that handover. |
+| `POST /services/<key>/replace` | Stop the copy an agent left on the port and start ours. |
 | `POST /services/<key>/start`, `/stop`, `/restart` | A stop holds, also across a reboot, until a start. |
 | `DELETE /services/machine/<id>` | Stop and forget a machine service. |
+
+Agents use `<daemon home>/bin/services take <service>` and `release <service>`, or
+the same over MCP: `<daemon home>/bin/services mcp`.
+
 
 `health` is `{"type": "http"|"https"|"tcp", "port"?, "path"?, "ok"?: [200]}`,
 always against loopback, or `{"type": "process", "match": "<part of its path>"}` for an app with no port. `stop_command` says how to stop a service

@@ -24,6 +24,7 @@ from quotaprober import QuotaProber
 from routes import make_handler
 from selfupdate import VersionWatcher
 from debuglog import DebugLog
+from svccli import install_launcher
 from utils import (
     _debug_emit,
     _debug_enabled,
@@ -247,6 +248,7 @@ class LifecycleMixin:
         self.services.start()  # MSV-2 — only now: the port is ours
         self.panel.start()
         self.local_app.publish(self.port, self.tls_enabled)
+        install_launcher(self.global_ledger.root)
         # py-1.12.16 — Chat-session reaper. Sweeps every 30 s for slots
         # whose subprocess exited without runner.done.set() (leaving the
         # conv stuck `live: true`) and for slots running past the

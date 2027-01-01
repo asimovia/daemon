@@ -287,6 +287,12 @@ def route_post(self, daemon):  # noqa: N802
         return self._json(*services_post(daemon, p, self._read_json_body()))
     if p == "/jobs":
         return self._json(*daemon.jobs_registry.create(self._read_json_body()))
+    if p.startswith("/jobs/"):
+        # A job an agent took (MSV-10) is as untouchable here as in /services.
+        jid = urllib.parse.unquote(p[len("/jobs/") :]).rpartition("/")[0].strip("/")
+        held = daemon.services.held(f"{daemon._current_project_id()}/{jid}")
+        if held:
+            return self._json(*held)
     if p.startswith("/jobs/") and p.endswith("/stop"):
         jid = urllib.parse.unquote(p[len("/jobs/") : -len("/stop")]).strip("/")
         ok, msg = daemon.jobs_registry.stop(jid)
