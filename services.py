@@ -25,8 +25,8 @@ Supervision, for always-on services only:
 * `_MAX_FAILURES` short runs in a row → `halted`, until somebody starts it;
 * a stop somebody asked for (here or in the cockpit's Jobs tab) holds, also
   across a daemon restart or a reboot, until somebody starts it;
-* its port already taken by a process that is not ours → `external`: leave it
-  alone and look again later.
+* already up without us (its port is taken, or its `process` check finds it) →
+  `external`: leave it alone and look again later.
 
 The process work itself (spawn in its own session, stop the whole group, adopt
 after a daemon restart, logs) is `JobsRegistry`'s; machine services reuse it
@@ -79,9 +79,43 @@ def _port_listening(port: int, timeout: float = 0.5) -> bool:
         return False
 
 
+def _process_running(match: str) -> bool:
+    """Is there a process whose command line holds this text? How an app with
+    no port is seen."""
+    try:
+        out = subprocess.run(
+            ["/bin/ps", "-axwwo", "pid=,command="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    me = str(os.getpid())
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid != me and match in command:
+            return True
+    return False
+
+
+def _taken(d: Dict[str, Any]) -> Optional[str]:
+    """Why starting this service now would make a second one, or None."""
+    health = d.get("health") or {}
+    if health.get("type") == "process" and _process_running(health["match"]):
+        return "it is already running, started by something else"
+    if d.get("port") and _port_listening(d["port"]):
+        return f"port {d['port']} is in use by another process"
+    return None
+
+
 def _probe(health: Dict[str, Any], port: int, timeout: float = 3.0) -> Dict[str, Any]:
     """One health check against loopback → {ok, detail}. A redirect counts as an
     answer: it is never followed."""
+    if health.get("type") == "process":
+        ok = _process_running(health["match"])
+        return {"ok": ok, "detail": "running" if ok else "no such process"}
     if health.get("type") == "tcp":
         ok = _port_listening(port, timeout)
         return {"ok": ok, "detail": "listening" if ok else "not listening"}
@@ -149,7 +183,7 @@ def _validate_service(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]
     if herr:
         return None, f"{sid}: {herr}"
     if health:
-        if not (health.get("port") or out.get("port")):
+        if health["type"] != "process" and not (health.get("port") or out.get("port")):
             return None, f"{sid}: health needs a port"
         out["health"] = health
     label = raw.get("launchd")
@@ -168,6 +202,11 @@ def _validate_service(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]
     if not isinstance(command, str) or not command.strip():
         return None, f"{sid}: `command` is required (or `observed: true`)"
     out["command"] = command.strip()
+    stop = raw.get("stop_command")
+    if stop not in (None, ""):
+        if not isinstance(stop, str) or not stop.strip():
+            return None, f"{sid}: stop_command must be a string"
+        out["stop_command"] = stop.strip()
     if raw.get("cwd"):
         cwd = os.path.expanduser(str(raw["cwd"]).strip())
         if not os.path.isabs(cwd):
@@ -407,7 +446,7 @@ class ServiceManager:
                     return
         if now < sup.get("next_at", 0):
             return
-        if job["port"] and _port_listening(job["port"]):
+        if _taken(definition):
             sup["external"] = True
             sup["next_at"] = now + _EXTERNAL_RETRY_SEC
             return
@@ -455,6 +494,8 @@ class ServiceManager:
     def _target(d: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], int]]:
         """What to probe: the declared check, or just the port."""
         health = d.get("health") or ({"type": "tcp"} if d.get("port") else None)
+        if health and health["type"] == "process":
+            return health, 0
         port = (health or {}).get("port") or d.get("port")
         return (health, int(port)) if health and port else None
 
@@ -682,8 +723,9 @@ class ServiceManager:
         job = reg.get(jid) if reg is not None else None
         if reg is None or job is None:
             return False, "unknown service"
-        if job["status"] != "running" and job["port"] and _port_listening(job["port"]):
-            return False, f"port {job['port']} is in use by another process"
+        taken = _taken(reg._def(jid) or {}) if job["status"] != "running" else None
+        if taken:
+            return False, taken
         self._sup.pop(key, None)  # a person's start clears a halt
         return reg.start(jid, reason="manual")
 

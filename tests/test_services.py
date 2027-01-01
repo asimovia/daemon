@@ -453,3 +453,66 @@ def test_standby_waits_for_the_other_daemon_then_starts_over(
 def test_update_source_execs_in_place() -> None:
     src = (DAEMON_PY.parent / "selfupdatesvc.py").read_text()
     assert "os.execve(sys.executable, argv, child_env)" in src
+
+
+# ── MSV-7: services that are apps ────────────────────────────────────────
+
+
+@pytest.fixture
+def app(tmp_path: Path) -> Iterator[SimpleNamespace]:
+    """An app the way `open -W` runs one: the command only waits for it, and it
+    lives in a session of its own."""
+    exe = tmp_path / "Fake Player.app" / "Contents" / "MacOS" / "player"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("import time\ntime.sleep(60)\n")
+    opener = tmp_path / "opener.py"
+    opener.write_text(
+        "import subprocess, sys, time\n"
+        f"m = {str(exe)!r}\n"
+        "def up(): return subprocess.run(['pgrep', '-f', m], capture_output=True).returncode == 0\n"
+        "if not up(): subprocess.Popen([sys.executable, m], start_new_session=True)\n"
+        "time.sleep(0.5)\n"
+        "while up(): time.sleep(0.1)\n"
+    )
+    kill = f"pkill -TERM -f '{exe}'"
+    yield SimpleNamespace(
+        body={
+            "command": f"{sys.executable} {opener}",
+            "stop_command": kill,
+            "health": {"type": "process", "match": "Fake Player.app/Contents/MacOS"},
+        },
+        exe=exe,
+        up=lambda: (
+            subprocess.run(["pgrep", "-f", str(exe)], capture_output=True).stdout
+        ),
+    )
+    subprocess.run(kill, shell=True)
+
+
+def test_a_stop_closes_the_app_and_a_restart_replaces_it(mgr, app) -> None:
+    _define(mgr, id="app", **app.body)
+    assert mgr.control("machine/app", "start")[0] == 200
+    assert _wait(app.up)
+    first = app.up()
+    assert mgr.control("machine/app", "restart")[0] == 200
+    assert _wait(lambda: app.up() and app.up() != first)
+    assert mgr.control("machine/app", "stop")[0] == 200
+    assert not app.up()
+
+
+def test_an_app_opened_by_somebody_else_is_external_and_not_doubled(mgr, app) -> None:
+    mine = subprocess.Popen([sys.executable, str(app.exe)], start_new_session=True)
+    try:
+        assert _wait(app.up)
+        svc = _define(mgr, id="app", always_on=True, **app.body)
+        mgr.tick(0)
+        mgr.probe_all()
+        row = mgr.get("machine/app")
+        assert svc["pid"] is None and row["phase"] == "external"
+        assert mgr.control("machine/app", "start")[0] == 409
+    finally:
+        mine.kill()
+        mine.wait()
+    mgr.tick(1000)
+    assert mgr.get("machine/app")["status"] == "running", "closed → the daemon opens it"
+    mgr.control("machine/app", "stop")

@@ -217,11 +217,10 @@ class SelfUpdateMixin:
         #    no port change, no front-end reload.
         #
         #    MSV-1 — and it is the SAME PROCESS: on POSIX we exec the new file
-        #    over ourselves (pid unchanged). Spawning a detached replacement
-        #    made launchd lose us: it saw its job end, started another daemon
-        #    that could not bind, and repeated that every 10 s for weeks while
-        #    the real one ran unsupervised. Windows has no such exec, and
-        #    there (or if exec fails) the detached spawn remains.
+        #    over ourselves (pid unchanged). A detached replacement would make
+        #    launchd lose us: it sees its job end and starts another daemon,
+        #    which cannot bind. Windows has no such exec, and there (or if exec
+        #    fails) the detached spawn remains.
         new_port = self.port
         child_env = {**os.environ, "MESHKORE_REEXEC_WAIT_PORT": "1"}
         argv = [sys.executable, str(current), *_argv_with_port(sys.argv[1:], new_port)]

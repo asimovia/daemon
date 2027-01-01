@@ -111,13 +111,16 @@ mark, live in `<daemon home>/services.json` (machine-local, 0600).
 | Call | What it does |
 |---|---|
 | `GET /services` | Every project's jobs (`<project>/<job>`), machine services and observed ones (`machine/<id>`), with `phase`: `running`, `starting`, `unhealthy`, `waiting`, `halted`, `stopped`, `failed`, `changed`, `external`, `unknown`. |
-| `POST /services` `{"id","command","cwd"?,"port"?,"env"?,"health"?,"always_on"?,"replace"?}` | Define a machine service. `{"id","launchd":"<label>"}`, `{"id","observed":true,"port"}` or `{"id","parent":"<key>","port"}` define one the daemon only watches. |
+| `POST /services` `{"id","command","cwd"?,"port"?,"env"?,"health"?,"stop_command"?,"always_on"?,"replace"?}` | Define a machine service. `{"id","launchd":"<label>"}`, `{"id","observed":true,"port"}` or `{"id","parent":"<key>","port"}` define one the daemon only watches. |
 | `POST /services/<key>/always-on` `{"enabled": bool}` | On also starts it. Off leaves it as it is. |
 | `POST /services/<key>/start`, `/stop`, `/restart` | A stop holds, also across a reboot, until a start. |
 | `DELETE /services/machine/<id>` | Stop and forget a machine service. |
 
 `health` is `{"type": "http"|"https"|"tcp", "port"?, "path"?, "ok"?: [200]}`,
-always against loopback. All calls need the portal token.
+always against loopback, or `{"type": "process", "match": "<part of its command
+line>"}` for an app with no port. `stop_command` says how to stop a service
+whose process is not the one the daemon holds: a Mac app opened with `open -W`
+closes with its own command, not with the wait. All calls need the portal token.
 
 ## Local cluster relay (collaboration, connection mode 2)
 

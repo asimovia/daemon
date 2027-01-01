@@ -2,11 +2,9 @@
 
 `make install` gives the daemon a launchd job with KeepAlive. If a daemon is
 already serving this home outside that job (started by hand, or detached by an
-update from before MSV-1), the launchd copy cannot bind. It used to die with a
-traceback and be started again every 10 s: 69 000 runs and a 190 MB log before
-anyone noticed, while the real daemon ran with nobody to bring it back.
-
-Now the launchd copy waits quietly and takes over when the other one ends."""
+update from before MSV-1), the launchd copy cannot bind, and dying would only
+make launchd start it again every few seconds. So it waits quietly and takes
+over when the other one ends."""
 
 from __future__ import annotations
 

@@ -1,3 +1,8 @@
+## py-1.50.0 — 2027-01-01 — Services that are apps: how to stop them, how to see them
+
+- `stop_command` on a machine service: run first when it is stopped or restarted, for services whose process is not the one the daemon holds (`open -W` on a Mac app). The process group is still signalled afterwards.
+- `health: {"type": "process", "match": "<part of the command line>"}` for a service with no port. An instance the daemon did not start is shown as `external` and never doubled.
+
 ## py-1.49.0 — 2027-01-01 — Machine services: always-on, one view of the machine, updates in place
 
 - `GET /services` lists everything that runs on the machine: the jobs of every registered project plus services defined for the machine alone in `<ledger>/services.json` (0600). Portal-gated, machine-level. Feature `services.v1`.

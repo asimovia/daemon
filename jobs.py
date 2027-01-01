@@ -102,9 +102,15 @@ def _validate_health(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]
     if not isinstance(raw, dict):
         return None, "health must be a mapping"
     kind = str(raw.get("type") or "").strip().lower()
-    if kind not in ("http", "https", "tcp"):
-        return None, "health.type must be http, https or tcp"
+    if kind not in ("http", "https", "tcp", "process"):
+        return None, "health.type must be http, https, tcp or process"
     out: Dict[str, Any] = {"type": kind}
+    if kind == "process":
+        match = str(raw.get("match") or "").strip()
+        if len(match) < 4:
+            return None, "health.match must be part of the process's command line"
+        out["match"] = match
+        return out, None
     if raw.get("port") not in (None, ""):
         try:
             out["port"] = int(raw["port"])
@@ -794,6 +800,32 @@ class JobsRegistry:
             self._save_state()
         self._broadcast(force=True)
 
+    def _run_stop_command(self, jid: str, pid: int) -> None:
+        """A definition may say how it is stopped (`stop_command`, MSV-7). The
+        process we hold is not always the service: `open -W` only waits for the
+        app, and killing the wait leaves the app open. The group is still
+        signalled afterwards, so a stop command that fails costs nothing."""
+        d = self._def(jid) or {}
+        command = d.get("stop_command")
+        if not command:
+            return
+        try:
+            subprocess.run(
+                command,
+                shell=True,
+                cwd=str(self.paths.root / (d.get("cwd") or ".")),
+                env=self._env_for(d.get("env") or {}),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_TERM_GRACE_SEC,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            _log(f"jobs: stop command of {jid}: {type(e).__name__}")
+        deadline = time.monotonic() + _TERM_GRACE_SEC
+        while time.monotonic() < deadline and self._alive(jid, pid):
+            time.sleep(0.1)
+
     def stop(self, jid: str, reason: str = "stopping") -> Tuple[bool, str]:
         """SIGTERM the process GROUP, escalate to SIGKILL after the grace
         window. The group is what matters: `npm run dev` is a shell whose
@@ -810,6 +842,7 @@ class JobsRegistry:
             self._state[jid] = st
             self._stopping.add(jid)
             self._save_state()
+        self._run_stop_command(jid, pid)
         try:
             os.killpg(os.getpgid(pid), signal.SIGTERM)
         except (OSError, ProcessLookupError):
