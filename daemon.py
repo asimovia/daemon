@@ -68,6 +68,8 @@ from pausemgr import PauseMixin  # noqa: E402
 from claudeauth import ClaudeAuthMixin  # noqa: E402
 from credapi import CredMixin  # noqa: E402
 from readapi import QueryMixin  # noqa: E402
+from residency import wait_if_already_served  # noqa: E402
+from services import ServiceManager  # noqa: E402
 from snapshots import SnapshotsMixin  # noqa: E402
 from storesvc import ProjectStoreMixin  # noqa: E402
 from principals import PrincipalsMixin  # noqa: E402 — v40 §29.4 principals + §36.4 approvals
@@ -307,6 +309,10 @@ class Daemon(
         # for the CURRENT request (set from the X-MeshKore-Project header), or
         # the default/boot project when unset. No alias assignments here — see
         # the property block below __init__.
+
+        # MSV-2 — always-on + machine-wide services. Inert until start(), which
+        # serve_forever calls once the port is ours.
+        self.services = ServiceManager(self)
 
         # ── runtime (global) ────────────────────────────────────────────
         self.stopping = threading.Event()
@@ -613,6 +619,8 @@ def main() -> None:
     # mode where an operator-spawned cluster keeps running py-1.10.13
     # forever (architect-wake hook absent → architect stuck idle).
     # Opt-out per-cluster via the cluster config's `daemon.auto_update_on_boot: false`.
+    # MSV-1 — before anything that touches jobs, crons or the update file.
+    wait_if_already_served(paths, args["port"])
     _boot_self_update_if_needed(paths, args)
     daemon = Daemon(paths, identity=args["identity"], requested_port=args["port"])
 

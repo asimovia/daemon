@@ -61,6 +61,9 @@ is **one flat module namespace**. Consequences you must respect:
 | `chat.py` / `chatreaper.py` | `ChatSessions` / `ChatSessionReaper` |
 | `http_server.py` | `PoolHTTPServer` (bounded thread pool, TLS, keep-alive) |
 | `localrelay.py` | `LocalRelay` — the daemon as a loopback meeting point for private clusters (`/v1/clusters`, collaboration connection mode 2), and its routes (`rl_http`, own gate: loopback peer, own `Host`, no `Origin`, cluster tokens). ONE `relay-io` thread owns every relay socket (non-blocking, one selector): request workers validate a join and hand the socket over, so no socket has two writers and a slow peer never blocks another. Persists only `<global root>/relay/clusters.json` (0600, token hashes); made on first use |
+| `jobs.py` | `JobsRegistry` — one project's long-running processes: spawn in an own session, stop the group, adopt after a restart, logs. Never starts anything by itself |
+| `services.py` | `ServiceManager` — the whole machine: every project's jobs + machine services (`<ledger>/services.json`, 0600) + observed services (launchd, other apps). Always-on supervision (marks machine-local, command fingerprinted, backoff, halt, a requested stop holds). Started by `serve_forever` after the bind, never before. Routes `/services*`, portal-gated, machine-level |
+| `residency.py` | under launchd with another daemon on our port: wait, then take over |
 | `bootstrap.py` / `bootupdate.py` | pre-Daemon identity/token/port + boot self-update |
 | `selfupdate.py` / `quota.py` / `quotaprober.py` / `cron.py` / `cronsched.py` | `VersionWatcher` / `QuotaState` / `QuotaProber` / `CronRunner` / `CronScheduler` |
 | `prompts.py` | `BriefingPipeline` — composes the prompt for one agent turn (+ `_conversation_history`) |
@@ -84,7 +87,7 @@ behaviour:
 | `PauseMixin` (`pausemgr`) | agent-type pause + roadmap-pass detection |
 | `AnchorMixin`/`AnchorProgressMixin` (`anchor`/`anchorprogress`) | the v23 anchor protocol side-effects |
 | `LifecycleMixin` (`lifecycle`) | `serve_forever` / `request_shutdown` / `cleanup` |
-| `SelfUpdateMixin` (`selfupdatesvc`) | `self_update` (download + validate + swap) |
+| `SelfUpdateMixin` (`selfupdatesvc`) | `self_update` (download + validate + swap + exec in place: the pid, and so launchd's hold on us, survives) |
 | `WallsMixin` (`walls`) | `/initiative/walls` + `/initiative/reorder` (roadmap wall ordering) |
 | `TeamMixin` (`teamsvc`) | `/team` CRUD + `_member_dispatch_prep` + `/team/draft` (LLM-backed) |
 | `TeamExtMixin` (`teamext`) | Team External Gateway: `/team/<id>/ask`, `/team/requests/<rid>`, member-token lifecycle, the A2A card, the per-request watcher |

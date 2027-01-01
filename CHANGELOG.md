@@ -1,3 +1,13 @@
+## py-1.49.0 — 2027-01-01 — Machine services: always-on, one view of the machine, updates in place
+
+- `GET /services` lists everything that runs on the machine: the jobs of every registered project plus services defined for the machine alone in `<ledger>/services.json` (0600). Portal-gated, machine-level. Feature `services.v1`.
+- **Always-on**: `POST /services/<project>/<id>/always-on {"enabled": true}`. The mark is machine-local and never read from a project. A crash is started again after a growing wait (2 s to 5 min); eight short runs in a row halt it; a stop somebody asked for holds, also across a reboot. If a project's job changes afterwards it is not started until always-on is turned on again. A port taken by another process is left alone.
+- **Observed services**: a launchd job, another app or a child of another service is reported (`launchd`, `observed`, `parent`) and never started, stopped or duplicated.
+- `health` on a job or service (`http`, `https` or `tcp`, loopback only, with accepted codes).
+- Updates on macOS and Linux replace the daemon **in place** (same pid). The detached replacement made launchd lose the daemon and start a second one every 10 s that could not bind.
+- Under launchd, a daemon that finds another one on its port waits and takes over when that one ends.
+- Jobs: an adopted job that exits is noticed, with its exit code, a pid from before a reboot is never adopted, a run's log is cut at 10 MB and each job keeps 10 runs.
+
 ## py-1.48.2 — 2026-12-26 — Standard 46 context contracts
 
 - Accept tool 46.0.0 alongside earlier pins. Seed principal and delegated roles with the context and evidence checks in HR-37.

@@ -136,7 +136,8 @@ class LifecycleMixin:
         # identical URL, no port hunting, no operator action. Without
         # the flag we bind once (fast-fail preserves the old behaviour
         # for a normal boot where a stale daemon means a real conflict).
-        reexec_wait = os.environ.get("MESHKORE_REEXEC_WAIT_PORT", "").strip() in (
+        # Read once: every service and agent we start inherits our environment.
+        reexec_wait = os.environ.pop("MESHKORE_REEXEC_WAIT_PORT", "").strip() in (
             "1",
             "true",
             "yes",
@@ -243,6 +244,7 @@ class LifecycleMixin:
         # of long-running daemons current without operator action.
         self.version_watcher = VersionWatcher(self)
         self.version_watcher.start()
+        self.services.start()  # MSV-2 — only now: the port is ours
         # py-1.12.16 — Chat-session reaper. Sweeps every 30 s for slots
         # whose subprocess exited without runner.done.set() (leaving the
         # conv stuck `live: true`) and for slots running past the
@@ -255,6 +257,7 @@ class LifecycleMixin:
             self.server.serve_forever(poll_interval=0.5)
         finally:
             try:
+                self.services.shutdown()
                 for _ctx in self._registry.built_contexts():
                     _ctx.cron_scheduler.stop()
                     # JL-1: stop WATCHING the jobs record — deliberately NOT the

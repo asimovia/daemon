@@ -266,6 +266,7 @@ class QueryMixin:
             "messages",
             # py-1.2.0 — Standard v7 §10.4 daemon self-update.
             "self_update",
+            "services.v1",  # MSV-2 — GET /services, always-on
             "version_header",
             # py-1.5.0 — chat integrity bundle.
             "chat.tools_persisted",  # tool.use + tool.result in jsonl

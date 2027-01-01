@@ -21,9 +21,10 @@ Storage decision, split in two:
 * **Output** → `.meshkore/.runtime/logs/jobs/<id>/<ts>.log`, same tree the
   cron runner already writes into.
 
-Restart policy (JL-1 step 4): the daemon NEVER auto-starts a job on boot. A
+Restart policy (JL-1 step 4): this registry NEVER auto-starts a job on boot. A
 port grabbed by a process nobody asked for is worse than a job that is simply
-down. On boot the registry reconciles instead: a persisted `running` job
+down. The one exception is opt-in and lives elsewhere: `services.py` starts the
+jobs the operator of THIS machine marked always-on (MSV-2). On boot the registry reconciles instead: a persisted `running` job
 whose pid is gone becomes `stopped` (reason `daemon-restart`); one whose pid
 is still alive is ADOPTED — it really is still running (the child was spawned
 with `start_new_session`, so it survived the daemon), and `stop` still reaches
@@ -42,8 +43,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -78,11 +81,48 @@ def _yaml_quote(v: Any) -> str:
 # kill the tree, not just the shell we spawned).
 _TERM_GRACE_SEC = 10.0
 
+# One run's log is cut at this size (the previous part is kept as `.1`), and
+# each job keeps this many runs.
+_LOG_MAX_BYTES = 10 * 1024 * 1024
+_LOG_KEEP_RUNS = 10
+
 # Status vocabulary. `stopped` covers both "never started" and "asked to
 # stop"; `failed` is an exit the operator did not ask for.
 _STATUS_RUNNING = "running"
 _STATUS_STOPPED = "stopped"
 _STATUS_FAILED = "failed"
+
+
+def _validate_health(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """`health` of a service → (normalised, error). The probe only ever talks
+    to loopback, so there is no host field. `ok` accepts a list, one code or
+    "200,401"; absent = any 2xx/3xx."""
+    if raw in (None, "", {}):
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "health must be a mapping"
+    kind = str(raw.get("type") or "").strip().lower()
+    if kind not in ("http", "https", "tcp"):
+        return None, "health.type must be http, https or tcp"
+    out: Dict[str, Any] = {"type": kind}
+    if raw.get("port") not in (None, ""):
+        try:
+            out["port"] = int(raw["port"])
+        except (TypeError, ValueError):
+            return None, "health.port must be an integer"
+    if kind != "tcp":
+        path = str(raw.get("path") or "/").strip()
+        if not path.startswith("/") or any(c in path for c in " \r\n"):
+            return None, "health.path must start with / and hold no spaces"
+        out["path"] = path
+        ok = raw.get("ok")
+        if ok not in (None, "", []):
+            items = ok if isinstance(ok, list) else str(ok).split(",")
+            try:
+                out["ok"] = [int(str(c).strip()) for c in items]
+            except ValueError:
+                return None, "health.ok must be a list of status codes"
+    return out, None
 
 
 def _validate_jobs_block(
@@ -139,6 +179,11 @@ def _validate_jobs_block(
         notes = j.get("notes")
         if notes not in (None, ""):
             entry["notes"] = notes
+        health, herr = _validate_health(j.get("health"))
+        if herr:
+            errs.append(f"jobs.yaml: {jid}: {herr}")
+        elif health:
+            entry["health"] = health
         out.append(entry)
     return out, errs
 
@@ -171,9 +216,49 @@ def _emit_jobs_yaml(defs: List[Dict[str, Any]]) -> str:
             out.append("    env:")
             for k, v in env.items():
                 out.append(f"      {k}: {_yaml_quote(v)}")
+        health = j.get("health") or {}
+        if health:
+            out.append("    health:")
+            for k, v in health.items():
+                if isinstance(v, list):
+                    v = ",".join(str(c) for c in v)
+                out.append(f"      {k}: {v if k == 'port' else _yaml_quote(v)}")
         if j.get("notes") not in (None, ""):
             out.append(f"    notes: {_yaml_quote(j['notes'])}")
     return "\n".join(out) + "\n"
+
+
+def _machine_boot_time() -> Optional[float]:
+    """When this machine started (epoch seconds), or None if unknown."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(
+                ["/usr/sbin/sysctl", "-n", "kern.boottime"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout
+            m = re.search(r"sec = (\d+)", out)
+            return float(m.group(1)) if m else None
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return float(line.split()[1])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _started_before_boot(started_at: Any) -> bool:
+    """A pid from before a reboot names somebody else's process now — and at
+    login half of them lead their own group, so the leader check is no help."""
+    boot = _machine_boot_time()
+    if boot is None or not isinstance(started_at, str):
+        return False
+    try:
+        t0 = datetime.fromisoformat(started_at.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    return t0 < boot - 30  # the clock may be corrected after boot
 
 
 def _pid_is_our_session_leader(pid: int) -> bool:
@@ -222,6 +307,8 @@ class JobsRegistry:
         # job ids whose stop WE asked for — so `_reap` can tell an operator
         # stop (SIGTERM → exit -15) from a crash.
         self._stopping: set = set()
+        # job_id → exit code of an ADOPTED child we reaped ourselves (below).
+        self._adopted_exit: Dict[str, int] = {}
         self._load_state()
         # Reconcile BEFORE watching: the first `reload`, and its liveness sweep would relabel a job that died with
         # the previous daemon as a plain "exited".
@@ -276,7 +363,9 @@ class JobsRegistry:
                 if st.get("status") != _STATUS_RUNNING:
                     continue
                 pid = st.get("pid")
-                if _pid_is_our_session_leader(int(pid or 0)):
+                if _pid_is_our_session_leader(
+                    int(pid or 0)
+                ) and not _started_before_boot(st.get("started_at")):
                     st["adopted"] = True
                     _log(f"jobs: adopted still-running job {jid} (pid {pid})")
                 else:
@@ -294,6 +383,41 @@ class JobsRegistry:
         if changed:
             self._save_state()
             self._broadcast(force=True)
+
+    def _alive(self, jid: str, pid: int) -> bool:
+        """Is this job's process running?
+
+        A self-update replaces the daemon IN PLACE (same pid, MSV-1), so an
+        adopted job is often still OUR child, with no Popen left to wait on it.
+        When it exits it stays a zombie, and a zombie answers `kill 0` and
+        still leads its group: it would read as running for ever. Reap it here.
+        Never for a child that has a Popen — `_reap` owns that wait."""
+        ours = jid not in self._procs and pid > 0 and hasattr(os, "WNOHANG")
+        if ours and self._reap_adopted(jid, pid):
+            return False
+        if _pid_is_our_session_leader(pid):
+            return True
+        # It can die between those two looks, and a process on its way out is
+        # not waitable at once: look again, or its exit code is lost.
+        for _ in range(5 if ours else 0):
+            if self._reap_adopted(jid, pid) is not False:
+                break
+            time.sleep(0.02)
+        return False
+
+    def _reap_adopted(self, jid: str, pid: int) -> Optional[bool]:
+        """True = it ended and we have its exit code; False = not yet;
+        None = not our child (the previous daemon was another process)."""
+        try:
+            done, status = os.waitpid(pid, os.WNOHANG)
+        except OSError:
+            return None
+        if done != pid:
+            return False
+        self._adopted_exit[jid] = (
+            -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+        )
+        return True
 
     def reload(self, broadcast: bool = True) -> bool:
         """Reread the definitions when they changed, then refresh live status.
@@ -338,14 +462,21 @@ class JobsRegistry:
             for jid, st in self._state.items():
                 if st.get("status") != _STATUS_RUNNING or jid in self._procs:
                     continue
-                if not _pid_is_our_session_leader(int(st.get("pid") or 0)):
+                if not self._alive(jid, int(st.get("pid") or 0)):
+                    asked = jid in self._stopping
+                    code = self._adopted_exit.pop(jid, None)
                     st.update(
                         {
-                            "status": _STATUS_STOPPED,
+                            "status": _STATUS_FAILED
+                            if (code and not asked)
+                            else _STATUS_STOPPED,
                             "pid": None,
                             "adopted": False,
                             "stopped_at": _iso_now(),
-                            "reason": "exited",
+                            "exit_code": code,
+                            "reason": "stopped"
+                            if asked
+                            else ("exited" if code is None else f"exit {code}"),
                         }
                     )
                     changed = True
@@ -389,6 +520,7 @@ class JobsRegistry:
             "uptime_sec": uptime,
             "exit_code": st.get("exit_code"),
             "log": st.get("log"),
+            "health": d.get("health"),
             "adopted": bool(st.get("adopted")),
             "reason": st.get("reason"),
         }
@@ -480,6 +612,11 @@ class JobsRegistry:
             entry["env"] = {str(k): str(v) for k, v in body["env"].items()}
         if body.get("notes") not in (None, ""):
             entry["notes"] = body["notes"]
+        health, herr = _validate_health(body.get("health"))
+        if herr:
+            return 400, {"error": herr}
+        if health:
+            entry["health"] = health
         with self._lock:
             self._reload_defs()
             if self._def(jid) is not None:
@@ -512,6 +649,34 @@ class JobsRegistry:
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         return self.paths.jobs_logs_dir / jid / f"{ts}.log"
 
+    def _prune_logs(self, jid: str) -> None:
+        """Keep the newest runs; an always-on job that restarts a lot would
+        otherwise leave a file per restart for ever."""
+        try:
+            runs = sorted((self.paths.jobs_logs_dir / jid).glob("*.log"))
+            for old in runs[:-_LOG_KEEP_RUNS]:
+                old.unlink(missing_ok=True)
+                old.with_name(old.name + ".1").unlink(missing_ok=True)
+        except OSError as e:
+            _log(f"jobs: log prune {jid}: {e}")
+
+    def rotate_logs(self) -> None:
+        """Cut a running job's log once it is too big. The child holds the file
+        open in append mode, so it is copied and emptied, not renamed."""
+        with self._lock:
+            logs = [
+                self.paths.root / st["log"]
+                for st in self._state.values()
+                if st.get("status") == _STATUS_RUNNING and st.get("log")
+            ]
+        for path in logs:
+            try:
+                if path.stat().st_size > _LOG_MAX_BYTES:
+                    shutil.copyfile(path, path.with_name(path.name + ".1"))
+                    os.truncate(path, 0)
+            except OSError:
+                continue
+
     def _env_for(self, job_env: Dict[str, str]) -> Dict[str, str]:
         """Same resolution the cron runner uses: curated PATH (a daemon
         launched from a GUI has none), then `file:`/`$VAR`/literal values."""
@@ -541,14 +706,15 @@ class JobsRegistry:
             if d is None:
                 return False, "unknown job"
             st = self._state.get(jid) or {}
-            if st.get("status") == _STATUS_RUNNING and _pid_is_our_session_leader(
-                int(st.get("pid") or 0)
+            if st.get("status") == _STATUS_RUNNING and self._alive(
+                jid, int(st.get("pid") or 0)
             ):
                 return False, "already running"
             cwd = self.paths.root / (d.get("cwd") or ".")
             log_path = self._log_path(jid)
             try:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
+                self._prune_logs(jid)
                 handle = open(log_path, "ab")
                 proc = subprocess.Popen(
                     d["command"],
@@ -577,6 +743,7 @@ class JobsRegistry:
                 return False, f"spawn failed: {e}"
             self._procs[jid] = proc
             self._stopping.discard(jid)
+            self._adopted_exit.pop(jid, None)
             self._state[jid] = {
                 "status": _STATUS_RUNNING,
                 "pid": proc.pid,
@@ -648,9 +815,9 @@ class JobsRegistry:
         except (OSError, ProcessLookupError):
             pass
         deadline = time.monotonic() + _TERM_GRACE_SEC
-        while time.monotonic() < deadline and _pid_is_our_session_leader(pid):
+        while time.monotonic() < deadline and self._alive(jid, pid):
             time.sleep(0.1)
-        if _pid_is_our_session_leader(pid):
+        if self._alive(jid, pid):
             try:
                 os.killpg(os.getpgid(pid), signal.SIGKILL)
             except (OSError, ProcessLookupError):

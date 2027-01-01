@@ -137,6 +137,8 @@ EXERCISE = [
     # 404 {"error": "unknown job"} (a resource-404, not the fall-through).
     ("GET", "/jobs", True, {("==", "/jobs")}),
     ("GET", "/jobs/__probe__", True, {("startswith", "/jobs/")}),
+    ("GET", "/services", True, {("==", "/services")}),
+    ("GET", "/services/machine/__probe__", True, {("startswith", "/services/")}),
     # ── POST, exact (auth → reaches the route table past the global gate) ──
     ("POST", "/chat/dispatch", True, {("==", "/chat/dispatch")}),
     ("POST", "/chat/cancel", True, {("==", "/chat/cancel")}),
@@ -206,6 +208,14 @@ EXERCISE = [
     ("POST", "/jobs/__probe__/restart", True, {("endswith", "/restart")}),
     ("POST", "/jobs/__probe__/start", True, {("endswith", "/start")}),
     ("DELETE", "/jobs/__probe__", True, {("startswith", "/jobs/")}),
+    ("POST", "/services", True, {("==", "/services")}),
+    (
+        "POST",
+        "/services/machine/__probe__/start",
+        True,
+        {("startswith", "/services/")},
+    ),
+    ("DELETE", "/services/machine/__probe__", True, {("startswith", "/services/")}),
     ("POST", "/admission/__probe__", True, {("startswith", "/admission/")}),
     ("POST", "/credentials/probecred", True, {("startswith", "/credentials/")}),
     # §20 create with no `paths` → 400, and DELETE of an unknown bucket → 404.

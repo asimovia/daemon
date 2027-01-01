@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import threading
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 from pathlib import Path
 
@@ -18,7 +18,20 @@ from bootupdate import (
 )
 from constants import DAEMON_VERSION
 from nethttp import FetchError, fetch_bytes
-from utils import _iso_now
+from utils import _iso_now, _log
+
+
+def _argv_with_port(args: List[str], port: int) -> List[str]:
+    """Our own arguments, with the port we are ON: a daemon that picked its port
+    by itself must come back on that one."""
+    out: List[str] = []
+    skip = False
+    for a in args:
+        if skip or a == "--port":
+            skip = not skip
+            continue
+        out.append(a)
+    return [*out, "--port", str(port)]
 
 
 class SelfUpdateMixin:
@@ -202,18 +215,30 @@ class SelfUpdateMixin:
         #    the new daemon binds the identical port and the cockpit's
         #    WS just reconnects to the same URL — zero operator action,
         #    no port change, no front-end reload.
+        #
+        #    MSV-1 — and it is the SAME PROCESS: on POSIX we exec the new file
+        #    over ourselves (pid unchanged). Spawning a detached replacement
+        #    made launchd lose us: it saw its job end, started another daemon
+        #    that could not bind, and repeated that every 10 s for weeks while
+        #    the real one ran unsupervised. Windows has no such exec, and
+        #    there (or if exec fails) the detached spawn remains.
         new_port = self.port
         child_env = {**os.environ, "MESHKORE_REEXEC_WAIT_PORT": "1"}
-        try:
-            proc = _sp.Popen(
-                [sys.executable, str(current), "--port", str(new_port)],
-                cwd=str(self.paths.root),
+        argv = [sys.executable, str(current), *_argv_with_port(sys.argv[1:], new_port)]
+        in_place = os.name == "posix"
+
+        def _spawn() -> int:
+            return _sp.Popen(
+                argv,
                 env=child_env,
                 stdin=_sp.DEVNULL,
                 stdout=_sp.DEVNULL,
                 stderr=_sp.DEVNULL,
                 start_new_session=True,  # detach from our process group
-            )
+            ).pid
+
+        try:
+            new_pid = os.getpid() if in_place else _spawn()
         except Exception as e:
             return 500, {"error": "failed to spawn new daemon", "detail": str(e)}
         # 8. Release our socket + exit promptly so the child's bind-retry
@@ -226,7 +251,7 @@ class SelfUpdateMixin:
                 self.hub.broadcast(
                     {
                         "type": "daemon.self_update.handing_off",
-                        "new_pid": proc.pid,
+                        "new_pid": new_pid,
                         "new_port": new_port,
                         "same_port": True,
                         "ts": _iso_now(),
@@ -242,12 +267,23 @@ class SelfUpdateMixin:
                     self.server.server_close()
             except Exception:
                 pass
+            if in_place:
+                # Sockets are close-on-exec; jobs and services are in their own
+                # sessions and the new daemon adopts them.
+                try:
+                    os.execve(sys.executable, argv, child_env)
+                except OSError as e:
+                    _log(f"self-update: exec failed ({e}) — spawning instead")
+                    try:
+                        _spawn()
+                    except OSError as e2:
+                        _log(f"self-update: spawn failed too ({e2})")
             os._exit(0)
 
         threading.Timer(SHUTDOWN_DELAY, _self_kill).start()
         return 202, {
             "ok": True,
-            "new_pid": proc.pid,
+            "new_pid": new_pid,
             "new_port": new_port,
             "same_port": True,
             "shutdown_in_sec": SHUTDOWN_DELAY,

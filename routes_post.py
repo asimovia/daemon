@@ -16,6 +16,7 @@ from debuglog import debug_ingest_http
 from folderpick import pick_folder_http
 from localrelay import rl_http
 from quota import quota_pause_http
+from services import services_post
 from utils import _debug_emit, _iso_now
 
 
@@ -279,6 +280,8 @@ def route_post(self, daemon):  # noqa: N802
     # Any agent (architect, tester, …) creates and drives jobs here; the
     # daemon owns the child process, so it outlives the chat turn and the
     # browser. Every mutation broadcasts `jobs.updated`.
+    if p == "/services" or p.startswith("/services/"):
+        return self._json(*services_post(daemon, p, self._read_json_body()))
     if p == "/jobs":
         return self._json(*daemon.jobs_registry.create(self._read_json_body()))
     if p.startswith("/jobs/") and p.endswith("/stop"):

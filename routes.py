@@ -42,6 +42,7 @@ import traceback  # py-1.16.0 (D-HTTP-500-01) — handler exception guard
 from routes_get import route_get
 from routes_post import route_post
 from constants import MAX_BODY_BYTES
+from services import services_delete
 from storesvc import ToolRefused, refusal_response
 from utils import _debug_emit, _iso_now, _log  # DM7
 
@@ -61,6 +62,7 @@ _MACHINE_ROUTES = (
     "/restart",
     "/shutdown",
     "/debug/",
+    "/services",  # MSV-2: every service on the machine; the key names the project
     "/v1/clusters",  # the local cluster relay: machine-level, no project
 )
 
@@ -520,6 +522,8 @@ def make_handler(daemon: Any):
                 if not jid:
                     return self._json(400, {"error": "job id required"})
                 return self._json(*daemon.jobs_registry.delete(jid))
+            if p.startswith("/services/"):
+                return self._json(*services_delete(daemon, p))
             # Standard §20 (v19) — operator-driven snapshot cleanup.
             if p.startswith("/snapshots/"):
                 bucket = urllib.parse.unquote(p[len("/snapshots/") :]).strip("/")
